@@ -147,6 +147,7 @@ import app.bookdock.android.model.LibrarySourceFilter
 import app.bookdock.android.model.ServerLibrary
 import app.bookdock.android.model.ServerShelf
 import app.bookdock.android.ui.AppUiState
+import app.bookdock.android.ui.components.UploadActivityBanner
 import app.bookdock.android.ui.components.bookdockFrostStyle
 import app.bookdock.android.ui.components.BookdockCloseButton
 import app.bookdock.android.ui.components.BookdockDialog
@@ -215,6 +216,10 @@ fun LibraryScreen(
     onToggleBookHidden: (LibraryBookItem) -> Unit,
     onDownloadBook: (LibraryBookItem.Server) -> Unit,
     onRemoveDownload: (LibraryBookItem.Server) -> Unit,
+    onUploadDeviceBook: (String) -> Unit = {},
+    onCancelUpload: (String) -> Unit = {},
+    onConfirmPurgeDuplicate: (String) -> Unit = {},
+    onDismissDuplicate: () -> Unit = {},
     onMoveBookToTrash: (LibraryBookItem, Boolean) -> Unit,
     onRestoreBookFromTrash: (LibraryBookItem) -> Unit,
     onPurgeBookFromTrash: (LibraryBookItem) -> Unit,
@@ -224,6 +229,7 @@ fun LibraryScreen(
     onSelectCategory: (List<String>?) -> Unit = {},
     onCategoryScope: (Boolean) -> Unit = {},
     onOrganizeDevice: (String, DirectoryKind) -> Unit = { _, _ -> },
+    shelfMenu: ShelfMenu? = null,
     onSelectTag: (String?) -> Unit = {},
     onSetDirectoryModuleEnabled: (DirectoryKind, Boolean) -> Unit = { _, _ -> },
     onSetDirectorySort: (DirectoryKind, DirectorySortPreference) -> Unit = { _, _ -> },
@@ -257,6 +263,7 @@ fun LibraryScreen(
     var showFilterMenu by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
     var pendingTrashTarget by remember { mutableStateOf<LibraryBookItem?>(null) }
+    var pendingUploadTarget by remember { mutableStateOf<LibraryBookItem.Device?>(null) }
     var selectedTrashBook by remember { mutableStateOf<LibraryBookItem?>(null) }
     var confirmingPurgeBook by remember { mutableStateOf<LibraryBookItem?>(null) }
     var confirmingEmptyTrash by remember { mutableStateOf(false) }
@@ -544,6 +551,7 @@ fun LibraryScreen(
                                 items = visibleBooks,
                                 key = { it.stableId },
                             ) { item ->
+                                val activeUpload = (item as? LibraryBookItem.Device)?.let { state.activeUploadFor(it.book.id) }
                                 BookGridCard(
                                     item = item,
                                     coverIdentity = item.coverIdentity(state.connectedAccount?.scopeKey),
@@ -551,9 +559,11 @@ fun LibraryScreen(
                                     dense = state.gridColumns == GridColumnsMode.THREE,
                                     isHighlighted = state.highlightedBookId == item.stableId,
                                     isDownloading = item is LibraryBookItem.Server && item.book.id in state.downloadingBookIds,
+                                    uploadProgress = activeUpload?.takeIf { it.isVisible }?.progress,
                                     isEffectivelyHidden = state.isBookEffectivelyHidden(item),
                                     isTrashMode = state.viewingTrash,
-                                    canOrganize = canOrganizePersonal && (item.isDevice || (item as? LibraryBookItem.Server)?.book?.isOwned == true),
+                                    canOrganize = canOrganizePersonal && (item.isDevice || (item as? LibraryBookItem.Server)?.book?.sharedLibraryId == null),
+                                    canUploadToServer = canOrganizePersonal && state.allowsServerUpload && item is LibraryBookItem.Device,
                                     peekCover = peekCover,
                                     loadCover = loadCover,
                                     onOpen = {
@@ -572,11 +582,15 @@ fun LibraryScreen(
                                     onOrganize = if (canOrganizePersonal && item is LibraryBookItem.Device) {
                                         { kind -> onOrganizeDevice(item.book.id, kind) }
                                     } else null,
+                                    shelfMenu = if (canOrganizePersonal) shelfMenu else null,
                                     onTogglePin = if (canOrganizePersonal) {
                                         { onToggleBookPinned(item) }
                                     } else null,
                                     onToggleHide = if (canOrganizePersonal) {
                                         { onToggleBookHidden(item) }
+                                    } else null,
+                                    onUploadToServer = if (canOrganizePersonal && state.allowsServerUpload && item is LibraryBookItem.Device && activeUpload == null) {
+                                        { pendingUploadTarget = item }
                                     } else null,
                                     onDownload = if (!state.viewingTrash && item is LibraryBookItem.Server) {
                                         { onDownloadBook(item) }
@@ -1026,6 +1040,15 @@ fun LibraryScreen(
             }
         }
 
+        val visibleUploads = state.activeUploads.values.filter { it.isVisible }
+        UploadActivityBanner(
+            uploads = visibleUploads,
+            onCancel = onCancelUpload,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = headerHeightDp + 4.dp),
+        )
+
         if (state.importingDeviceBook) {
             BookdockGlassSurface(
                 shape = CircleShape,
@@ -1084,16 +1107,69 @@ fun LibraryScreen(
         )
     }
 
-    val trashTarget = pendingTrashTarget
-    if (trashTarget != null) {
+    val uploadTarget = pendingUploadTarget
+    if (uploadTarget != null) {
         BookdockDialog(
-            onDismissRequest = { pendingTrashTarget = null },
-            title = stringResource(R.string.move_to_trash_title_fmt, trashTarget.title),
-            message = stringResource(R.string.move_to_trash_message),
+            onDismissRequest = { pendingUploadTarget = null },
+            title = stringResource(R.string.upload_book_confirm_title_fmt, uploadTarget.title),
+            message = stringResource(R.string.upload_book_confirm_message),
         ) {
             BookdockDialogAction(
-                text = stringResource(R.string.move_to_trash_keep_data),
+                text = stringResource(R.string.upload_book_confirm_action),
                 emphasized = true,
+                onClick = {
+                    pendingUploadTarget = null
+                    onUploadDeviceBook(uploadTarget.book.id)
+                },
+            )
+            BookdockMenuDivider()
+            BookdockDialogAction(
+                text = stringResource(R.string.action_cancel),
+                onClick = { pendingUploadTarget = null },
+            )
+        }
+    }
+
+    val duplicatePrompt = state.duplicateUploadPrompt?.takeIf { state.detailBookId == null }
+    if (duplicatePrompt != null) {
+        BookdockDialog(
+            onDismissRequest = onDismissDuplicate,
+            title = stringResource(R.string.upload_book_duplicate_title_fmt, duplicatePrompt.title),
+            message = stringResource(R.string.upload_book_duplicate_message),
+        ) {
+            BookdockDialogAction(
+                text = stringResource(R.string.upload_book_duplicate_delete),
+                destructive = true,
+                onClick = { onConfirmPurgeDuplicate(duplicatePrompt.deviceBookId) },
+            )
+            BookdockMenuDivider()
+            BookdockDialogAction(
+                text = stringResource(R.string.action_cancel),
+                onClick = onDismissDuplicate,
+            )
+        }
+    }
+
+    val trashTarget = pendingTrashTarget
+    if (trashTarget != null) {
+        val isCollectedShared = trashTarget is LibraryBookItem.Server &&
+            trashTarget.book.sharedLibraryId == null && trashTarget.book.kind == "shared"
+        BookdockDialog(
+            onDismissRequest = { pendingTrashTarget = null },
+            title = stringResource(
+                if (isCollectedShared) R.string.delete_collected_title_fmt else R.string.move_to_trash_title_fmt,
+                trashTarget.title,
+            ),
+            message = stringResource(
+                if (isCollectedShared) R.string.delete_collected_message else R.string.move_to_trash_message,
+            ),
+        ) {
+            BookdockDialogAction(
+                text = stringResource(
+                    if (isCollectedShared) R.string.delete_collected_keep_data else R.string.move_to_trash_keep_data,
+                ),
+                emphasized = !isCollectedShared,
+                destructive = isCollectedShared,
                 onClick = {
                     pendingTrashTarget = null
                     onMoveBookToTrash(trashTarget, false)
@@ -1101,7 +1177,9 @@ fun LibraryScreen(
             )
             BookdockMenuDivider()
             BookdockDialogAction(
-                text = stringResource(R.string.move_to_trash_clear_data),
+                text = stringResource(
+                    if (isCollectedShared) R.string.delete_collected_clear_data else R.string.move_to_trash_clear_data,
+                ),
                 destructive = true,
                 onClick = {
                     pendingTrashTarget = null

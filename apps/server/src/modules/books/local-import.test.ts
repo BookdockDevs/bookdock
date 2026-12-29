@@ -23,7 +23,7 @@ import type { StorageDriver } from '../../storage/driver'
 import { resetInstanceCache } from '../auth/auth.service'
 import { getReadingLedger, getReadingLedgerOverview } from '../reading-records/reading-ledger.service'
 import booksRoutes from './books.routes'
-import { uploadBook } from './books.service'
+import { getBookCover, uploadBook } from './books.service'
 import { checkLocalBookDuplicate, importLocalBookFromClient } from './local-import.service'
 import { getReaderBookSettings } from './reader-settings.service'
 
@@ -84,12 +84,13 @@ describe('local-to-server import', () => {
   let userId: string
   let mem: ReturnType<typeof createMemoryStorage>
 
-  beforeAll(() => {
+  beforeAll(async () => {
     registerParser(new TxtParser())
+    const embedded = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'white' } }).png().toBuffer()
     registerParser({
       match: (fileName) => fileName.toLowerCase().endsWith('.epub'),
       parse: async () => ({
-        meta: { title: 'Parsed EPUB', authors: ['EPUB Author'], bookmeta: { publisher: 'Press' } },
+        meta: { title: 'Parsed EPUB', authors: ['EPUB Author'], cover: embedded, bookmeta: { publisher: 'Press', description: 'From file' } },
         chapters: [{ id: 'ch-0', title: 'Chapter 1', level: 1, wordCount: 500 }],
       }),
     })
@@ -231,6 +232,26 @@ describe('local-to-server import', () => {
     })
     expect(replay.book).toMatchObject({ id: res.book.id, title: 'Local Custom Title' })
     expect(db.select().from(schema.bookStates).where(eq(schema.bookStates.bookVersionId, res.book.id)).get()!.percent).toBe(state.percent)
+  })
+
+  it.each([true, false])('respects explicit cover and description removal (%s)', async (remove) => {
+    const file = new File([Buffer.from('embedded')], 'Book.epub')
+    await importLocalBookFromClient(userId, file, {
+      requestId: 'cover-test',
+      book: {
+        title: 'Book', authors: [], format: 'epub', contentId: 'content', createdAt: 1, updatedAt: 1,
+        catalog: remove ? { removeCover: true, metadata: { description: '' } } : {},
+      },
+      state: { readStatus: 'idle', coverageIntervals: [] },
+      notes: [], sessions: [], completions: [], pointRules: [], replacementOverrides: {},
+    })
+    const work = db.select().from(schema.libraryBooks).where(eq(schema.libraryBooks.userId, userId)).get()!
+    expect(work.description).toBe(remove ? '' : 'From file')
+    expect(Boolean(work.coverKey)).toBe(!remove)
+    if (remove) {
+      const version = db.select().from(schema.bookVersions).get()!
+      expect(await getBookCover(userId, version.id)).toBeNull()
+    }
   })
 
   it('does not fabricate statistical coverage when importing a local book with zero reading sessions', async () => {

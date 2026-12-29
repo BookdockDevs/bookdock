@@ -316,6 +316,11 @@ class LibraryOrganizationTest {
         val preferred = first.copy(id = "b", libraryVersionLinkId = "default")
         val state = AppUiState(selectedDetailVersion = "gone")
         assertEquals(preferred, state.selectSharedDetail(listOf(first, preferred), first))
+        val anchor = LibraryBookItem.Server(first)
+        val changed = state.copy(detailBookId = anchor.stableId, sharedDetailAnchor = anchor,
+            serverBooks = listOf(preferred)).withVersions(first, listOf(preferred))
+        assertEquals(anchor, changed.detailBase())
+        assertEquals(preferred, (changed.detailItem(requireNotNull(changed.detailBase())) as LibraryBookItem.Server).book)
         assertEquals(first, state.selectSharedDetail(listOf(first, preferred.copy(versionStatus = "unlisted")), first))
         assertEquals(null, state.selectSharedDetail(listOf(first.copy(effectiveHidden = true)), first))
     }

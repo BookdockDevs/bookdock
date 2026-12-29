@@ -25,7 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PushPin
@@ -81,11 +83,13 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import app.bookdock.android.data.server.UploadTransferProgress
 import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.LocalBookdockContextMenu
+import app.bookdock.android.ui.components.UploadCoverOverlay
 import app.bookdock.android.ui.theme.BookdockTheme
 import coil3.BitmapImage
 import coil3.compose.AsyncImagePainter
@@ -113,9 +117,9 @@ fun BookCoverView(
     showHiddenBadge: Boolean = false,
     isHighlighted: Boolean = false,
     isDownloading: Boolean = false,
+    uploadProgress: UploadTransferProgress? = null,
     heroShadowColor: Color? = null,
     coverIdentity: String? = null,
-    coverPending: Boolean = false,
 ) {
     val colors = BookdockTheme.colors
     val context = LocalContext.current
@@ -150,11 +154,11 @@ fun BookCoverView(
             null
         }
     }
-    val (painter, failed) = key(memoryKey) {
+    val painter = key(memoryKey) {
         val asyncPainter = rememberAsyncImagePainter(model = imageRequest)
         val state by asyncPainter.state.collectAsState()
         val resolved = if (hasCoverBytes && state is AsyncImagePainter.State.Success) asyncPainter else preview
-        resolved to (state is AsyncImagePainter.State.Error)
+        resolved
     }
     val intrinsicAspect = if (painter != null) {
         val sz = painter.intrinsicSize
@@ -248,7 +252,7 @@ fun BookCoverView(
                     contentScale = if (cropsToFill) ContentScale.Crop else ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),
                 )
-            } else if (!coverPending && (heroShadowColor == null || !hasCoverBytes || failed)) {
+            } else {
                 MorandiCoverPlaceholder(
                     title = title,
                     author = author,
@@ -320,6 +324,13 @@ fun BookCoverView(
                         strokeWidth = 2.5.dp,
                     )
                 }
+            }
+
+            if (uploadProgress != null) {
+                UploadCoverOverlay(
+                    progress = uploadProgress,
+                    modifier = Modifier.matchParentSize(),
+                )
             }
         }
     }
@@ -436,16 +447,20 @@ fun BookGridCard(
     dense: Boolean = false,
     isHighlighted: Boolean,
     isDownloading: Boolean,
+    uploadProgress: UploadTransferProgress? = null,
     isEffectivelyHidden: Boolean = item.hidden,
     isTrashMode: Boolean = false,
     canOrganize: Boolean = true,
+    canUploadToServer: Boolean = false,
     peekCover: (LibraryBookItem) -> ByteArray? = { null },
     loadCover: suspend (LibraryBookItem) -> ByteArray?,
     onOpen: () -> Unit,
     onOpenDetail: (() -> Unit)? = null,
     onOrganize: ((DirectoryKind) -> Unit)? = null,
+    shelfMenu: ShelfMenu? = null,
     onTogglePin: (() -> Unit)? = null,
     onToggleHide: (() -> Unit)? = null,
+    onUploadToServer: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     onRemoveDownload: (() -> Unit)? = null,
     onMoveToTrash: (() -> Unit)? = null,
@@ -475,8 +490,10 @@ fun BookGridCard(
             onOpen = onOpen,
             onOpenDetail = onOpenDetail,
             onOrganize = onOrganize,
+            shelfMenu = shelfMenu,
             onTogglePin = onTogglePin,
             onToggleHide = onToggleHide,
+            onUploadToServer = if (canUploadToServer && uploadProgress == null) onUploadToServer else null,
             onDownload = onDownload,
             onRemoveDownload = onRemoveDownload,
             onMoveToTrash = onMoveToTrash,
@@ -532,6 +549,7 @@ fun BookGridCard(
                                             showHiddenBadge = isEffectivelyHidden && !isTrashMode,
                                             isHighlighted = isHighlighted,
                                             isDownloading = isDownloading,
+                                            uploadProgress = uploadProgress,
                                         )
                                     },
                                     menuContent = { _, runAfterDismiss ->
@@ -560,6 +578,7 @@ fun BookGridCard(
                 showHiddenBadge = isEffectivelyHidden && !isTrashMode,
                 isHighlighted = isHighlighted,
                 isDownloading = isDownloading,
+                uploadProgress = uploadProgress,
             )
         }
 
@@ -634,8 +653,10 @@ private fun ColumnScope.BookCardMenuContent(
     onOpen: () -> Unit,
     onOpenDetail: (() -> Unit)?,
     onOrganize: ((DirectoryKind) -> Unit)?,
+    shelfMenu: ShelfMenu?,
     onTogglePin: (() -> Unit)?,
     onToggleHide: (() -> Unit)?,
+    onUploadToServer: (() -> Unit)?,
     onDownload: (() -> Unit)?,
     onRemoveDownload: (() -> Unit)?,
     onMoveToTrash: (() -> Unit)?,
@@ -643,6 +664,11 @@ private fun ColumnScope.BookCardMenuContent(
     onPurgeFromTrash: (() -> Unit)?,
 ) {
     val colors = BookdockTheme.colors
+    var showingShelves by remember(item.stableId) { mutableStateOf(false) }
+    if (showingShelves && shelfMenu != null) {
+        shelfMenu(item, runAction) { showingShelves = false }
+        return
+    }
     if (isTrashMode) {
         if (onRestoreFromTrash != null) {
             BookdockMenuItem(
@@ -705,6 +731,7 @@ private fun ColumnScope.BookCardMenuContent(
         }
         if (canOrganize && (onTogglePin != null || onToggleHide != null)) {
             BookdockMenuDivider()
+            if (shelfMenu != null) ShelfMenuEntry { showingShelves = true }
             if (onOrganize != null) DeviceOrganizationActions { kind -> runAction { onOrganize(kind) } }
             if (onTogglePin != null) {
                 BookdockMenuItem(
@@ -734,6 +761,21 @@ private fun ColumnScope.BookCardMenuContent(
                     onClick = { runAction(onToggleHide) },
                 )
             }
+        }
+        if (item is LibraryBookItem.Device && onUploadToServer != null) {
+            BookdockMenuDivider()
+            BookdockMenuItem(
+                text = stringResource(R.string.upload_book_to_server),
+                leadingIcon = {
+                    Icon(
+                        Icons.Outlined.CloudUpload,
+                        contentDescription = null,
+                        tint = colors.ink,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                onClick = { runAction(onUploadToServer) },
+            )
         }
         if (item is LibraryBookItem.Server) {
             if (item.isDownloaded && onRemoveDownload != null) {

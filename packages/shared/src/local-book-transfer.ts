@@ -108,6 +108,7 @@ export const localBookImportPayloadSchema = z.object({
       tags: tagNameListSchema.optional(),
       pinnedAt: timestampSchema.nullable().optional(),
       hidden: z.boolean().optional(),
+      removeCover: z.boolean().optional(),
       coverPaletteId: z.enum(COVER_PALETTE_IDS).nullable().optional(),
     }).optional(),
     txtRulePatterns: tocRulePatternsSchema.nullable().optional(),

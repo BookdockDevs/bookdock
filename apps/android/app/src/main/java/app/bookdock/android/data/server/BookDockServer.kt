@@ -3,6 +3,7 @@ package app.bookdock.android.data.server
 import app.bookdock.android.model.AccountProfile
 import app.bookdock.android.model.CatalogUndoReceipt
 import app.bookdock.android.model.CatalogVisibility
+import app.bookdock.android.model.InstanceInfo
 import app.bookdock.android.model.LibraryInvitePreview
 import app.bookdock.android.model.ReaderContentImage
 import app.bookdock.android.model.ReaderIdeaSharing
@@ -31,12 +32,18 @@ import okhttp3.Cookie
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.Buffer as OkioBuffer
+import okio.BufferedSink
+import okio.ForwardingSink
+import okio.buffer
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -119,6 +126,81 @@ data class PublicationEntryBytes(
     val mime: String,
     val bytes: ByteArray,
 )
+
+sealed interface UploadTransferProgress {
+    data object Preparing : UploadTransferProgress
+    data class Uploading(val sent: Long, val total: Long) : UploadTransferProgress
+    data object Processing : UploadTransferProgress
+    data object Completed : UploadTransferProgress
+
+    val fraction: Float?
+        get() = when (this) {
+            is Uploading -> if (total > 0L) (sent.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+            else -> null
+        }
+
+    val percent: Int?
+        get() = fraction?.let { (it * 100f).toInt().coerceIn(0, 100) }
+}
+
+data class TransferUploadPart(
+    val name: String,
+    val file: File,
+    val mimeType: String,
+    val fileName: String,
+)
+
+data class LocalBookDuplicateResult(
+    val duplicated: Boolean,
+    val bookId: String? = null,
+    val title: String? = null,
+)
+
+data class ImportDeviceBookReceipt(
+    val book: ServerBook,
+    val rawBookJson: JSONObject,
+    val requestId: String,
+)
+
+private class CountingRequestBody(
+    private val delegate: RequestBody,
+    private val onProgress: (UploadTransferProgress) -> Unit,
+) : RequestBody() {
+    override fun contentType(): MediaType? = delegate.contentType()
+    override fun contentLength(): Long = delegate.contentLength()
+
+    override fun writeTo(sink: BufferedSink) {
+        val total = contentLength()
+        var written = 0L
+        var lastReportedSent = -1L
+        var lastReportNanos = 0L
+        var reportedProcessing = false
+        val countingSink = object : ForwardingSink(sink) {
+            override fun write(source: OkioBuffer, byteCount: Long) {
+                super.write(source, byteCount)
+                if (total <= 0L) return
+                written = (written + byteCount).coerceAtMost(total)
+                if (written >= total) {
+                    if (!reportedProcessing) {
+                        reportedProcessing = true
+                        lastReportedSent = written
+                        onProgress(UploadTransferProgress.Processing)
+                    }
+                } else {
+                    val now = System.nanoTime()
+                    if (written != lastReportedSent && (lastReportNanos == 0L || now - lastReportNanos >= 100_000_000L)) {
+                        lastReportedSent = written
+                        lastReportNanos = now
+                        onProgress(UploadTransferProgress.Uploading(written, total))
+                    }
+                }
+            }
+        }
+        val buffered = countingSink.buffer()
+        delegate.writeTo(buffered)
+        buffered.flush()
+    }
+}
 
 /**
  * HTTP client for a single Bookdock server instance & authenticated session.
@@ -235,6 +317,96 @@ class BookDockServer internal constructor(
         val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
         val userObj = data.optJSONObject("user") ?: data
         parseAccountProfile(userObj)
+    }
+
+    suspend fun fetchInstanceInfo(): InstanceInfo = withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("auth", "instance")).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse("missing_instance_info")
+        parseInstanceInfo(data)
+    }
+
+    suspend fun checkTransferDuplicate(sha256: String, format: String): LocalBookDuplicateResult =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+                .put("sha256", sha256)
+                .put("format", format)
+                .toString()
+            val data = postJson(apiUrl("books", "duplicate-check"), body).optJSONObject("data")
+                ?: throw ServerException.InvalidResponse("missing_duplicate_check")
+            LocalBookDuplicateResult(
+                duplicated = data.optBoolean("duplicated", false),
+                bookId = data.stringOrNull("bookId"),
+                title = data.stringOrNull("title"),
+            )
+        }
+
+    suspend fun importDeviceBook(
+        payloadJson: String,
+        files: List<TransferUploadPart>,
+        requestId: String,
+        onProgress: ((UploadTransferProgress) -> Unit)? = null,
+    ): ImportDeviceBookReceipt = withContext(Dispatchers.IO) {
+        val uploadClient = client.newBuilder()
+            .callTimeout(0, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(120, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+        val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("payload", payloadJson)
+        for (part in files) {
+            val size = part.file.length()
+            if (!part.file.isFile || size <= 0L) {
+                throw IOException("Invalid upload file part: ${part.name}")
+            }
+            val safeName = part.fileName.map { ch ->
+                if (ch == '"' || ch == '\\' || ch == '\r' || ch == '\n') '_' else ch
+            }.joinToString("")
+            multipart.addFormDataPart(
+                part.name,
+                safeName,
+                part.file.asRequestBody(part.mimeType.toMediaType()),
+            )
+        }
+        val rawBody: RequestBody = multipart.build()
+        val body = if (onProgress != null) CountingRequestBody(rawBody, onProgress) else rawBody
+        val request = Request.Builder()
+            .url(apiUrl("books", "import-from-local"))
+            .post(body)
+            .build()
+        val root = suspendCancellableCoroutine<JSONObject> { cont ->
+            var activeCall: Call? = null
+            cont.invokeOnCancellation { activeCall?.cancel() }
+            try {
+                val parsed = executeRaw(
+                    request = request,
+                    onCall = { call ->
+                        activeCall = call
+                        if (cont.isCancelled) call.cancel()
+                    },
+                    httpClient = uploadClient,
+                    onSuccess = { response ->
+                        if (response.code != 201) throw ServerException.InvalidResponse("unconfirmed_import")
+                        parseJsonResponse(response)
+                    },
+                )
+                if (cont.isActive) cont.resume(parsed)
+            } catch (e: Throwable) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+        }
+        val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse("missing_import_receipt")
+        val receiptRequestId = data.stringOrNull("requestId")
+            ?: throw ServerException.InvalidResponse("missing_import_request_id")
+        if (receiptRequestId != requestId) {
+            throw ServerException.InvalidResponse("import_request_id_mismatch")
+        }
+        val bookObj = data.optJSONObject("book") ?: throw ServerException.InvalidResponse("missing_imported_book")
+        ImportDeviceBookReceipt(
+            book = parseServerBook(bookObj),
+            rawBookJson = JSONObject(bookObj.toString()),
+            requestId = receiptRequestId,
+        )
     }
 
     suspend fun logout() = withContext(Dispatchers.IO) {
@@ -541,38 +713,85 @@ class BookDockServer internal constructor(
         parseSharedVersions(data, libraryId)
     }
 
+    suspend fun collectSharedVersion(libraryId: String, versionLinkId: String): Boolean = withContext(Dispatchers.IO) {
+        val root = postJson(apiUrl("libraries", libraryId, "versions", versionLinkId, "collect"), "{}")
+        root.optJSONObject("data")?.optBoolean("alreadyExists", false) ?: false
+    }
+
+    data class SharedWorkSaveResult(
+        val versions: List<ServerBook>,
+        val undoToken: String?,
+    )
+
+    data class SharedBookRemoval(
+        val workDeleted: Boolean,
+        val trashed: Boolean,
+        val undoToken: String?,
+    )
+
     suspend fun setSharedWorkHidden(libraryId: String, workId: String, hidden: Boolean): String? =
-        withContext(Dispatchers.IO) {
-            val patch = JSONObject().put("hidden", hidden)
-            saveSharedVisibility(libraryId, workId, JSONObject().put("work", patch)) {
-                patchJson(apiUrl("libraries", libraryId, "books", workId), patch.toString())
-            }
-        }
+        saveSharedWork(libraryId, workId, hidden = hidden).undoToken
 
     suspend fun setSharedVersionListed(libraryId: String, workId: String, linkId: String, listed: Boolean): String? =
-        withContext(Dispatchers.IO) {
-            val status = if (listed) "published" else "unlisted"
-            val patch = JSONObject().put("status", status)
-            val versions = JSONArray().put(JSONObject().put("id", linkId).put("patch", patch))
-            saveSharedVisibility(libraryId, workId, JSONObject().put("versions", versions)) {
-                patchJson(apiUrl("libraries", libraryId, "books", workId, "versions", linkId), patch.toString())
-            }
-        }
+        saveSharedWork(libraryId, workId, versionLinkId = linkId, listed = listed).undoToken
 
-    private fun saveSharedVisibility(
+    suspend fun saveSharedWork(
         libraryId: String,
         workId: String,
-        payload: JSONObject,
-        legacyPatch: () -> Unit,
-    ): String? {
-        return try {
-            postJson(apiUrl("libraries", libraryId, "books", workId, "save"), payload.toString())
-                .optJSONObject("undo")?.stringOrNull("token")
-        } catch (e: ServerException.Api) {
-            if (e.code != null || e.httpStatus !in setOf(404, 405)) throw e
-            legacyPatch()
+        pinned: Boolean? = null,
+        hidden: Boolean? = null,
+        versionLinkId: String? = null,
+        listed: Boolean? = null,
+    ): SharedWorkSaveResult = withContext(Dispatchers.IO) {
+        val workPatch = JSONObject().apply {
+            if (pinned != null) put("pinned", pinned)
+            if (hidden != null) put("hidden", hidden)
+        }
+        val versionPatch = if (versionLinkId != null && listed != null) {
+            JSONObject().put("status", if (listed) "published" else "unlisted")
+        } else {
             null
         }
+        val payload = JSONObject().apply {
+            if (workPatch.length() > 0) put("work", workPatch)
+            if (versionLinkId != null && versionPatch != null) {
+                put("versions", JSONArray().put(JSONObject().put("id", versionLinkId).put("patch", versionPatch)))
+            }
+        }
+        try {
+            val root = postJson(apiUrl("libraries", libraryId, "books", workId, "save"), payload.toString())
+            val data = root.optJSONObject("data")
+            val versions = if (data?.has("versions") == true) parseSharedVersions(data, libraryId) else emptyList()
+            SharedWorkSaveResult(versions = versions, undoToken = root.optJSONObject("undo")?.stringOrNull("token"))
+        } catch (e: ServerException.Api) {
+            if (e.code != null || e.httpStatus !in setOf(404, 405)) throw e
+            if (workPatch.length() > 0) {
+                patchJson(apiUrl("libraries", libraryId, "books", workId), workPatch.toString())
+            }
+            if (versionLinkId != null && versionPatch != null) {
+                patchJson(apiUrl("libraries", libraryId, "books", workId, "versions", versionLinkId), versionPatch.toString())
+            }
+            SharedWorkSaveResult(versions = emptyList(), undoToken = null)
+        }
+    }
+
+    suspend fun deleteSharedBook(
+        libraryId: String,
+        workId: String,
+        versionLinkId: String? = null,
+    ): SharedBookRemoval = withContext(Dispatchers.IO) {
+        val url = if (versionLinkId != null) {
+            apiUrl("libraries", libraryId, "books", workId, "versions", versionLinkId)
+        } else {
+            apiUrl("libraries", libraryId, "books", workId)
+        }
+        val root = deleteJson(url)
+        val data = root.optJSONObject("data")
+        SharedBookRemoval(
+            workDeleted = data?.optBoolean("workDeleted", false) ?: false,
+            trashed = data?.optBoolean("trashed", false) ?: false,
+            undoToken = root.optJSONObject("undo")?.stringOrNull("token"),
+        )
     }
 
     suspend fun undoSharedVisibility(token: String) {
@@ -580,7 +799,7 @@ class BookDockServer internal constructor(
     }
 
     suspend fun bookDetail(bookId: String, background: Boolean = false): ServerBook {
-        val url = apiUrl("books", bookId)
+        val url = apiUrl("books", bookId).newBuilder().addQueryParameter("showHidden", "1").build()
         val priority = if (background) ReaderRequestScheduler.Priority.BACKGROUND else ReaderRequestScheduler.Priority.FOREGROUND
         return readerRequests.read(DetailRead(url), priority) {
             val root = getReaderJson(url)
@@ -603,6 +822,301 @@ class BookDockServer internal constructor(
         parseServerBook(data)
     }
 
+    suspend fun updateReadStatus(bookId: String, readStatus: String): ServerBook = withContext(Dispatchers.IO) {
+        val payload = JSONObject().put("readStatus", readStatus)
+        val root = patchJson(apiUrl("books", bookId), payload.toString())
+        val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        parseServerBook(data)
+    }
+
+    suspend fun savePrivateBookShelf(bookId: String, shelfId: String?): ServerBook = withContext(Dispatchers.IO) {
+        val org = JSONObject().put("shelfId", shelfId ?: JSONObject.NULL)
+        val payload = JSONObject().put("organization", org)
+        val root = postJson(apiUrl("books", bookId, "save"), payload.toString())
+        val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        parseServerBook(data)
+    }
+
+    suspend fun savePrivateBook(
+        bookId: String,
+        bookPatch: JSONObject? = null,
+        organizationPatch: JSONObject? = null,
+        coverChange: app.bookdock.android.model.BookCoverChange = app.bookdock.android.model.BookCoverChange.Unchanged,
+    ): Pair<ServerBook, String?> = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            if (bookPatch != null && bookPatch.length() > 0) put("book", bookPatch)
+            if (organizationPatch != null && organizationPatch.length() > 0) put("organization", organizationPatch)
+            when (coverChange) {
+                app.bookdock.android.model.BookCoverChange.Unchanged -> Unit
+                app.bookdock.android.model.BookCoverChange.Remove -> put("cover", "remove")
+                is app.bookdock.android.model.BookCoverChange.Replace -> put("cover", "replace")
+            }
+        }
+        val url = apiUrl("books", bookId, "save")
+        val root = if (coverChange is app.bookdock.android.model.BookCoverChange.Replace) {
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("payload", payload.toString())
+                .addFormDataPart(
+                    "cover",
+                    "cover.${coverChange.extension}",
+                    coverChange.bytes.toRequestBody(coverChange.mimeType.toMediaType()),
+                )
+                .build()
+            val req = Request.Builder().url(url).post(multipart).build()
+            executeJson(req)
+        } else {
+            postJson(url, payload.toString())
+        }
+        val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        val undoToken = root.optJSONObject("undo")?.stringOrNull("token")
+        parseServerBook(data) to undoToken
+    }
+
+    suspend fun saveSharedWorkMetadata(
+        libraryId: String,
+        workId: String,
+        workPatch: JSONObject,
+        versionLinkId: String,
+        versionPatch: JSONObject,
+        coverChange: app.bookdock.android.model.BookCoverChange = app.bookdock.android.model.BookCoverChange.Unchanged,
+    ): SharedWorkSaveResult = withContext(Dispatchers.IO) {
+        val versionsArray = JSONArray()
+        val hasVersionChanges = versionPatch.length() > 0 ||
+            coverChange !is app.bookdock.android.model.BookCoverChange.Unchanged
+        if (hasVersionChanges) {
+            val entry = JSONObject()
+                .put("id", versionLinkId)
+                .put("patch", versionPatch)
+            when (coverChange) {
+                app.bookdock.android.model.BookCoverChange.Unchanged -> Unit
+                app.bookdock.android.model.BookCoverChange.Remove -> entry.put("cover", "remove")
+                is app.bookdock.android.model.BookCoverChange.Replace -> entry.put("cover", "replace")
+            }
+            versionsArray.put(entry)
+        }
+        val payload = JSONObject().apply {
+            if (workPatch.length() > 0) put("work", workPatch)
+            if (versionsArray.length() > 0) put("versions", versionsArray)
+        }
+        val url = apiUrl("libraries", libraryId, "books", workId, "save")
+        val root = if (coverChange is app.bookdock.android.model.BookCoverChange.Replace) {
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("payload", payload.toString())
+                .addFormDataPart(
+                    "cover:$versionLinkId",
+                    "cover.${coverChange.extension}",
+                    coverChange.bytes.toRequestBody(coverChange.mimeType.toMediaType()),
+                )
+                .build()
+            val req = Request.Builder().url(url).post(multipart).build()
+            executeJson(req)
+        } else {
+            postJson(url, payload.toString())
+        }
+        val data = root.optJSONObject("data")
+        val versions = if (data?.has("versions") == true) parseSharedVersions(data, libraryId) else emptyList()
+        SharedWorkSaveResult(versions = versions, undoToken = root.optJSONObject("undo")?.stringOrNull("token"))
+    }
+
+    suspend fun bookMetadataSource(bookId: String): app.bookdock.android.model.BookMetadataSource? =
+        withContext(Dispatchers.IO) {
+            val root = getJson(apiUrl("books", bookId, "metadata-source"))
+            val data = root.optJSONObject("data") ?: return@withContext null
+            parseBookMetadataSource(data)
+        }
+
+    suspend fun sharedVersionMetadataSource(
+        libraryId: String,
+        workId: String,
+        versionLinkId: String,
+    ): app.bookdock.android.model.BookMetadataSource? = withContext(Dispatchers.IO) {
+        val root = getJson(apiUrl("libraries", libraryId, "books", workId, "versions", versionLinkId, "metadata-source"))
+        val data = root.optJSONObject("data") ?: return@withContext null
+        parseBookMetadataSource(data)
+    }
+
+    suspend fun metadataConfiguration(): app.bookdock.android.model.MetadataLookupConfiguration =
+        withContext(Dispatchers.IO) {
+            val root = getJson(apiUrl("integrations", "metadata-lookup", "config"))
+            val data = root.optJSONObject("data") ?: JSONObject()
+            app.bookdock.android.model.MetadataLookupConfiguration(
+                googlebooks = data.optBoolean("googlebooks", false),
+                weread = data.optBoolean("weread", false),
+            )
+        }
+
+    suspend fun metadataSources(): List<app.bookdock.android.model.MetadataLookupProvider> =
+        withContext(Dispatchers.IO) {
+            val root = getJson(apiUrl("integrations", "personal-sources"))
+            val arr = root.optJSONArray("data") ?: return@withContext emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val sourceId = obj.stringOrNull("sourceId") ?: continue
+                    val name = obj.stringOrNull("name") ?: sourceId
+                    add(
+                        app.bookdock.android.model.MetadataLookupProvider(
+                            id = "personal:$sourceId",
+                            label = name,
+                            isPersonal = true,
+                            hasDetail = obj.optBoolean("hasDetail", false),
+                            hasIcon = obj.optBoolean("hasIcon"),
+                        ),
+                    )
+                }
+            }
+        }
+
+    suspend fun personalSourceIcon(sourceId: String): ByteArray? = withContext(Dispatchers.IO) {
+        val url = apiUrl("integrations", "personal-sources", sourceId, "icon")
+        executeReaderRaw(Request.Builder().url(url).get().build()) { it.body?.bytes() }
+    }
+
+    suspend fun searchMetadata(
+        provider: String,
+        query: String,
+        weReadScope: String? = null,
+    ): List<app.bookdock.android.model.MetadataSearchCandidate> = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("provider", provider)
+            .put("query", query)
+            .apply {
+                if (provider == "weread" && !weReadScope.isNullOrBlank()) {
+                    put("weReadScope", weReadScope)
+                }
+            }
+        val root = postJson(apiUrl("integrations", "metadata-lookup", "search"), payload.toString())
+        val arr = root.optJSONArray("data") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                parseMetadataCandidate(obj, provider)?.let(this::add)
+            }
+        }
+    }
+
+    suspend fun metadataDetail(
+        provider: String,
+        id: String,
+    ): app.bookdock.android.model.MetadataSearchCandidate? = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("provider", provider)
+            .put("id", id)
+        val root = postJson(apiUrl("integrations", "metadata-lookup", "detail"), payload.toString())
+        val data = root.optJSONObject("data") ?: return@withContext null
+        parseMetadataCandidate(data, provider)
+    }
+
+    suspend fun metadataCover(provider: String, coverUrl: String): ByteArray = withContext(Dispatchers.IO) {
+        val url = apiUrl("integrations", "metadata-lookup", "cover").newBuilder()
+            .addQueryParameter("provider", provider)
+            .addQueryParameter("url", coverUrl)
+            .build()
+        val req = Request.Builder().url(url).get().build()
+        executeRaw(req) { resp ->
+            val type = resp.header("Content-Type")?.lowercase().orEmpty()
+            if (!type.startsWith("image/")) throw ServerException.InvalidResponse("metadata_cover_not_image")
+            resp.body?.bytes() ?: throw ServerException.InvalidResponse("empty_metadata_cover")
+        }
+    }
+
+    suspend fun exportBookFile(
+        book: ServerBook,
+        targetFormat: String,
+        destination: File,
+        applyReplacements: Boolean = false,
+        onProgress: (app.bookdock.android.model.BookExportProgress) -> Unit,
+    ): String = withContext(Dispatchers.IO) {
+        if (!book.readable || account == null) throw ServerException.Api(403, "FORBIDDEN", null)
+        val format = targetFormat.lowercase()
+        val rawEpub = format == "epub" && book.format.equals("epub", ignoreCase = true)
+        val endpoint = if (rawEpub) "file" else "export.$format"
+        val urlBuilder = apiUrl("books", book.id, endpoint).newBuilder()
+            .addQueryParameter("showHidden", "1")
+        if (!rawEpub) {
+            if (!applyReplacements) urlBuilder.addQueryParameter("plain", "1")
+        } else if (!book.revisionId.isNullOrBlank()) {
+            urlBuilder.addQueryParameter("revisionId", book.revisionId)
+        }
+        onProgress(app.bookdock.android.model.BookExportProgress.Waiting)
+        val req = Request.Builder().url(urlBuilder.build()).get().build()
+        executeReaderRaw(req) { resp ->
+            val total = resp.body?.contentLength()?.takeIf { it > 0L }
+            onProgress(app.bookdock.android.model.BookExportProgress.Downloading(0L, total))
+            val disposition = resp.header("Content-Disposition")
+            val parsedName = disposition?.let {
+                Regex("""filename\*=UTF-8''([^;]+)""", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1)
+            }?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrNull() }
+                ?.takeIf { it.isNotBlank() }
+            val fallbackName = "${book.title.ifBlank { "book" }}.$format"
+            destination.parentFile?.mkdirs()
+            val body = resp.body ?: throw ServerException.InvalidResponse("empty_export_body")
+            var loaded = 0L
+            var lastReported = 0L
+            val buffer = ByteArray(65_536)
+            body.byteStream().use { input ->
+                FileOutputStream(destination).use { output ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                        loaded += read
+                        if (loaded - lastReported >= 65_536L) {
+                            lastReported = loaded
+                            onProgress(app.bookdock.android.model.BookExportProgress.Downloading(loaded, total))
+                        }
+                    }
+                }
+            }
+            onProgress(app.bookdock.android.model.BookExportProgress.Downloading(loaded, total ?: loaded.takeIf { it > 0L }))
+            parsedName ?: fallbackName
+        }
+    }
+
+    suspend fun bookShare(
+        versionId: String,
+        libraryId: String? = null,
+    ): app.bookdock.android.model.BookShareLink? = withContext(Dispatchers.IO) {
+        val url = apiUrl("book-shares", "books", versionId).newBuilder().apply {
+            if (!libraryId.isNullOrBlank()) addQueryParameter("libraryId", libraryId)
+        }.build()
+        val root = getJson(url)
+        val data = root.optJSONObject("data") ?: return@withContext null
+        parseBookShareLink(data)
+    }
+
+    suspend fun createBookShare(
+        versionId: String,
+        libraryId: String? = null,
+        duration: app.bookdock.android.model.BookShareDuration,
+        replace: Boolean,
+    ): app.bookdock.android.model.BookShareLink = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("duration", duration.rawValue)
+            .put("replace", replace)
+            .apply {
+                if (!libraryId.isNullOrBlank()) put("libraryId", libraryId)
+            }
+        val root = postJson(apiUrl("book-shares", "books", versionId), payload.toString())
+        val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        parseBookShareLink(data) ?: throw ServerException.InvalidResponse()
+    }
+
+    suspend fun revokeBookShare(versionId: String, libraryId: String? = null) = withContext(Dispatchers.IO) {
+        val url = apiUrl("book-shares", "books", versionId).newBuilder().apply {
+            if (!libraryId.isNullOrBlank()) addQueryParameter("libraryId", libraryId)
+        }.build()
+        deleteJson(url)
+    }
+
+    fun resolveShareUrl(rawUrl: String): String {
+        val parsed = rawUrl.toHttpUrlOrNull()
+        if (parsed != null) return parsed.toString()
+        return baseUrl.resolve(rawUrl)?.toString() ?: rawUrl
+    }
+
     suspend fun listTrashBooks(): List<ServerBook> = withContext(Dispatchers.IO) {
         val all = mutableListOf<ServerBook>()
         var page = 1
@@ -621,13 +1135,12 @@ class BookDockServer internal constructor(
         all.sortedByDescending { it.deletedAtMs ?: 0L }
     }
 
-    suspend fun moveBookToTrash(bookId: String, deleteReadingData: Boolean = false) = withContext(Dispatchers.IO) {
-        val payload = JSONObject().apply {
-            put("ids", JSONArray(listOf(bookId)))
-            put("deleteUserData", deleteReadingData)
-        }
-        postJson(apiUrl("books", "batch", "trash"), payload.toString())
-        Unit
+    suspend fun moveBookToTrash(bookId: String, deleteReadingData: Boolean = false): String? = withContext(Dispatchers.IO) {
+        val url = apiUrl("books", bookId).newBuilder()
+            .addQueryParameter("deleteUserData", if (deleteReadingData) "true" else "false")
+            .build()
+        val root = deleteJson(url)
+        root.optJSONObject("undo")?.stringOrNull("token")
     }
 
     suspend fun restoreBookFromTrash(bookId: String) = withContext(Dispatchers.IO) {
@@ -1158,16 +1671,20 @@ class BookDockServer internal constructor(
         }
     }
 
-    suspend fun fetchCoverBytes(bookId: String, coverUrl: String?): ByteArray? {
+    suspend fun fetchCoverBytes(bookId: String, coverUrl: String?, original: Boolean = false): ByteArray? {
         val url = if (!coverUrl.isNullOrBlank() && coverUrl.startsWith("/")) {
             baseUrl.resolve(coverUrl) ?: apiUrl("books", bookId, "cover")
         } else {
             apiUrl("books", bookId, "cover")
         }
         return try {
-            readerRequests.read(CoverRead(url), ReaderRequestScheduler.Priority.BACKGROUND) {
-                executeReaderRaw(Request.Builder().url(url).get().build()) { response -> response.body?.bytes() }
+            val target = if (original) url.newBuilder().setQueryParameter("size", "original").build() else url
+            readerRequests.read(CoverRead(target), ReaderRequestScheduler.Priority.BACKGROUND) {
+                executeReaderRaw(Request.Builder().url(target).get().build()) { response -> response.body?.bytes() }
             }
+        } catch (error: ServerException.Api) {
+            if (error.httpStatus == 404 && error.code == "BOOK_NOT_FOUND") throw error
+            null
         } catch (_: IOException) {
             null
         }
@@ -1529,6 +2046,7 @@ class BookDockServer internal constructor(
         request: Request,
         allowPlainNotFound: Boolean = false,
         onCall: (Call) -> Unit = {},
+        httpClient: OkHttpClient = client,
         onSuccess: (okhttp3.Response) -> T,
     ): T {
         val sent = synchronized(authLock) {
@@ -1538,7 +2056,7 @@ class BookDockServer internal constructor(
         val authenticatedRequest = if (sent == null) request else request.newBuilder()
             .header("Cookie", "${sent.name}=${sent.value}")
             .build()
-        val call = client.newCall(authenticatedRequest)
+        val call = httpClient.newCall(authenticatedRequest)
         onCall(call)
         val response = try {
             call.execute()
@@ -1672,6 +2190,18 @@ class BookDockServer internal constructor(
                 initialSession = session,
                 onUnauthorized = onUnauthorized,
             )
+
+        internal fun parseInstanceInfo(obj: JSONObject): InstanceInfo = InstanceInfo(
+            allowUserUpload = if (obj.has("allowUserUpload") && !obj.isNull("allowUserUpload")) {
+                obj.optBoolean("allowUserUpload", true)
+            } else true,
+            allowUserResourceUpload = if (obj.has("allowUserResourceUpload") && !obj.isNull("allowUserResourceUpload")) {
+                obj.optBoolean("allowUserResourceUpload", true)
+            } else true,
+            uploadMaxBytes = if (obj.has("uploadMaxBytes") && !obj.isNull("uploadMaxBytes")) {
+                obj.optLong("uploadMaxBytes", 0L).takeIf { it > 0L }
+            } else null,
+        )
 
         internal fun parseAccountProfile(obj: JSONObject): AccountProfile = AccountProfile(
             id = obj.getString("id"),
@@ -1841,6 +2371,19 @@ class BookDockServer internal constructor(
                 } else {
                     null
                 },
+                workEffectiveHidden = if (obj.has("workEffectiveHidden") && !obj.isNull("workEffectiveHidden")) {
+                    obj.optBoolean("workEffectiveHidden")
+                } else {
+                    null
+                },
+                collected = if (obj.has("collected") && !obj.isNull("collected")) {
+                    obj.optBoolean("collected")
+                } else {
+                    null
+                },
+                ownsSource = obj.optBoolean("ownsSource", false),
+                readable = obj.optBoolean("readable", true),
+                maintainable = obj.optBoolean("maintainable", false),
                 shelfId = obj.stringOrNull("shelfId"),
                 categoryPath = buildList {
                     val arr = obj.optJSONArray("categoryPath")
@@ -1862,7 +2405,8 @@ class BookDockServer internal constructor(
                 },
                 fileSize = obj.optLong("fileSize", obj.optLong("size", 0L)),
                 wordCount = obj.optInt("wordCount", 0).takeIf { it > 0 },
-                description = obj.stringOrNull("description") ?: bookmeta?.stringOrNull("description"),
+                description = if (obj.has("description")) obj.stringOrNull("description")
+                    else bookmeta?.stringOrNull("description"),
                 publisher = obj.stringOrNull("publisher") ?: bookmeta?.stringOrNull("publisher"),
                 subjects = bookmeta?.optJSONArray("subjects")?.let { values ->
                     (0 until values.length()).mapNotNull { (values.opt(it) as? String)?.takeIf(String::isNotBlank) }
@@ -1876,7 +2420,92 @@ class BookDockServer internal constructor(
                     bookmeta != null && bookmeta.has("seriesIndex") && !bookmeta.isNull("seriesIndex") -> bookmeta.optDouble("seriesIndex")
                     else -> null
                 },
+                source = obj.optJSONObject("source")?.stringOrNull("libraryBookVersionId"),
+                descriptionOverridden = obj.has("descriptionOverride") && !obj.isNull("descriptionOverride"),
+                rawBookmetaJson = bookmeta?.toString(),
             )
+        }
+
+        private fun parseBookMetadataSource(data: JSONObject): app.bookdock.android.model.BookMetadataSource {
+            val valuesObj = data.optJSONObject("values") ?: JSONObject()
+            val authors = valuesObj.optJSONArray("authors")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+            }.orEmpty()
+            val subjects = valuesObj.optJSONArray("subjects")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+            }.orEmpty()
+            val provObj = data.optJSONObject("provenance")
+            val provenance = buildMap {
+                provObj?.keys()?.forEach { key ->
+                    val v = provObj.optString(key)
+                    if (v.isNotBlank()) put(key, v)
+                }
+            }
+            return app.bookdock.android.model.BookMetadataSource(
+                kind = data.optString("kind", "file"),
+                format = data.stringOrNull("format"),
+                fileName = data.stringOrNull("fileName"),
+                values = app.bookdock.android.model.DeviceBookMetadata(
+                    title = valuesObj.stringOrNull("title"),
+                    authors = authors,
+                    description = valuesObj.stringOrNull("description"),
+                    language = valuesObj.stringOrNull("language"),
+                    publisher = valuesObj.stringOrNull("publisher"),
+                    published = valuesObj.stringOrNull("published"),
+                    isbn = valuesObj.stringOrNull("isbn"),
+                    series = valuesObj.stringOrNull("series"),
+                    seriesIndex = if (valuesObj.has("seriesIndex") && !valuesObj.isNull("seriesIndex")) {
+                        valuesObj.optDouble("seriesIndex").takeIf { !it.isNaN() }
+                    } else null,
+                    subjects = subjects,
+                ),
+                provenance = provenance,
+            )
+        }
+
+        private fun parseMetadataCandidate(
+            obj: JSONObject,
+            fallbackProvider: String,
+        ): app.bookdock.android.model.MetadataSearchCandidate? {
+            val id = obj.stringOrNull("id") ?: return null
+            val title = obj.stringOrNull("title") ?: ""
+            val authors = obj.optJSONArray("authors")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+            }.orEmpty()
+            val tags = obj.optJSONArray("tags")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+            }.orEmpty()
+            val subjects = obj.optJSONArray("subjects")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+            }.orEmpty()
+            return app.bookdock.android.model.MetadataSearchCandidate(
+                id = id,
+                provider = obj.stringOrNull("provider") ?: fallbackProvider,
+                title = title,
+                authors = authors,
+                description = obj.stringOrNull("description"),
+                publisher = obj.stringOrNull("publisher"),
+                published = obj.stringOrNull("published"),
+                isbn = obj.stringOrNull("isbn"),
+                language = obj.stringOrNull("language"),
+                coverUrl = obj.stringOrNull("coverUrl"),
+                sourceUrl = obj.stringOrNull("sourceUrl").orEmpty(),
+                series = obj.stringOrNull("series"),
+                seriesIndex = obj.stringOrNull("seriesIndex"),
+                subjects = subjects,
+                category = obj.stringOrNull("category"),
+                tags = tags,
+            )
+        }
+
+        private fun parseBookShareLink(data: JSONObject): app.bookdock.android.model.BookShareLink? {
+            val url = data.stringOrNull("url") ?: return null
+            val duration = app.bookdock.android.model.BookShareDuration.fromRaw(data.stringOrNull("duration"))
+                ?: app.bookdock.android.model.BookShareDuration.SEVEN_DAYS
+            val expiresAt = if (data.has("expiresAt") && !data.isNull("expiresAt")) {
+                data.optLong("expiresAt").takeIf { it > 0L }
+            } else null
+            return app.bookdock.android.model.BookShareLink(url = url, duration = duration, expiresAtMs = expiresAt)
         }
 
         internal fun parseProgress(obj: JSONObject): ReadingProgress {
@@ -1955,6 +2584,7 @@ class BookDockServer internal constructor(
                         put("versionStatus", version.stringOrNull("status"))
                         put("hiddenReason", work.stringOrNull("hiddenReason"))
                         put("hidden", work.optBoolean("hidden"))
+                        put("workEffectiveHidden", work.optBoolean("effectiveHidden"))
                         put("effectiveHidden", work.optBoolean("effectiveHidden") || version.optString("status") == "unlisted")
                         put("pinnedAt", work.opt("pinnedAt"))
                         put("categoryPath", work.optJSONArray("categoryPath"))
@@ -1963,8 +2593,8 @@ class BookDockServer internal constructor(
                         put("title", effective?.stringOrNull("title") ?: version.stringOrNull("title") ?: work.optString("title"))
                         put("author", effective?.stringOrNull("author") ?: version.stringOrNull("author") ?: work.stringOrNull("author"))
                         put("authors", effective?.optJSONArray("authors") ?: version.optJSONArray("authors") ?: work.optJSONArray("authors"))
-                        put("bookmeta", effective?.optJSONObject("bookmeta"))
-                        put("description", effective?.stringOrNull("description"))
+                        put("bookmeta", effective?.optJSONObject("bookmeta") ?: version.optJSONObject("meta"))
+                        put("description", effective?.opt("description"))
                         put("coverKey", if (effective == null) work.stringOrNull("coverKey") else effective.stringOrNull("coverKey"))
                         put(
                             "coverPaletteKey",
@@ -1980,7 +2610,9 @@ class BookDockServer internal constructor(
                         )
                         put("kind", "shared")
                     }
-                    add(parseServerBook(merged, sharedLibraryIdOverride = libraryId))
+                    add(parseServerBook(merged, sharedLibraryIdOverride = libraryId).copy(
+                        rawBookmetaJson = version.optJSONObject("meta")?.toString(),
+                    ))
                 }
             }
         }

@@ -72,9 +72,18 @@ import app.bookdock.android.ui.components.bookdockFrostStyle
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import app.bookdock.android.ui.library.BookDetailScreen
+import app.bookdock.android.ui.library.inVersionNumberOrder
+import app.bookdock.android.ui.library.versionLabel
+import app.bookdock.android.ui.library.BookDownloadSheet
+import app.bookdock.android.ui.library.BookMetadataEditSheet
+import app.bookdock.android.ui.library.BookShareSheet
+import app.bookdock.android.model.BookExportTarget
+import app.bookdock.android.model.BookShareContext
 import app.bookdock.android.model.DirectoryKind
-import app.bookdock.android.ui.library.DeviceMembershipSheet
+import app.bookdock.android.ui.library.BookClassificationSheet
+import app.bookdock.android.data.device.DeviceCatalogMembership
 import app.bookdock.android.ui.library.LibraryScreen
+import app.bookdock.android.ui.library.rememberShelfMenu
 import app.bookdock.android.ui.reader.ReaderScreen
 import app.bookdock.android.ui.settings.ServerConnectSheet
 import app.bookdock.android.ui.settings.SettingsScreen
@@ -126,8 +135,10 @@ fun RootScreen(
     val contextMenuController = remember { BookdockContextMenuController() }
     var showConnectSheet by rememberSaveable { mutableStateOf(false) }
     var organizing by remember(state.directorySession, state.sourceFilter, state.viewingTrash) { mutableStateOf<Pair<String, DirectoryKind>?>(null) }
+    val shelfMenu = rememberShelfMenu(viewModel, state.directorySession)
     organizing?.let { (id, kind) ->
-        DeviceMembershipSheet(state, id, kind, viewModel::refreshDirectory, viewModel::saveDeviceMembership, viewModel::createAndAssignShelf) {
+        val initial = remember(id) { state.deviceCatalogSnapshot.membership[id] ?: DeviceCatalogMembership() }
+        BookClassificationSheet(state, initial, kind, viewModel::refreshDirectory, { viewModel.saveDeviceMembership(id, it) }) {
             organizing = null
         }
     }
@@ -217,6 +228,10 @@ fun RootScreen(
                         onToggleBookHidden = viewModel::toggleBookHidden,
                         onDownloadBook = { viewModel.downloadServerBook(it.book) },
                         onRemoveDownload = { viewModel.removeServerDownload(it.book) },
+                        onUploadDeviceBook = { viewModel.migrateDeviceBook(it) },
+                        onCancelUpload = viewModel::cancelUpload,
+                        onConfirmPurgeDuplicate = viewModel::confirmPurgeDuplicateDeviceBook,
+                        onDismissDuplicate = viewModel::dismissDuplicateUploadPrompt,
                         onMoveBookToTrash = viewModel::moveBookToTrash,
                         onRestoreBookFromTrash = viewModel::restoreBookFromTrash,
                         onPurgeBookFromTrash = viewModel::permanentlyDeleteBookFromTrash,
@@ -226,6 +241,7 @@ fun RootScreen(
                         onSelectCategory = viewModel::selectCategory,
                         onCategoryScope = viewModel::setCategoryDirectOnly,
                         onOrganizeDevice = { id, kind -> organizing = id to kind },
+                        shelfMenu = shelfMenu,
                         onSelectTag = viewModel::selectTag,
                         onSetDirectoryModuleEnabled = viewModel::setDirectoryModuleEnabled,
                         onSetDirectorySort = viewModel::setDirectorySort,
@@ -320,7 +336,7 @@ fun RootScreen(
 
                     composable(ROUTE_BOOK_DETAIL) {
                         val detailId = state.detailBookId
-                        val detailBase = detailId?.let { state.resolveBookByStableId(it) }
+                        val detailBase = state.detailBase()
                         if (detailBase != null) {
                             val detailItem = state.detailItem(detailBase)
                             val serverBook = (detailItem as? LibraryBookItem.Server)?.book
@@ -329,7 +345,7 @@ fun RootScreen(
                                 activeLibrary?.id == serverBook.sharedLibraryId && activeLibrary.canManage
                             val canRead = state.canReadDetail(serverBook)
                             val canOrganize = state.activeLibrary == null &&
-                                (detailItem.isDevice || (detailItem as? LibraryBookItem.Server)?.book?.isOwned == true)
+                                (detailItem.isDevice || serverBook?.sharedLibraryId == null)
                             val categoryPath = when (detailItem) {
                                 is LibraryBookItem.Device -> state.deviceCatalogSnapshot.membership[detailItem.book.id]?.categoryPath.orEmpty()
                                 is LibraryBookItem.Server -> detailItem.book.categoryPath
@@ -341,11 +357,35 @@ fun RootScreen(
                             val isSharedDetail = serverBook?.sharedLibraryId != null
                             val detailLoading = detailBase is LibraryBookItem.Server &&
                                 state.loadingDetailBookId == detailBase.book.id
+                            val hasSelectedVersion = isSharedDetail && !state.sharedDetailAccessDenied &&
+                                state.selectedDetailVersion != null && state.selectedDetailVersion == serverBook?.libraryVersionLinkId
+                            val context = androidx.compose.ui.platform.LocalContext.current
+                            fun selectedVersionLabel() = serverBook?.takeIf { isSharedDetail }?.let {
+                                versionLabel(it, state.sharedDetailVersions.inVersionNumberOrder(), context)
+                            }
                             val hasCachedDetail = detailBase !is LibraryBookItem.Server || if (isSharedDetail) {
-                                state.sharedDetailVersions.isNotEmpty()
+                                hasSelectedVersion
                             } else {
                                 state.serverBookDetails.containsKey(detailBase.book.id)
                             }
+                            val selectedLinkId = serverBook?.libraryVersionLinkId
+                            val alreadyCollected = serverBook != null && (
+                                    serverBook.collected == true ||
+                                    serverBook.ownsSource
+                                )
+                            val collecting = selectedLinkId != null && state.collectingVersionLinkId == selectedLinkId
+                            var showEditMetadata by remember(detailItem.stableId, selectedLinkId) { mutableStateOf(false) }
+                            var exportTarget by remember(detailItem.stableId, selectedLinkId) { mutableStateOf<BookExportTarget?>(null) }
+                            var shareCtx by remember(detailItem.stableId, selectedLinkId) { mutableStateOf<BookShareContext?>(null) }
+                            val isCollectedSharedBook = !isSharedDetail && serverBook?.kind == "shared"
+                            val currentUserId = state.connectedAccount?.userId
+                            val canShareBookLink = currentUserId != null && serverBook != null && (
+                                (isSharedDetail && canManageShared && selectedLinkId != null) ||
+                                    (!isSharedDetail && canOrganize && !isCollectedSharedBook && serverBook.isOwned &&
+                                        serverBook.source == null && serverBook.collected != false)
+                                )
+                            val canEditMetadataNow = !detailLoading && !state.sharedVisibilitySaving && hasCachedDetail
+                            val canShareLinkNow = !detailLoading && hasCachedDetail
                             BookDetailScreen(
                                 item = detailItem,
                                 coverIdentity = detailItem.coverIdentity(state.connectedAccount?.scopeKey),
@@ -358,13 +398,79 @@ fun RootScreen(
                                 hasCachedDetail = hasCachedDetail,
                                 sharedVersions = state.sharedDetailVersions,
                                 sharedVisibilitySaving = state.sharedVisibilitySaving,
+                                canManageShared = canManageShared,
                                 canRead = canRead,
+                                canEditMetadataNow = canEditMetadataNow,
+                                canShareLinkNow = canShareLinkNow,
+                                updatingReadStatus = state.updatingReadStatus,
+                                collecting = collecting,
+                                alreadyCollected = alreadyCollected,
                                 onSelectVersion = viewModel::selectDetailVersion,
+                                onUpdateReadStatus = if (canOrganize && !isSharedDetail) {
+                                    { status -> viewModel.setReadStatus(detailItem, status) }
+                                } else null,
+                                onCollectSharedVersion = if (isSharedDetail) {
+                                    { viewModel.collectSharedVersion(serverBook) }
+                                } else null,
+                                onToggleSharedWorkPin = if (canManageShared && !state.sharedVisibilitySaving &&
+                                    hasSelectedVersion && detailBase is LibraryBookItem.Server && serverBook?.libraryBookId != null
+                                ) {
+                                    { viewModel.toggleSharedWorkPinned(detailBase, serverBook) }
+                                } else null,
                                 onChangeSharedVisibility = if (canManageShared && !state.sharedVisibilitySaving &&
-                                    state.sharedDetailVersions.isNotEmpty() && detailBase is LibraryBookItem.Server && serverBook?.libraryBookId != null
+                                    hasSelectedVersion && detailBase is LibraryBookItem.Server && serverBook?.libraryBookId != null
                                 ) {
                                     { work -> viewModel.changeSharedVisibility(detailBase, serverBook, work) }
                                 } else null,
+                                onDeleteSharedWork = if (canManageShared && !state.sharedVisibilitySaving &&
+                                    hasSelectedVersion && detailBase is LibraryBookItem.Server && serverBook?.libraryBookId != null
+                                ) {
+                                    { viewModel.deleteSharedBook(detailBase, serverBook, deleteWork = true) }
+                                } else null,
+                                onDeleteSharedVersion = if ((canManageShared || serverBook?.maintainable == true) &&
+                                    !state.sharedVisibilitySaving && hasSelectedVersion &&
+                                    detailBase is LibraryBookItem.Server && serverBook?.libraryBookId != null &&
+                                    serverBook.libraryVersionLinkId != null
+                                ) {
+                                    { viewModel.deleteSharedBook(detailBase, serverBook, deleteWork = false) }
+                                } else null,
+                                shelfMenu = shelfMenu,
+                                onEditMetadata = if (canOrganize || (isSharedDetail && canManageShared)) {
+                                    { showEditMetadata = true }
+                                } else null,
+                                onExportBook = if (canRead) {
+                                    {
+                                        exportTarget = when (detailItem) {
+                                            is LibraryBookItem.Device -> BookExportTarget(
+                                                id = detailItem.stableId,
+                                                title = detailItem.title,
+                                                sourceFormat = detailItem.format,
+                                                deviceBook = detailItem.book,
+                                            )
+                                            is LibraryBookItem.Server -> BookExportTarget(
+                                                id = detailItem.stableId,
+                                                title = detailItem.title,
+                                                sourceFormat = detailItem.format,
+                                                versionLabel = selectedVersionLabel(),
+                                                serverBook = detailItem.book,
+                                            )
+                                        }
+                                    }
+                                } else null,
+                                onShareLink = if (canShareBookLink) {
+                                    {
+                                        shareCtx = BookShareContext(
+                                            versionId = serverBook.versionId ?: serverBook.id,
+                                            libraryId = if (isSharedDetail) serverBook.sharedLibraryId else null,
+                                            title = serverBook.title,
+                                            versionLabel = selectedVersionLabel(),
+                                            format = serverBook.format,
+                                            userId = currentUserId,
+                                        )
+                                    }
+                                } else null,
+                                onExportCover = { viewModel.exportCoverToCache(detailItem, it) },
+                                loadFullCover = viewModel::fullCover,
                                 peekCover = viewModel::peekCoverBytes,
                                 loadCover = { item -> viewModel.loadCoverBytes(item) },
                                 onRetryLoadDetail = { viewModel.openBookDetail(detailBase) },
@@ -386,22 +492,171 @@ fun RootScreen(
                                     viewModel.closeBookDetail()
                                     viewModel.selectTag(tag)
                                 },
-                                onOrganize = if (canOrganize && detailItem is LibraryBookItem.Device) {
-                                    { kind -> organizing = detailItem.book.id to kind }
-                                } else null,
-                                onTogglePin = { viewModel.toggleBookPinned(detailItem) },
-                                onToggleHide = { viewModel.toggleBookHidden(detailItem) },
                                 onDownload = if (detailItem is LibraryBookItem.Server && canRead) {
                                     { viewModel.downloadServerBook(detailItem.book) }
                                 } else null,
                                 onRemoveDownload = if (detailItem is LibraryBookItem.Server) {
                                     { viewModel.removeServerDownload(detailItem.book) }
                                 } else null,
+                                activeUpload = (detailItem as? LibraryBookItem.Device)?.let { state.activeUploadFor(it.book.id) },
+                                canUploadToServer = detailItem is LibraryBookItem.Device && state.allowsServerUpload,
+                                onUploadToServer = if (detailItem is LibraryBookItem.Device && state.allowsServerUpload) {
+                                    { viewModel.migrateDeviceBook(detailItem.book.id) }
+                                } else null,
+                                onCancelUpload = if (detailItem is LibraryBookItem.Device) {
+                                    { viewModel.cancelMigration(detailItem.book.id) }
+                                } else null,
+                                duplicateUploadTitle = state.duplicateUploadPrompt
+                                    ?.takeIf { detailItem is LibraryBookItem.Device && it.deviceBookId == detailItem.book.id }
+                                    ?.title,
+                                onConfirmPurgeDuplicate = state.duplicateUploadPrompt?.let { prompt ->
+                                    { viewModel.confirmPurgeDuplicateDeviceBook(prompt.deviceBookId) }
+                                },
+                                onDismissDuplicate = viewModel::dismissDuplicateUploadPrompt,
                                 onMoveToTrash = { clearReadingData ->
                                     viewModel.moveBookToTrash(detailItem, clearReadingData)
                                 },
                                 onBack = { viewModel.closeBookDetail() },
                             )
+                            if (showEditMetadata) {
+                                val initialMeta = when (detailItem) {
+                                    is LibraryBookItem.Device -> detailItem.book.effectiveMetadata
+                                    is LibraryBookItem.Server -> app.bookdock.android.model.DeviceBookMetadata(
+                                        title = detailItem.title,
+                                        authors = detailItem.authorNames,
+                                        description = detailItem.book.description,
+                                        language = detailItem.book.language,
+                                        publisher = detailItem.book.publisher,
+                                        published = detailItem.book.published,
+                                        isbn = detailItem.book.isbn,
+                                        series = detailItem.book.series,
+                                        seriesIndex = detailItem.book.seriesIndex,
+                                        subjects = detailItem.book.subjects,
+                                    )
+                                }
+                                BookMetadataEditSheet(
+                                    item = detailItem,
+                                    coverIdentity = detailItem.coverIdentity(state.connectedAccount?.scopeKey),
+                                    initialAuthors = detailItem.authorNames,
+                                    initialMetadata = initialMeta,
+                                    classificationState = state,
+                                    refreshDirectory = viewModel::refreshDirectory,
+                                    initialCategoryPath = categoryPath,
+                                    initialTags = tags,
+                                    isCollectedShared = isCollectedSharedBook,
+                                    descriptionOverridden = serverBook?.descriptionOverridden == true,
+                                    isSharedWork = isSharedDetail,
+                                    sharedVersionCount = state.sharedDetailVersions.size,
+                                    sharedVersion = if (isSharedDetail) serverBook else null,
+                                    connectedToServer = state.connectedAccount != null,
+                                    existingCoverBytes = viewModel.peekCoverBytes(detailItem),
+                                    initialLookupProvider = viewModel.prefs.loadLookupProvider(),
+                                    initialLookupWeReadScope = viewModel.prefs.loadLookupWeReadScope(),
+                                    initialLookupReplaceExisting = viewModel.prefs.loadLookupReplaceExisting(),
+                                    initialLookupApplyCover = viewModel.prefs.loadLookupApplyCover(!isCollectedSharedBook && viewModel.peekCoverBytes(detailItem) == null),
+                                    onLookupPrefsChanged = { provider, scope, replaceExisting, applyCover ->
+                                        viewModel.prefs.saveLookupProvider(provider)
+                                        viewModel.prefs.saveLookupWeReadScope(scope)
+                                        viewModel.prefs.saveLookupReplaceExisting(replaceExisting)
+                                        viewModel.prefs.saveLookupApplyCover(applyCover)
+                                    },
+                                    onLoadSource = { viewModel.loadBookMetadataSource(detailItem) },
+                                    onLoadSharedTaxonomy = if (isSharedDetail && serverBook?.sharedLibraryId != null) {
+                                        { viewModel.loadSharedLibraryTaxonomy(serverBook.sharedLibraryId) }
+                                    } else null,
+                                    onLoadProviderIcon = viewModel::lookupProviderIcon,
+                                    onLoadLookupProviders = { viewModel.loadMetadataLookupProviders() },
+                                    onSearchMetadata = { p, q, s -> viewModel.searchMetadata(p, q, s) },
+                                    onFetchMetadataDetail = { p, id -> viewModel.fetchMetadataDetail(p, id) },
+                                    onFetchMetadataCover = { p, url -> viewModel.fetchMetadataCover(p, url) },
+                                    onSave = { title, authors, meta, nextCatPath, nextTags, taxChanged, catChanged, tagsChanged, coverChange, paletteId, paletteChanged, descChanged, vName, makeDef ->
+                                        when (detailItem) {
+                                            is LibraryBookItem.Device -> viewModel.saveDeviceBookMetadata(
+                                                item = detailItem,
+                                                title = title,
+                                                authors = authors,
+                                                metadata = meta,
+                                                categoryPath = nextCatPath,
+                                                tags = nextTags,
+                                                taxonomyChanged = taxChanged,
+                                                coverChange = coverChange,
+                                                coverPaletteId = paletteId,
+                                                updatePalette = paletteChanged,
+                                            ).map { Unit }
+                                            is LibraryBookItem.Server -> if (isSharedDetail) {
+                                                viewModel.saveSharedWorkMetadata(
+                                                    item = detailItem,
+                                                    version = serverBook,
+                                                    title = title,
+                                                    authors = authors,
+                                                    metadata = meta,
+                                                    categoryPath = nextCatPath,
+                                                    tags = nextTags,
+                                                    taxonomyChanged = taxChanged,
+                                                    categoryPathChanged = catChanged,
+                                                    tagsChanged = tagsChanged,
+                                                    versionName = vName,
+                                                    makeDefaultVersion = makeDef,
+                                                    coverChange = coverChange,
+                                                )
+                                            } else {
+                                                viewModel.savePrivateServerBookMetadata(
+                                                    item = detailItem,
+                                                    title = title,
+                                                    authors = authors,
+                                                    metadata = meta,
+                                                    categoryPath = nextCatPath,
+                                                    tags = nextTags,
+                                                    taxonomyChanged = taxChanged,
+                                                    categoryPathChanged = catChanged,
+                                                    tagsChanged = tagsChanged,
+                                                    isCollectedShared = isCollectedSharedBook,
+                                                    descriptionChanged = descChanged,
+                                                    coverChange = coverChange,
+                                                    coverPaletteId = paletteId,
+                                                    updatePalette = paletteChanged,
+                                                ).map { Unit }
+                                            }
+                                        }
+                                    },
+                                    onDismiss = { showEditMetadata = false },
+                                )
+                            }
+                            exportTarget?.let { target ->
+                                val savedFormat = viewModel.prefs.loadExportFormat(target.sourceFormat)
+                                    ?.let { raw ->
+                                        app.bookdock.android.model.BookExportFormatChoice.entries
+                                            .firstOrNull { it.format.equals(raw, ignoreCase = true) }
+                                    }
+                                BookDownloadSheet(
+                                    target = target,
+                                    initialFormat = savedFormat,
+                                    initialApplyReplacements = viewModel.prefs.loadExportApplyReplacements(),
+                                    onFormatChanged = { choice ->
+                                        viewModel.prefs.saveExportFormat(target.sourceFormat, choice.format)
+                                    },
+                                    onApplyReplacementsChanged = { enabled ->
+                                        viewModel.prefs.saveExportApplyReplacements(enabled)
+                                    },
+                                    onExport = { format, applyReplacements, onProgress ->
+                                        viewModel.exportBookToCache(target, format, applyReplacements, onProgress)
+                                    },
+                                    onShowToast = viewModel::showToast,
+                                    onDismiss = { exportTarget = null },
+                                )
+                            }
+                            shareCtx?.let { ctx ->
+                                BookShareSheet(
+                                    shareContext = ctx,
+                                    initialDuration = viewModel.lastBookShareDuration(ctx.userId),
+                                    resolveShareUrl = viewModel::resolveBookShareUrl,
+                                    onLoadLink = { viewModel.loadBookShareLink(ctx) },
+                                    onCreateLink = { dur, replace -> viewModel.createBookShareLink(ctx, dur, replace) },
+                                    onRevokeLink = { viewModel.revokeBookShareLink(ctx) },
+                                    onShowToast = viewModel::showToast,
+                                    onDismiss = { shareCtx = null },
+                                )
+                            }
                         } else if (detailId != null) {
                             LaunchedEffect(Unit) {
                                 viewModel.closeBookDetail()

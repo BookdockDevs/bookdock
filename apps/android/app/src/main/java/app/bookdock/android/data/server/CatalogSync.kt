@@ -3,6 +3,7 @@ package app.bookdock.android.data.server
 import android.content.Context
 import app.bookdock.android.model.AccountProfile
 import app.bookdock.android.model.CatalogVisibility
+import app.bookdock.android.model.InstanceInfo
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerBook
 import app.bookdock.android.model.ServerCategory
@@ -87,6 +88,7 @@ class CatalogSync internal constructor(private val rootDir: File) {
             put("hiddenTagNames", JSONArray(visibility.hiddenTagNames.toList()))
         }
         try {
+            rootDir.mkdirs()
             tmp.writeText(root.toString(), Charsets.UTF_8)
             if (canPublish()) {
                 Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -232,6 +234,7 @@ class CatalogSync internal constructor(private val rootDir: File) {
             )
         }
         try {
+            rootDir.mkdirs()
             tmp.writeText(root.toString(), Charsets.UTF_8)
             if (canPublish()) {
                 Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -284,13 +287,26 @@ class CatalogSync internal constructor(private val rootDir: File) {
         }
     }
 
+    data class CachedAccountMetadata(
+        val profile: AccountProfile?,
+        val libraries: List<ServerLibrary>,
+        val instanceInfo: InstanceInfo? = null,
+    )
+
     fun saveAccountMetadata(
         account: ServerAccount,
         profile: AccountProfile,
         libraries: List<ServerLibrary>,
+        instanceInfo: InstanceInfo? = null,
     ) = synchronized(lock) {
         val target = accountMetaFile(account)
         val tmp = File(rootDir, "${target.name}.tmp")
+        val existingInstance = if (instanceInfo == null && target.exists()) {
+            runCatching {
+                JSONObject(target.readText(Charsets.UTF_8)).optJSONObject("instanceInfo")?.let(BookDockServer::parseInstanceInfo)
+            }.getOrNull()
+        } else null
+        val effectiveInstance = instanceInfo ?: existingInstance
         val root = JSONObject().apply {
             put(
                 "profile",
@@ -304,6 +320,16 @@ class CatalogSync internal constructor(private val rootDir: File) {
                     if (profile.bio != null) put("bio", profile.bio)
                 }
             )
+            if (effectiveInstance != null) {
+                put(
+                    "instanceInfo",
+                    JSONObject().apply {
+                        put("allowUserUpload", effectiveInstance.allowUserUpload)
+                        put("allowUserResourceUpload", effectiveInstance.allowUserResourceUpload)
+                        if (effectiveInstance.uploadMaxBytes != null) put("uploadMaxBytes", effectiveInstance.uploadMaxBytes)
+                    }
+                )
+            }
             val libsArr = JSONArray()
             for (lib in libraries) {
                 libsArr.put(
@@ -321,6 +347,7 @@ class CatalogSync internal constructor(private val rootDir: File) {
             put("libraries", libsArr)
         }
         try {
+            rootDir.mkdirs()
             tmp.writeText(root.toString(), Charsets.UTF_8)
             Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } catch (_: Exception) {
@@ -330,12 +357,13 @@ class CatalogSync internal constructor(private val rootDir: File) {
         }
     }
 
-    fun loadAccountMetadata(account: ServerAccount): Pair<AccountProfile?, List<ServerLibrary>>? = synchronized(lock) {
+    fun loadAccountMetadata(account: ServerAccount): CachedAccountMetadata? = synchronized(lock) {
         val file = accountMetaFile(account)
         if (!file.exists()) return null
         return try {
             val obj = JSONObject(file.readText(Charsets.UTF_8))
             val profile = obj.optJSONObject("profile")?.let { BookDockServer.parseAccountProfile(it) }
+            val instanceInfo = obj.optJSONObject("instanceInfo")?.let { BookDockServer.parseInstanceInfo(it) }
             val libsArr = obj.optJSONArray("libraries") ?: JSONArray()
             val libraries = buildList {
                 for (i in 0 until libsArr.length()) {
@@ -343,7 +371,7 @@ class CatalogSync internal constructor(private val rootDir: File) {
                     add(BookDockServer.parseLibrary(libObj))
                 }
             }
-            profile to libraries
+            CachedAccountMetadata(profile = profile, libraries = libraries, instanceInfo = instanceInfo)
         } catch (_: Exception) {
             null
         }
@@ -529,12 +557,12 @@ class CatalogSync internal constructor(private val rootDir: File) {
             }
         }
 
-    private fun saveSnapshot(
+    internal fun saveSnapshot(
         account: ServerAccount,
         libraryId: String,
         cursor: String?,
         books: List<ServerBook>,
-        canPublish: () -> Boolean,
+        canPublish: () -> Boolean = { true },
     ) = synchronized(lock) {
         if (!canPublish()) return@synchronized
         val target = snapshotFile(account, libraryId)
@@ -547,6 +575,7 @@ class CatalogSync internal constructor(private val rootDir: File) {
             put("entries", arr)
         }
         try {
+            rootDir.mkdirs()
             tmp.writeText(root.toString(), Charsets.UTF_8)
             if (canPublish()) {
                 Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -577,8 +606,15 @@ class CatalogSync internal constructor(private val rootDir: File) {
         if (book.revisionId != null) put("revisionId", book.revisionId)
         if (book.versionId != null) put("versionId", book.versionId)
         if (book.sharedLibraryId != null) put("sharedLibraryId", book.sharedLibraryId)
-        if (book.ideaLibraryId != null || book.ideaListingId != null) {
-            put("source", JSONObject().put("libraryId", book.ideaLibraryId).put("libraryBookVersionId", book.ideaListingId))
+        if (book.ideaLibraryId != null || book.ideaListingId != null || book.source != null) {
+            put(
+                "source",
+                JSONObject().apply {
+                    if (book.ideaLibraryId != null) put("libraryId", book.ideaLibraryId)
+                    val listingId = book.ideaListingId ?: book.source
+                    if (listingId != null) put("libraryBookVersionId", listingId)
+                },
+            )
         }
         if (book.libraryVersionLinkId != null) put("libraryVersionLinkId", book.libraryVersionLinkId)
         if (book.libraryBookId != null) put("libraryBookId", book.libraryBookId)
@@ -599,6 +635,12 @@ class CatalogSync internal constructor(private val rootDir: File) {
         put("pinned", book.pinned)
         put("hidden", book.hidden)
         if (book.effectiveHidden != null) put("effectiveHidden", book.effectiveHidden)
+        if (book.workEffectiveHidden != null) put("workEffectiveHidden", book.workEffectiveHidden)
+        if (book.collected != null) put("collected", book.collected)
+        if (book.ownsSource) put("ownsSource", true)
+        if (!book.readable) put("readable", false)
+        if (book.maintainable) put("maintainable", true)
+        if (book.descriptionOverridden) put("descriptionOverride", book.description ?: "")
         if (book.shelfId != null) put("shelfId", book.shelfId)
         if (book.categoryPath.isNotEmpty()) put("categoryPath", JSONArray(book.categoryPath))
         if (book.tags.isNotEmpty()) put("tags", JSONArray(book.tags))
@@ -606,7 +648,12 @@ class CatalogSync internal constructor(private val rootDir: File) {
         if (book.wordCount != null) put("wordCount", book.wordCount)
         if (book.description != null) put("description", book.description)
         if (book.publisher != null) put("publisher", book.publisher)
-        if (book.subjects.isNotEmpty()) put("bookmeta", JSONObject().put("subjects", JSONArray(book.subjects)))
+        val cachedBookmeta = book.rawBookmetaJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (cachedBookmeta != null) {
+            put("bookmeta", cachedBookmeta)
+        } else if (book.subjects.isNotEmpty()) {
+            put("bookmeta", JSONObject().put("subjects", JSONArray(book.subjects)))
+        }
         if (book.language != null) put("language", book.language)
         if (book.published != null) put("published", book.published)
         if (book.isbn != null) put("isbn", book.isbn)

@@ -19,14 +19,18 @@ import app.bookdock.android.data.device.ImportException
 import app.bookdock.android.data.device.OpeningReplacementRules
 import app.bookdock.android.data.device.ReadingReplacementStore
 import app.bookdock.android.data.server.BookDockServer
+import app.bookdock.android.data.server.BookTransfer
 import app.bookdock.android.data.server.CachedServerBookEntry
 import app.bookdock.android.data.server.CatalogSync
+import app.bookdock.android.data.server.DeviceVaultTransferSource
 import app.bookdock.android.data.server.LocalCatalogProgress
 import app.bookdock.android.data.server.OpenedServerPublication
 import app.bookdock.android.data.server.PublicationEntryBytes
 import app.bookdock.android.data.server.RemoteReadingStore
 import app.bookdock.android.data.server.ServerException
 import app.bookdock.android.data.server.SessionStore
+import app.bookdock.android.data.server.TransferException
+import app.bookdock.android.data.server.UploadTransferProgress
 import app.bookdock.android.data.server.retryReadingReconnect
 import app.bookdock.android.model.AccountProfile
 import app.bookdock.android.model.BookSortField
@@ -38,6 +42,7 @@ import app.bookdock.android.model.DirectoryKind
 import app.bookdock.android.model.DirectoryOrderGroup
 import app.bookdock.android.model.DirectoryRow
 import app.bookdock.android.model.DirectorySortPreference
+import app.bookdock.android.model.InstanceInfo
 import app.bookdock.android.model.GridColumnsMode
 import app.bookdock.android.model.HiddenServerLookup
 import app.bookdock.android.model.LibraryBookItem
@@ -45,6 +50,7 @@ import app.bookdock.android.model.LibraryInvitePreview
 import app.bookdock.android.model.LibrarySourceFilter
 import app.bookdock.android.model.ReaderAppearanceConfig
 import app.bookdock.android.model.ReaderOverrideGroup
+import app.bookdock.android.model.ReaderReadStatus
 import app.bookdock.android.model.ReaderThemeSource
 import app.bookdock.android.model.ReadingContent
 import app.bookdock.android.model.ReadingProgress
@@ -120,6 +126,21 @@ class ReaderViewport {
 
 data class RemotePositionUpdate(val progress: ReadingProgress, val requestedAt: Long)
 
+data class ActiveUpload(
+    val id: String,
+    val deviceBookId: String,
+    val progress: UploadTransferProgress = UploadTransferProgress.Preparing,
+    val isVisible: Boolean = false,
+) {
+    val canCancel: Boolean
+        get() = progress != UploadTransferProgress.Completed
+}
+
+data class DuplicateUploadPrompt(
+    val deviceBookId: String,
+    val title: String,
+)
+
 // Confined to the main dispatcher along with the active reader.
 internal class OpenReaderRevalidation(private val result: Deferred<Boolean>) {
     private var consumers = 0
@@ -173,6 +194,7 @@ data class AppUiState(
     // Server / account state
     val connectedAccount: ServerAccount? = null,
     val accountProfile: AccountProfile? = null,
+    val instanceInfo: InstanceInfo? = null,
     val libraries: List<ServerLibrary> = emptyList(),
     val restoringPersonalLibraryName: String? = null,
     val devicePersonalLibraryName: String? = null,
@@ -214,14 +236,20 @@ data class AppUiState(
     val catalogInitialized: Boolean = false,
     val libraryLoadError: String? = null,
     val importingDeviceBook: Boolean = false,
+    val activeUploads: Map<String, ActiveUpload> = emptyMap(),
+    val duplicateUploadPrompt: DuplicateUploadPrompt? = null,
     val highlightedBookId: String? = null,
 
     // Active detail & reader
     val detailBookId: String? = null,
+    // Catalog rows follow the default edition, which can change while this work is open.
+    val sharedDetailAnchor: LibraryBookItem.Server? = null,
     val sharedDetailVersions: List<ServerBook> = emptyList(),
     val selectedDetailVersion: String? = null,
     val sharedDetailAccessDenied: Boolean = false,
     val sharedVisibilitySaving: Boolean = false,
+    val updatingReadStatus: Boolean = false,
+    val collectingVersionLinkId: String? = null,
     val serverBookDetails: Map<String, ServerBook> = emptyMap(),
     val loadingDetailBookId: String? = null,
     val detailLoadErrorBookId: String? = null,
@@ -232,6 +260,18 @@ data class AppUiState(
     val toastActionLabel: String? = null,
 ) {
     val isConnected: Boolean get() = connectedAccount != null
+
+    /**
+     * Mirrors iOS `AppModel.allowsServerUpload`: owners always bypass; members require a loaded
+     * instance response permitting uploads (`allowUserUpload != false`).
+     */
+    val allowsServerUpload: Boolean
+        get() = isConnected && (accountProfile?.role == "owner" || instanceInfo?.allowUserUpload == true)
+
+    fun activeUploadFor(deviceBookId: String): ActiveUpload? =
+        activeUploads.values.firstOrNull { it.deviceBookId == deviceBookId }
+
+    fun isMigrating(deviceBookId: String): Boolean = activeUploadFor(deviceBookId) != null
 
     val totalStorageBytes: Long
         get() = cachedServerStorage.sumOf { it.bytes } + deviceBookStorageBytes.values.sum()
@@ -473,6 +513,15 @@ data class AppUiState(
                 categoryPath = detail.categoryPath,
                 tags = detail.tags,
                 shelfId = detail.shelfId,
+                readStatus = if (detail.updatedAtMs != null && (base.updatedAtMs == null || detail.updatedAtMs > base.updatedAtMs)) {
+                    detail.readStatus ?: base.readStatus
+                } else {
+                    base.readStatus ?: detail.readStatus
+                },
+                source = detail.source ?: base.source,
+                readable = detail.readable,
+                descriptionOverridden = detail.descriptionOverridden,
+                rawBookmetaJson = detail.rawBookmetaJson ?: base.rawBookmetaJson,
                 updatedAtMs = detail.updatedAtMs ?: base.updatedAtMs,
                 createdAtMs = detail.createdAtMs ?: base.createdAtMs,
                 fileSize = detail.fileSize.takeIf { it > 0L } ?: base.fileSize,
@@ -506,11 +555,24 @@ data class AppUiState(
 
     internal fun selectSharedDetail(versions: List<ServerBook>, base: ServerBook): ServerBook? {
         val canManage = activeLibrary?.let { it.id == base.sharedLibraryId && it.canManage } == true
-        val pool = if (canManage) versions else versions.filter { it.versionStatus != "unlisted" && it.effectiveHidden != true }
+        val readable = versions.filter { it.readable }
+        val pool = if (canManage) readable else readable.filter { it.versionStatus != "unlisted" && it.effectiveHidden != true }
         val wanted = selectedDetailVersion ?: base.libraryVersionLinkId
         return pool.firstOrNull { it.libraryVersionLinkId != null && it.libraryVersionLinkId == wanted }
             ?: pool.firstOrNull { it.libraryVersionLinkId != null && it.libraryVersionLinkId == it.defaultVersionLinkId }
             ?: pool.firstOrNull()
+    }
+
+    fun detailBase(): LibraryBookItem? = sharedDetailAnchor?.takeIf { it.stableId == detailBookId }
+        ?: detailBookId?.let(::resolveBookByStableId)
+
+    internal fun withVersions(base: ServerBook, versions: List<ServerBook>): AppUiState {
+        val selected = selectSharedDetail(versions, base)
+        return copy(
+            sharedDetailVersions = versions,
+            selectedDetailVersion = selected?.libraryVersionLinkId,
+            sharedDetailAccessDenied = selected == null,
+        )
     }
 
     fun detailItem(base: LibraryBookItem): LibraryBookItem {
@@ -520,6 +582,7 @@ data class AppUiState(
     }
 
     fun canReadDetail(book: ServerBook?): Boolean {
+        if (book?.readable == false) return false
         val libraryId = book?.sharedLibraryId ?: return true
         val canManage = activeLibrary?.let { it.id == libraryId && it.canManage } == true
         return !sharedDetailAccessDenied && (canManage ||
@@ -528,7 +591,7 @@ data class AppUiState(
 
     internal fun detailWarmupCandidate(): ServerBook? {
         if (viewingTrash || !isConnected) return null
-        val item = detailBookId?.let(::resolveBookByStableId)?.let(::detailItem) as? LibraryBookItem.Server
+        val item = detailBase()?.let(::detailItem) as? LibraryBookItem.Server
         return item?.book?.takeIf { canReadDetail(it) }
     }
 
@@ -728,12 +791,7 @@ internal suspend fun MutableStateFlow<AppUiState>.refreshBookDetail(
         } else {
             val versions = sharedVersions(library, book.libraryBookId ?: throw ServerException.InvalidResponse())
             if (current()) update { state ->
-                val selected = state.selectSharedDetail(versions, book)
-                state.copy(
-                    sharedDetailVersions = versions,
-                    selectedDetailVersion = selected?.libraryVersionLinkId,
-                    sharedDetailAccessDenied = selected == null,
-                )
+                state.withVersions(book, versions)
             }
         }
     } catch (error: Exception) {
@@ -791,6 +849,10 @@ class AppViewModel(context: Context) {
     val remoteStore = RemoteReadingStore(appContext)
     private val deviceCatalog = DeviceCatalogStore(appContext)
     private val importer = DeviceBookImporter(appContext, vault)
+    private val transferSource = DeviceVaultTransferSource(vault, deviceCatalog)
+    private val bookTransfer = BookTransfer(File(appContext.filesDir, "Transfers"), transferSource)
+    private val uploadJobs = mutableMapOf<String, Job>()
+    private val uploadVisibilityJobs = mutableMapOf<String, Job>()
 
     private val _state = MutableStateFlow(
         AppUiState(
@@ -844,6 +906,7 @@ class AppViewModel(context: Context) {
     private var networkWasLost: Boolean = false
 
     private val readerThemeWrites = Mutex()
+    private val missingCovers = LruCache<String, Long>(256)
     private val coverCache = LruCache<String, ByteArray>(96)
     private val avatarCache = LruCache<String, ByteArray>(16)
     private val coverDiskCacheRoot = File(appContext.cacheDir, "Covers").apply { mkdirs() }
@@ -852,6 +915,8 @@ class AppViewModel(context: Context) {
     init {
         registerConnectivityMonitor()
         scope.launch {
+            withContext(Dispatchers.IO) { runCatching { transferSource.recoverCleanup() } }
+                .onFailure { showToast(localizedContext.getString(R.string.directory_read_error)) }
             reloadDeviceBooks()
             restoreSavedSession()
         }
@@ -1697,24 +1762,44 @@ class AppViewModel(context: Context) {
         }
     }
 
+    private data class RecentDetail(
+        val catalog: ServerBook,
+        val directorySession: Long,
+        val versions: List<ServerBook>,
+        val expiresAt: Long,
+    )
+
+    private var recentDetail: RecentDetail? = null
+
     fun openBookDetail(item: LibraryBookItem) {
         detailJob?.cancel()
+        val state = _state.value
+        val book = (item as? LibraryBookItem.Server)?.book
+        val warm = recentDetail?.takeIf {
+            book != null && it.catalog == book && it.directorySession == state.directorySession &&
+                state.detailBookId == null && android.os.SystemClock.elapsedRealtime() < it.expiresAt &&
+                (if (book.sharedLibraryId == null) state.serverBookDetails.containsKey(book.id) else it.versions.isNotEmpty())
+        }
         _state.update {
-            it.copy(
+            val same = it.detailBookId == item.stableId
+            val next = it.copy(
                 detailBookId = item.stableId,
-                sharedDetailVersions = if (it.detailBookId == item.stableId) it.sharedDetailVersions else emptyList(),
-                selectedDetailVersion = if (it.detailBookId == item.stableId) it.selectedDetailVersion else null,
+                sharedDetailAnchor = (item as? LibraryBookItem.Server)?.takeIf { row -> row.book.sharedLibraryId != null },
+                sharedDetailVersions = if (same) it.sharedDetailVersions else emptyList(),
+                selectedDetailVersion = if (same) it.selectedDetailVersion else null,
                 loadingDetailBookId = null,
                 detailLoadErrorBookId = null,
-                sharedDetailAccessDenied = it.detailBookId == item.stableId && it.sharedDetailAccessDenied,
+                sharedDetailAccessDenied = same && it.sharedDetailAccessDenied,
             )
+            if (warm != null && warm.versions.isNotEmpty()) next.withVersions(warm.catalog, warm.versions) else next
         }
-        if (item is LibraryBookItem.Server) loadBookDetail(item)
+        if (item is LibraryBookItem.Server && warm == null) loadBookDetail(item)
     }
 
     private fun loadBookDetail(item: LibraryBookItem.Server) {
         val server = activeServer ?: return
         val account = _state.value.connectedAccount ?: return
+        recentDetail = null
         detailJob = scope.launch {
             _state.refreshBookDetail(
                 item,
@@ -1722,6 +1807,13 @@ class AppViewModel(context: Context) {
                 privateDetail = { server.bookDetail(it) },
                 sharedVersions = server::sharedBookVersions,
             )
+            val state = _state.value
+            if (isActive && activeServer === server && state.connectedAccount == account &&
+                state.detailBookId == item.stableId && state.detailLoadErrorBookId == null && !state.sharedDetailAccessDenied
+            ) {
+                recentDetail = RecentDetail(item.book, state.directorySession, state.sharedDetailVersions,
+                    android.os.SystemClock.elapsedRealtime() + 30_000L)
+            }
         }
     }
 
@@ -1729,6 +1821,680 @@ class AppViewModel(context: Context) {
         _state.update { state ->
             if (state.sharedDetailVersions.none { it.libraryVersionLinkId == linkId }) state
             else state.copy(selectedDetailVersion = linkId)
+        }
+    }
+
+    fun setReadStatus(item: LibraryBookItem, status: ReaderReadStatus) {
+        if (_state.value.updatingReadStatus) return
+        when (item) {
+            is LibraryBookItem.Device -> {
+                _state.update { it.copy(updatingReadStatus = true) }
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            vault.updateBookReadStatus(item.book.id, status.rawValue)
+                        }
+                        reloadDeviceBooks()
+                    } finally {
+                        _state.update { it.copy(updatingReadStatus = false) }
+                    }
+                }
+            }
+            is LibraryBookItem.Server -> {
+                val server = activeServer ?: return
+                val account = _state.value.connectedAccount ?: return
+                _state.update { it.copy(updatingReadStatus = true) }
+                scope.launch {
+                    try {
+                        val updated = server.updateReadStatus(item.book.id, status.rawValue)
+                        if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                        replaceServerBook(updated)
+                    } catch (e: ServerException) {
+                        if (activeServer === server) showToast(formatServerError(e))
+                    } finally {
+                        if (activeServer === server) _state.update { it.copy(updatingReadStatus = false) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun collectSharedVersion(selected: ServerBook) {
+        val state = _state.value
+        val libraryId = selected.sharedLibraryId ?: state.activeLibrary?.id ?: return
+        val linkId = selected.libraryVersionLinkId ?: return
+        val server = activeServer ?: return
+        val account = state.connectedAccount ?: return
+        if (state.collectingVersionLinkId != null) return
+        if (selected.collected == true || selected.ownsSource) return
+        _state.update { it.copy(collectingVersionLinkId = linkId) }
+        scope.launch {
+            try {
+                val alreadyExists = server.collectSharedVersion(libraryId, linkId)
+                if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                _state.update { st ->
+                    st.copy(
+                        serverBooks = st.serverBooks.map {
+                            if (it.id == selected.id && it.sharedLibraryId == libraryId && it.libraryVersionLinkId == linkId) {
+                                it.copy(collected = true)
+                            } else it
+                        },
+                        serverSearchBooks = st.serverSearchBooks?.map {
+                            if (it.id == selected.id && it.sharedLibraryId == libraryId && it.libraryVersionLinkId == linkId) {
+                                it.copy(collected = true)
+                            } else it
+                        },
+                        sharedDetailVersions = st.sharedDetailVersions.map {
+                            if (it.libraryVersionLinkId == linkId) it.copy(collected = true) else it
+                        },
+                    )
+                }
+                showToast(
+                    localizedContext.getString(
+                        if (alreadyExists) R.string.shared_collect_already_exists else R.string.shared_collect_success,
+                    ),
+                )
+            } catch (e: ServerException) {
+                if (activeServer === server) showToast(formatServerError(e))
+            } finally {
+                if (activeServer === server) _state.update { it.copy(collectingVersionLinkId = null) }
+            }
+        }
+    }
+
+    suspend fun saveServerBookShelf(book: ServerBook, shelfId: String?): String? {
+        val origin = _state.value
+        val server = activeServer ?: return localizedContext.getString(R.string.directory_write_error)
+        val account = origin.connectedAccount ?: return localizedContext.getString(R.string.directory_write_error)
+        return try {
+            val updated = server.savePrivateBookShelf(book.id, shelfId)
+            if (activeServer !== server || _state.value.connectedAccount != account) return null
+            replaceServerBook(updated)
+            refreshDirectory()
+            null
+        } catch (e: Exception) {
+            directoryMessage(e)
+        }
+    }
+
+    suspend fun createAndAssignServerShelf(book: ServerBook, name: String): String? {
+        val origin = _state.value
+        val server = activeServer ?: return localizedContext.getString(R.string.directory_write_error)
+        val created = try {
+            val shelf = server.createShelf(name)
+            checkDirectory(origin)
+            _state.update { state ->
+                state.copy(directoryShelves = state.directoryShelves.filterNot { it.id == shelf.id } + shelf)
+            }
+            shelf
+        } catch (e: Exception) {
+            return directoryMessage(e)
+        }
+        val failure = saveServerBookShelf(book, created.id)
+        if (failure != null) {
+            refreshDirectory()
+            return localizedContext.getString(R.string.directory_created_not_moved, failure)
+        }
+        return null
+    }
+
+    private fun replaceServerBook(updated: ServerBook) {
+        _state.update { st ->
+            st.copy(
+                serverBooks = st.serverBooks.map { if (it.id == updated.id && it.sharedLibraryId == updated.sharedLibraryId) updated else it },
+                serverSearchBooks = st.serverSearchBooks?.map {
+                    if (it.id == updated.id && it.sharedLibraryId == updated.sharedLibraryId) updated else it
+                },
+                serverBookDetails = st.serverBookDetails + (updated.id to updated),
+            )
+        }
+    }
+
+    private fun evictCoverCacheFor(item: LibraryBookItem) {
+        val oldKey = item.coverIdentity(_state.value.connectedAccount?.scopeKey)
+        missingCovers.remove(oldKey)
+        coverCache.remove(oldKey)
+        app.bookdock.android.ui.library.evictCoverAccent(oldKey)
+        val scope = _state.value.connectedAccount?.scopeKey
+        if (scope != null && !item.isDevice) {
+            val diskFile = File(File(coverDiskCacheRoot, scope), "${sha256Hex(oldKey).take(24)}.bin")
+            runCatching { diskFile.delete() }
+        }
+    }
+
+    suspend fun loadBookMetadataSource(item: LibraryBookItem): app.bookdock.android.model.BookMetadataSource? {
+        return when (item) {
+            is LibraryBookItem.Device -> app.bookdock.android.model.BookMetadataSource.fromDeviceBook(item.book)
+            is LibraryBookItem.Server -> {
+                val server = activeServer ?: return null
+                val account = _state.value.connectedAccount ?: return null
+                try {
+                    val result = if (item.book.sharedLibraryId != null && item.book.libraryBookId != null && item.book.libraryVersionLinkId != null) {
+                        server.sharedVersionMetadataSource(
+                            libraryId = item.book.sharedLibraryId,
+                            workId = item.book.libraryBookId,
+                            versionLinkId = item.book.libraryVersionLinkId,
+                        )
+                    } else {
+                        server.bookMetadataSource(item.book.id)
+                    }
+                    if (activeServer !== server || _state.value.connectedAccount != account) null else result
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+    }
+
+    suspend fun saveDeviceBookMetadata(
+        item: LibraryBookItem.Device,
+        title: String,
+        authors: List<String>,
+        metadata: app.bookdock.android.model.DeviceBookMetadata,
+        categoryPath: List<String> = emptyList(),
+        tags: List<String> = emptyList(),
+        taxonomyChanged: Boolean = false,
+        coverChange: app.bookdock.android.model.BookCoverChange,
+        coverPaletteId: String?,
+        updatePalette: Boolean,
+    ): Result<DeviceBook> = withContext(Dispatchers.IO) {
+        try {
+            val updated = vault.editBookMetadata(
+                bookId = item.book.id,
+                title = title,
+                authors = authors,
+                metadata = metadata,
+                coverChange = coverChange,
+                coverPaletteId = coverPaletteId,
+                updatePalette = updatePalette,
+            ) ?: return@withContext Result.failure(IllegalStateException("book_not_found"))
+            val updatedSnapshot = if (taxonomyChanged) {
+                val currentShelfId = deviceCatalog.load().membership[item.book.id]?.shelfId
+                val accountShelves = _state.value.directoryShelves.mapTo(mutableSetOf()) { it.id }
+                deviceCatalog.setMembership(
+                    bookId = item.book.id,
+                    value = app.bookdock.android.data.device.DeviceCatalogMembership(
+                        shelfId = currentShelfId,
+                        categoryPath = categoryPath,
+                        tags = tags,
+                    ),
+                    accountShelves = accountShelves,
+                )
+                deviceCatalog.load()
+            } else {
+                null
+            }
+            withContext(Dispatchers.Main) {
+                if (coverChange !is app.bookdock.android.model.BookCoverChange.Unchanged || updatePalette) {
+                    evictCoverCacheFor(item)
+                }
+                if (updatedSnapshot != null) {
+                    _state.update { it.copy(deviceCatalogSnapshot = updatedSnapshot) }
+                }
+                reloadDeviceBooks()
+                showToast(localizedContext.getString(R.string.book_metadata_saved))
+            }
+            Result.success(updated)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loadSharedLibraryTaxonomy(libraryId: String): Result<Pair<List<ServerCategory>, List<ServerTag>>> {
+        val server = activeServer ?: return Result.failure(ServerException.InvalidAddress())
+        val account = _state.value.connectedAccount ?: return Result.failure(ServerException.InvalidAddress())
+        return try {
+            val (categories, tags) = coroutineScope {
+                val cats = async { server.listCategories(libraryId, showHidden = true) }
+                val tgs = async { server.listTags(libraryId, isPersonal = false, showHidden = true) }
+                cats.await() to tgs.await()
+            }
+            if (activeServer !== server || _state.value.connectedAccount != account) {
+                Result.failure(CancellationException("account_changed"))
+            } else {
+                Result.success(categories to tags)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Result.failure(e)
+        }
+    }
+
+    suspend fun savePrivateServerBookMetadata(
+        item: LibraryBookItem.Server,
+        title: String,
+        authors: List<String>,
+        metadata: app.bookdock.android.model.DeviceBookMetadata,
+        categoryPath: List<String> = emptyList(),
+        tags: List<String> = emptyList(),
+        taxonomyChanged: Boolean = false,
+        categoryPathChanged: Boolean = taxonomyChanged,
+        tagsChanged: Boolean = taxonomyChanged,
+        isCollectedShared: Boolean,
+        descriptionChanged: Boolean,
+        coverChange: app.bookdock.android.model.BookCoverChange,
+        coverPaletteId: String?,
+        updatePalette: Boolean,
+    ): Result<ServerBook> {
+        val server = activeServer ?: return Result.failure(ServerException.InvalidAddress())
+        val account = _state.value.connectedAccount ?: return Result.failure(ServerException.InvalidAddress())
+        return try {
+            val effectiveCoverChange = if (isCollectedShared) {
+                app.bookdock.android.model.BookCoverChange.Unchanged
+            } else {
+                prepareServerCoverChange(coverChange)
+            }
+            val bookPatch = buildPrivateBookMetadataPatch(
+                baseRawBookmetaJson = item.book.rawBookmetaJson,
+                title = title,
+                authors = authors,
+                metadata = metadata,
+                isCollectedShared = isCollectedShared,
+                descriptionChanged = descriptionChanged,
+                coverPaletteId = coverPaletteId,
+                updatePalette = updatePalette,
+            )
+            val organizationPatch = JSONObject().apply {
+                if (categoryPathChanged) {
+                    put("categoryPath", if (categoryPath.isEmpty()) JSONObject.NULL else org.json.JSONArray(categoryPath))
+                }
+                if (tagsChanged) {
+                    put("tags", org.json.JSONArray(tags))
+                }
+            }.takeIf { it.length() > 0 }
+            val (updated, undoToken) = server.savePrivateBook(
+                bookId = item.book.id,
+                bookPatch = bookPatch,
+                organizationPatch = organizationPatch,
+                coverChange = effectiveCoverChange,
+            )
+            if (activeServer !== server || _state.value.connectedAccount != account) {
+                return Result.failure(CancellationException("account_changed"))
+            }
+            if (coverChange !is app.bookdock.android.model.BookCoverChange.Unchanged || updatePalette) {
+                evictCoverCacheFor(item)
+            }
+            replaceServerBook(updated)
+            if (organizationPatch != null) refreshDirectory()
+            if (undoToken != null) {
+                showActionToast(
+                    message = localizedContext.getString(R.string.book_metadata_saved),
+                    actionLabel = localizedContext.getString(R.string.action_undo),
+                    action = {
+                        scope.launch {
+                            try {
+                                server.undoSharedVisibility(undoToken)
+                                if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                                val refreshed = server.bookDetail(item.book.id)
+                                if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                                evictCoverCacheFor(item)
+                                replaceServerBook(refreshed)
+                            } catch (e: ServerException) {
+                                if (activeServer === server) showToast(formatServerError(e))
+                            }
+                        }
+                    },
+                )
+            } else {
+                showToast(localizedContext.getString(R.string.book_metadata_saved))
+            }
+            Result.success(updated)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveSharedWorkMetadata(
+        item: LibraryBookItem.Server,
+        version: ServerBook,
+        title: String,
+        authors: List<String>,
+        metadata: app.bookdock.android.model.DeviceBookMetadata,
+        categoryPath: List<String> = emptyList(),
+        tags: List<String> = emptyList(),
+        taxonomyChanged: Boolean = false,
+        categoryPathChanged: Boolean = taxonomyChanged,
+        tagsChanged: Boolean = taxonomyChanged,
+        versionName: String,
+        makeDefaultVersion: Boolean,
+        coverChange: app.bookdock.android.model.BookCoverChange,
+    ): Result<Unit> {
+        val libraryId = version.sharedLibraryId ?: item.book.sharedLibraryId
+            ?: return Result.failure(IllegalStateException("missing_library_id"))
+        val workId = version.libraryBookId ?: item.book.libraryBookId
+            ?: return Result.failure(IllegalStateException("missing_work_id"))
+        val linkId = version.libraryVersionLinkId
+            ?: return Result.failure(IllegalStateException("missing_version_link_id"))
+        val server = activeServer ?: return Result.failure(ServerException.InvalidAddress())
+        val account = _state.value.connectedAccount ?: return Result.failure(ServerException.InvalidAddress())
+        return try {
+            val effectiveCoverChange = prepareServerCoverChange(coverChange)
+            val workPatch = JSONObject().apply {
+                if (makeDefaultVersion) put("defaultVersionLinkId", linkId)
+                if (categoryPathChanged && categoryPath != version.categoryPath) {
+                    put("categoryPath", if (categoryPath.isEmpty()) JSONObject.NULL else org.json.JSONArray(categoryPath))
+                }
+                if (tagsChanged && tags != version.tags) put("tags", org.json.JSONArray(tags))
+            }
+            val versionPatch = buildSharedVersionMetadataPatch(
+                original = version,
+                versionName = versionName,
+                title = title,
+                authors = authors,
+                metadata = metadata,
+            )
+            if (workPatch.length() == 0 && versionPatch.length() == 0 &&
+                effectiveCoverChange is app.bookdock.android.model.BookCoverChange.Unchanged
+            ) return Result.success(Unit)
+            val result = server.saveSharedWorkMetadata(
+                libraryId = libraryId,
+                workId = workId,
+                workPatch = workPatch,
+                versionLinkId = linkId,
+                versionPatch = versionPatch,
+                coverChange = effectiveCoverChange,
+            )
+            if (activeServer !== server || _state.value.connectedAccount != account) {
+                return Result.failure(CancellationException("account_changed"))
+            }
+            if (coverChange !is app.bookdock.android.model.BookCoverChange.Unchanged) {
+                evictCoverCacheFor(item)
+            }
+            if (result.versions.isNotEmpty()) {
+                _state.update { st ->
+                    val defaultId = result.versions.first().defaultVersionLinkId ?: version.defaultVersionLinkId
+                    val updatedPrimary = result.versions.firstOrNull { it.libraryVersionLinkId == defaultId }
+                        ?: result.versions.firstOrNull { it.libraryVersionLinkId == linkId }
+                        ?: result.versions.first()
+                    val anchor = st.sharedDetailAnchor?.book
+                    val next = if (anchor?.sharedLibraryId == libraryId && anchor.libraryBookId == workId) {
+                        st.withVersions(anchor, result.versions)
+                    } else st
+                    next.copy(
+                        serverBooks = st.serverBooks.map {
+                            if (it.sharedLibraryId == libraryId && it.libraryBookId == workId) updatedPrimary else it
+                        },
+                        serverSearchBooks = st.serverSearchBooks?.map {
+                            if (it.sharedLibraryId == libraryId && it.libraryBookId == workId) updatedPrimary else it
+                        },
+                    )
+                }
+            }
+            refreshServerState(userInitiated = false)
+            if (result.undoToken != null) {
+                showActionToast(
+                    message = localizedContext.getString(R.string.book_metadata_saved),
+                    actionLabel = localizedContext.getString(R.string.action_undo),
+                    action = {
+                        scope.launch {
+                            try {
+                                server.undoSharedVisibility(result.undoToken)
+                                if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                                evictCoverCacheFor(item)
+                                val anchor = _state.value.sharedDetailAnchor?.takeIf {
+                                    it.book.sharedLibraryId == libraryId && it.book.libraryBookId == workId
+                                }
+                                refreshSharedVisibility(anchor ?: item, libraryId, server, account)
+                            } catch (e: ServerException) {
+                                if (activeServer === server) showToast(formatServerError(e))
+                            }
+                        }
+                    },
+                )
+            } else {
+                showToast(localizedContext.getString(R.string.book_metadata_saved))
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun lookupProviderIcon(provider: String): ByteArray? {
+        val server = activeServer ?: return null
+        val account = server.account ?: return null
+        val bytes = try {
+            server.personalSourceIcon(provider.removePrefix("personal:"))
+        } catch (_: IOException) {
+            null
+        }
+        return bytes?.takeIf { server === activeServer && server.account == account }
+    }
+
+    suspend fun loadMetadataLookupProviders(): List<app.bookdock.android.model.MetadataLookupProvider> {
+        val server = activeServer ?: return emptyList()
+        val account = _state.value.connectedAccount ?: return emptyList()
+        val config = runCatching { server.metadataConfiguration() }.getOrDefault(app.bookdock.android.model.MetadataLookupConfiguration())
+        val personal = runCatching { server.metadataSources() }.getOrDefault(emptyList())
+        if (activeServer !== server || _state.value.connectedAccount != account) return emptyList()
+        return buildList {
+            add(app.bookdock.android.model.MetadataLookupProvider("douban", localizedContext.getString(R.string.metadata_source_douban), hasDetail = true))
+            if (config.weread) {
+                add(app.bookdock.android.model.MetadataLookupProvider("weread", localizedContext.getString(R.string.metadata_source_weread), hasDetail = true))
+            }
+            add(app.bookdock.android.model.MetadataLookupProvider("qidian", localizedContext.getString(R.string.metadata_source_qidian), hasDetail = true))
+            if (config.googlebooks) {
+                add(app.bookdock.android.model.MetadataLookupProvider("googlebooks", "Google Books", hasDetail = false))
+            }
+            add(app.bookdock.android.model.MetadataLookupProvider("openlibrary", "Open Library", hasDetail = false))
+            add(app.bookdock.android.model.MetadataLookupProvider("bangumi", "Bangumi", hasDetail = false))
+            addAll(personal)
+        }
+    }
+
+    suspend fun searchMetadata(
+        provider: String,
+        query: String,
+        weReadScope: String? = null,
+    ): List<app.bookdock.android.model.MetadataSearchCandidate> {
+        val server = activeServer ?: throw ServerException.InvalidAddress()
+        val account = _state.value.connectedAccount ?: throw ServerException.InvalidAddress()
+        val results = server.searchMetadata(provider, query, weReadScope)
+        if (activeServer !== server || _state.value.connectedAccount != account) throw CancellationException("account_changed")
+        return results
+    }
+
+    suspend fun fetchMetadataDetail(
+        provider: String,
+        id: String,
+    ): app.bookdock.android.model.MetadataSearchCandidate? {
+        val server = activeServer ?: return null
+        val account = _state.value.connectedAccount ?: return null
+        val detail = server.metadataDetail(provider, id)
+        if (activeServer !== server || _state.value.connectedAccount != account) return null
+        return detail
+    }
+
+    suspend fun fetchMetadataCover(provider: String, url: String): ByteArray? {
+        val server = activeServer ?: return null
+        val account = _state.value.connectedAccount ?: return null
+        return try {
+            val bytes = server.metadataCover(provider, url)
+            if (activeServer !== server || _state.value.connectedAccount != account) null else bytes
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun exportBookToCache(
+        target: app.bookdock.android.model.BookExportTarget,
+        targetFormat: String,
+        applyReplacements: Boolean = false,
+        onProgress: (app.bookdock.android.model.BookExportProgress) -> Unit,
+    ): Result<Pair<File, String>> = withContext(Dispatchers.IO) {
+        val exportDir = File(appContext.cacheDir, "book-exports").apply { mkdirs() }
+        pruneStaleExports(exportDir)
+        val safeBase = target.title.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().trimEnd('.', ' ').ifEmpty { "book" }
+        val tempFile = File(exportDir, "${safeBase}_${System.currentTimeMillis()}.$targetFormat")
+        try {
+            if (target.deviceBook != null) {
+                onProgress(app.bookdock.android.model.BookExportProgress.Waiting)
+                val book = vault.getBook(target.deviceBook.id) ?: throw IOException("Missing device book")
+                val server = activeServer
+                val account = _state.value.connectedAccount
+                val rules = if (applyReplacements) {
+                    replacementStore.exportRules(ReadingContent.Device(book.id, book.contentRevision, book.format), server, account)
+                } else null
+                app.bookdock.android.data.device.exportDeviceBook(appContext, vault, book, targetFormat, rules, tempFile)
+                if (applyReplacements && (server !== activeServer || account != _state.value.connectedAccount)) {
+                    throw CancellationException("account_changed")
+                }
+                val len = tempFile.length()
+                onProgress(app.bookdock.android.model.BookExportProgress.Downloading(len, len.takeIf { it > 0L }))
+                Result.success(tempFile to "$safeBase.$targetFormat")
+            } else if (target.serverBook != null) {
+                val server = activeServer ?: return@withContext Result.failure(ServerException.InvalidAddress())
+                val account = _state.value.connectedAccount ?: return@withContext Result.failure(ServerException.InvalidAddress())
+                val filename = server.exportBookFile(
+                    book = target.serverBook,
+                    targetFormat = targetFormat,
+                    destination = tempFile,
+                    applyReplacements = applyReplacements,
+                    onProgress = onProgress,
+                )
+                if (activeServer !== server || _state.value.connectedAccount != account) {
+                    tempFile.delete()
+                    return@withContext Result.failure(CancellationException("account_changed"))
+                }
+                Result.success(tempFile to filename)
+            } else {
+                Result.failure(IllegalStateException("invalid_export_target"))
+            }
+        } catch (e: Exception) {
+            tempFile.delete()
+            Result.failure(e)
+        }
+    }
+
+    private fun pruneStaleExports(exportDir: File) {
+        val cutoff = System.currentTimeMillis() - 60L * 60L * 1000L
+        exportDir.listFiles().orEmpty().forEach { file ->
+            if (file.isFile && file.lastModified() < cutoff) {
+                file.delete()
+            }
+        }
+    }
+
+    suspend fun fullCover(item: LibraryBookItem.Server): ByteArray? {
+        val server = activeServer ?: return null
+        val account = server.account ?: return null
+        val bytes = try {
+            server.fetchCoverBytes(item.book.id, item.book.coverUrl, original = true)
+        } catch (_: IOException) {
+            null
+        }
+        return bytes?.takeIf { server === activeServer && server.account == account && it.isNotEmpty() }
+    }
+
+    suspend fun exportCoverToCache(item: LibraryBookItem, bytes: ByteArray): Pair<File, String>? = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty()) return@withContext null
+        val exportDir = File(appContext.cacheDir, "book-exports").apply { mkdirs() }
+        pruneStaleExports(exportDir)
+        val ext = app.bookdock.android.ui.library.detectImageExtension(bytes)
+        val safeBase = item.title.replace(Regex("""[\\/:*?"<>|]"""), "_").trim().trimEnd('.', ' ').ifEmpty { "cover" }
+        val file = File.createTempFile("cover-", ".$ext", exportDir)
+        file.writeBytes(bytes)
+        file to "$safeBase-cover.$ext"
+    }
+
+    suspend fun loadBookShareLink(context: app.bookdock.android.model.BookShareContext): Result<app.bookdock.android.model.BookShareLink?> {
+        val server = activeServer ?: return Result.failure(ServerException.InvalidAddress())
+        val account = _state.value.connectedAccount ?: return Result.failure(ServerException.InvalidAddress())
+        return try {
+            val link = server.bookShare(context.versionId, context.libraryId)
+            if (activeServer !== server || _state.value.connectedAccount != account) {
+                return Result.failure(CancellationException("account_changed"))
+            }
+            Result.success(link)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createBookShareLink(
+        context: app.bookdock.android.model.BookShareContext,
+        duration: app.bookdock.android.model.BookShareDuration,
+        replace: Boolean,
+    ): Result<app.bookdock.android.model.BookShareLink> {
+        val server = activeServer ?: return Result.failure(ServerException.InvalidAddress())
+        val account = _state.value.connectedAccount ?: return Result.failure(ServerException.InvalidAddress())
+        return try {
+            val link = server.createBookShare(context.versionId, context.libraryId, duration, replace)
+            if (activeServer !== server || _state.value.connectedAccount != account) {
+                return Result.failure(CancellationException("account_changed"))
+            }
+            saveLastBookShareDuration(context.userId, link.duration)
+            Result.success(link)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokeBookShareLink(context: app.bookdock.android.model.BookShareContext): Result<Unit> {
+        val server = activeServer ?: return Result.failure(ServerException.InvalidAddress())
+        val account = _state.value.connectedAccount ?: return Result.failure(ServerException.InvalidAddress())
+        return try {
+            server.revokeBookShare(context.versionId, context.libraryId)
+            if (activeServer !== server || _state.value.connectedAccount != account) {
+                return Result.failure(CancellationException("account_changed"))
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun resolveBookShareUrl(rawUrl: String): String =
+        activeServer?.resolveShareUrl(rawUrl) ?: rawUrl
+
+    fun lastBookShareDuration(userId: String): app.bookdock.android.model.BookShareDuration {
+        val raw = appContext.getSharedPreferences("bookdock_share_prefs", Context.MODE_PRIVATE)
+            .getString("duration:$userId", null)
+        return app.bookdock.android.model.BookShareDuration.fromRaw(raw)
+            ?: app.bookdock.android.model.BookShareDuration.SEVEN_DAYS
+    }
+
+    private fun saveLastBookShareDuration(userId: String, duration: app.bookdock.android.model.BookShareDuration) {
+        appContext.getSharedPreferences("bookdock_share_prefs", Context.MODE_PRIVATE)
+            .edit().putString("duration:$userId", duration.rawValue).apply()
+    }
+
+    fun toggleSharedWorkPinned(base: LibraryBookItem.Server, selected: ServerBook) {
+        val state = _state.value
+        val library = state.activeLibrary?.takeIf { it.canManage && it.id == selected.sharedLibraryId } ?: return
+        val workId = selected.libraryBookId ?: return
+        val server = activeServer ?: return
+        val account = state.connectedAccount ?: return
+        if (state.sharedVisibilitySaving) return
+        if (toastAction != null) dismissToast()
+        _state.update { it.copy(sharedVisibilitySaving = true) }
+        scope.launch {
+            try {
+                val result = server.saveSharedWork(library.id, workId, pinned = !selected.pinned)
+                if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                if (result.versions.isNotEmpty() && _state.value.detailBookId == base.stableId) {
+                    _state.update { it.withVersions(base.book, result.versions) }
+                }
+                refreshSharedVisibility(base, library.id, server, account)
+                if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                val undoToken = result.undoToken
+                if (undoToken != null) {
+                    showSharedUndoToast(
+                        message = localizedContext.getString(
+                            if (!selected.pinned) R.string.shared_work_pinned_toast else R.string.shared_work_unpinned_toast,
+                        ),
+                        undoToken = undoToken,
+                        base = base,
+                        libraryId = library.id,
+                        server = server,
+                        account = account,
+                    )
+                }
+            } catch (error: ServerException) {
+                if (activeServer === server) showToast(formatServerError(error))
+            } finally {
+                if (activeServer === server) _state.update { it.copy(sharedVisibilitySaving = false) }
+            }
         }
     }
 
@@ -1742,41 +2508,134 @@ class AppViewModel(context: Context) {
         if (state.sharedVisibilitySaving) return
         if (toastAction != null) dismissToast()
         _state.update { it.copy(sharedVisibilitySaving = true) }
+        val isSingleUnlisted = state.sharedDetailVersions.size == 1 && selected.versionStatus == "unlisted"
         scope.launch {
             try {
-                val undoToken = if (work) {
-                    server.setSharedWorkHidden(library.id, workId, !selected.hidden)
+                val result = if (work && isSingleUnlisted) {
+                    // Showing a single-version work whose only version is unlisted must relist both atomically.
+                    server.saveSharedWork(library.id, workId, hidden = false, versionLinkId = linkId, listed = true)
+                } else if (work) {
+                    server.saveSharedWork(library.id, workId, hidden = !selected.hidden)
                 } else {
-                    server.setSharedVersionListed(library.id, workId, linkId, selected.versionStatus == "unlisted")
+                    server.saveSharedWork(library.id, workId, versionLinkId = linkId, listed = selected.versionStatus == "unlisted")
+                }
+                if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                if (result.versions.isNotEmpty() && _state.value.detailBookId == base.stableId) {
+                    _state.update { it.withVersions(base.book, result.versions) }
                 }
                 refreshSharedVisibility(base, library.id, server, account)
                 if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                val undoToken = result.undoToken
                 if (undoToken != null) {
-                    showActionToast(
-                        localizedContext.getString(R.string.shared_visibility_updated),
-                        localizedContext.getString(R.string.action_undo),
-                    ) {
-                        if (activeServer === server && _state.value.connectedAccount == account &&
-                            !_state.value.sharedVisibilitySaving
-                        ) {
-                            _state.update { it.copy(sharedVisibilitySaving = true) }
-                            scope.launch {
-                                try {
-                                    server.undoSharedVisibility(undoToken)
-                                    refreshSharedVisibility(base, library.id, server, account)
-                                } catch (e: ServerException) {
-                                    if (activeServer === server) showToast(formatServerError(e))
-                                } finally {
-                                    if (activeServer === server) _state.update { it.copy(sharedVisibilitySaving = false) }
-                                }
-                            }
-                        }
-                    }
+                    showSharedUndoToast(
+                        message = localizedContext.getString(R.string.shared_visibility_updated),
+                        undoToken = undoToken,
+                        base = base,
+                        libraryId = library.id,
+                        server = server,
+                        account = account,
+                    )
                 }
             } catch (error: ServerException) {
                 if (activeServer === server) showToast(formatServerError(error))
             } finally {
                 if (activeServer === server) _state.update { it.copy(sharedVisibilitySaving = false) }
+            }
+        }
+    }
+
+    fun deleteSharedBook(base: LibraryBookItem.Server, selected: ServerBook, deleteWork: Boolean) {
+        val state = _state.value
+        val library = state.activeLibrary?.takeIf { it.id == selected.sharedLibraryId } ?: return
+        val canDelete = if (deleteWork) library.canManage else (library.canManage || selected.maintainable)
+        if (!canDelete) return
+        val workId = selected.libraryBookId ?: return
+        val linkId = if (deleteWork) null else (selected.libraryVersionLinkId ?: return)
+        val server = activeServer ?: return
+        val account = state.connectedAccount ?: return
+        if (state.sharedVisibilitySaving) return
+        if (toastAction != null) dismissToast()
+        _state.update { it.copy(sharedVisibilitySaving = true) }
+        scope.launch {
+            try {
+                val removal = server.deleteSharedBook(library.id, workId, linkId)
+                if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                val workRemoved = deleteWork || removal.trashed || removal.workDeleted
+                if (workRemoved) {
+                    if (_state.value.detailBookId == base.stableId) closeBookDetail()
+                } else {
+                    val remaining = runCatching { server.sharedBookVersions(library.id, workId) }.getOrNull()
+                    if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                    val readableRemaining = remaining?.filter { it.readable }.orEmpty()
+                    if (remaining == null || readableRemaining.isEmpty()) {
+                        if (_state.value.detailBookId == base.stableId) closeBookDetail()
+                    } else if (_state.value.detailBookId == base.stableId) {
+                        _state.update { st ->
+                            st.withVersions(base.book, remaining)
+                        }
+                    }
+                }
+                if (_state.value.activeLibrary?.id == library.id) {
+                    refreshServerState(userInitiated = false)
+                }
+                val undoToken = removal.undoToken
+                if (undoToken != null) {
+                    showSharedUndoToast(
+                        message = localizedContext.getString(
+                            if (workRemoved) R.string.shared_work_deleted_toast else R.string.shared_version_deleted_toast,
+                        ),
+                        undoToken = undoToken,
+                        base = if (workRemoved) null else base,
+                        libraryId = library.id,
+                        server = server,
+                        account = account,
+                    )
+                } else {
+                    showToast(
+                        localizedContext.getString(
+                            if (workRemoved) R.string.shared_work_deleted_toast else R.string.shared_version_deleted_toast,
+                        ),
+                    )
+                }
+            } catch (error: ServerException) {
+                if (activeServer === server) showToast(formatServerError(error))
+            } finally {
+                if (activeServer === server) _state.update { it.copy(sharedVisibilitySaving = false) }
+            }
+        }
+    }
+
+    private fun showSharedUndoToast(
+        message: String,
+        undoToken: String,
+        base: LibraryBookItem.Server?,
+        libraryId: String,
+        server: BookDockServer,
+        account: ServerAccount,
+    ) {
+        showActionToast(
+            message,
+            localizedContext.getString(R.string.action_undo),
+        ) {
+            if (activeServer === server && _state.value.connectedAccount == account &&
+                !_state.value.sharedVisibilitySaving
+            ) {
+                _state.update { it.copy(sharedVisibilitySaving = true) }
+                scope.launch {
+                    try {
+                        server.undoSharedVisibility(undoToken)
+                        if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                        if (base != null && _state.value.detailBookId == base.stableId) {
+                            detailJob?.cancel()
+                            loadBookDetail(base)
+                        }
+                        if (_state.value.activeLibrary?.id == libraryId) refreshServerState(userInitiated = false)
+                    } catch (e: ServerException) {
+                        if (activeServer === server) showToast(formatServerError(e))
+                    } finally {
+                        if (activeServer === server) _state.update { it.copy(sharedVisibilitySaving = false) }
+                    }
+                }
             }
         }
     }
@@ -1797,9 +2656,11 @@ class AppViewModel(context: Context) {
 
     fun closeBookDetail() {
         detailJob?.cancel()
+        if (recentDetail?.versions != _state.value.sharedDetailVersions) recentDetail = null
         _state.update {
             it.copy(
                 detailBookId = null,
+                sharedDetailAnchor = null,
                 loadingDetailBookId = null,
                 detailLoadErrorBookId = null,
                 sharedDetailVersions = emptyList(),
@@ -1888,6 +2749,10 @@ class AppViewModel(context: Context) {
     fun moveBookToTrash(item: LibraryBookItem, clearReadingData: Boolean) {
         when (item) {
             is LibraryBookItem.Device -> {
+                if (_state.value.isMigrating(item.book.id) || bookTransfer.isActive(item.book.id)) {
+                    showToast(localizedContext.getString(R.string.upload_book_busy))
+                    return
+                }
                 scope.launch {
                     withContext(Dispatchers.IO) { vault.moveToTrash(item.book.id, clearReadingData) }
                     reloadDeviceBooks()
@@ -1903,19 +2768,40 @@ class AppViewModel(context: Context) {
                 val account = _state.value.connectedAccount ?: return
                 scope.launch {
                     try {
-                        server.moveBookToTrash(item.book.id, deleteReadingData = clearReadingData)
+                        val undoToken = server.moveBookToTrash(item.book.id, deleteReadingData = clearReadingData)
                         if (activeServer !== server || _state.value.connectedAccount != account) return@launch
                         _state.update { st ->
                             st.copy(
                                 serverBooks = st.serverBooks.filterNot { it.id == item.book.id },
                                 serverSearchBooks = st.serverSearchBooks?.filterNot { it.id == item.book.id },
+                                serverBookDetails = st.serverBookDetails - item.book.id,
                                 detailBookId = if (st.detailBookId == item.stableId) null else st.detailBookId,
                             )
                         }
-                        showToast(localizedContext.getString(R.string.moved_to_trash_toast))
+                        if (undoToken != null) {
+                            showActionToast(
+                                message = localizedContext.getString(R.string.moved_to_trash_toast),
+                                actionLabel = localizedContext.getString(R.string.action_undo),
+                                action = {
+                                    scope.launch {
+                                        try {
+                                            server.undoSharedVisibility(undoToken)
+                                            if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                                            refreshServerState(userInitiated = false)
+                                        } catch (e: ServerException) {
+                                            if (activeServer === server) showToast(formatServerError(e))
+                                        }
+                                    }
+                                },
+                            )
+                        } else {
+                            showToast(localizedContext.getString(R.string.permanently_deleted_toast))
+                        }
                         refreshServerState(userInitiated = false)
                     } catch (e: IOException) {
-                        showToast(formatServerError(e as? ServerException ?: ServerException.Transport(e)))
+                        if (activeServer === server) {
+                            showToast(formatServerError(e as? ServerException ?: ServerException.Transport(e)))
+                        }
                     }
                 }
             }
@@ -2110,6 +2996,7 @@ class AppViewModel(context: Context) {
         librarySearchJob?.cancel()
         detailJob?.cancel()
         stopReaderWarmup()
+        clearAllUploadStates()
         activeServer?.readerRequests?.close()
         activeServer = null
         cancelReaderReads()
@@ -2119,6 +3006,8 @@ class AppViewModel(context: Context) {
         releaseTemporaryReaderFile()
         debouncedFlushJob?.cancel()
         remoteStore.clearSessionGrants()
+        recentDetail = null
+        missingCovers.evictAll()
         coverCache.evictAll()
         avatarCache.evictAll()
         prefs.saveRestoringPersonalLibraryName(null)
@@ -2128,6 +3017,8 @@ class AppViewModel(context: Context) {
                 connectedAccount = null,
                 accountReaderTheme = null,
                 accountProfile = null,
+                instanceInfo = null,
+                duplicateUploadPrompt = null,
                 serverSearchBooks = null,
                 serverSearchLoading = false,
                 authorFilter = null,
@@ -2149,10 +3040,13 @@ class AppViewModel(context: Context) {
                 selectedCategoryPath = null,
                 selectedTagName = null,
                 serverBookDetails = emptyMap(),
+                sharedDetailAnchor = null,
                 sharedDetailVersions = emptyList(),
+                collectingVersionLinkId = null,
                 selectedDetailVersion = null,
                 sharedDetailAccessDenied = false,
                 sharedVisibilitySaving = false,
+                updatingReadStatus = false,
                 loadingDetailBookId = null,
                 detailBookId = it.detailBookId?.takeIf { id -> id.startsWith("device:") },
                 localServerProgress = emptyMap(),
@@ -2174,9 +3068,12 @@ class AppViewModel(context: Context) {
         val replacingConnection = activeServer != null && activeServer !== server
         if (replacingConnection) {
             stopReaderWarmup()
+            clearAllUploadStates()
             activeServer?.readerRequests?.close()
             cancelReaderReads()
             remoteStore.clearSessionGrants()
+            recentDetail = null
+            missingCovers.evictAll()
             coverCache.evictAll()
             releaseTemporaryReaderFile()
         }
@@ -2186,7 +3083,7 @@ class AppViewModel(context: Context) {
         val localProgress = remoteStore.localCatalogProgress(account)
         // Cold-start fast-path: restore cached libraries & personal catalog snapshot before network revalidation.
         val cachedMeta = catalogSync.loadAccountMetadata(account)
-        val cachedLibs = cachedMeta?.second.orEmpty()
+        val cachedLibs = cachedMeta?.libraries.orEmpty()
         val cachedPersonalLib = cachedLibs.firstOrNull { it.isPrivate }
         val cachedPersonalId = cachedPersonalLib?.id
         if (cachedPersonalLib != null) {
@@ -2200,7 +3097,9 @@ class AppViewModel(context: Context) {
                 directorySession = it.directorySession + 1,
                 connectedAccount = account,
                 accountReaderTheme = prefs.loadAccountTheme(account),
-                accountProfile = profile ?: cachedMeta?.first ?: it.accountProfile.takeUnless { switchingAccount },
+                accountProfile = profile ?: cachedMeta?.profile ?: it.accountProfile.takeUnless { switchingAccount },
+                instanceInfo = cachedMeta?.instanceInfo ?: if (switchingAccount) null else it.instanceInfo,
+                duplicateUploadPrompt = if (switchingAccount) null else it.duplicateUploadPrompt,
                 directoryLoading = false,
                 directoryError = null,
                 selectedShelfId = null,
@@ -2216,6 +3115,17 @@ class AppViewModel(context: Context) {
                 serverSearchBooks = null,
                 serverSearchLoading = false,
                 activeLibrary = null,
+                sharedDetailAnchor = if (switchingAccount || replacingConnection) null else it.sharedDetailAnchor,
+                serverBookDetails = if (switchingAccount || replacingConnection) emptyMap() else it.serverBookDetails,
+                sharedDetailVersions = if (switchingAccount || replacingConnection) emptyList() else it.sharedDetailVersions,
+                collectingVersionLinkId = if (switchingAccount || replacingConnection) null else it.collectingVersionLinkId,
+                selectedDetailVersion = if (switchingAccount || replacingConnection) null else it.selectedDetailVersion,
+                sharedDetailAccessDenied = if (switchingAccount || replacingConnection) false else it.sharedDetailAccessDenied,
+                sharedVisibilitySaving = if (switchingAccount || replacingConnection) false else it.sharedVisibilitySaving,
+                updatingReadStatus = if (switchingAccount || replacingConnection) false else it.updatingReadStatus,
+                loadingDetailBookId = if (switchingAccount || replacingConnection) null else it.loadingDetailBookId,
+                detailLoadErrorBookId = if (switchingAccount || replacingConnection) null else it.detailLoadErrorBookId,
+                detailBookId = if (switchingAccount || replacingConnection) it.detailBookId?.takeIf { id -> id.startsWith("device:") } else it.detailBookId,
                 serverBooks = cachedBooks ?: if (switchingAccount) emptyList() else it.serverBooks,
                 catalogVisibility = if (switchingAccount) null else it.catalogVisibility,
                 cachedCatalogVisibility = cachedVis,
@@ -2391,7 +3301,14 @@ class AppViewModel(context: Context) {
             if (!isCurrentRequest()) return false
             val libs = server.listLibraries()
             if (!isCurrentRequest()) return false
-            withContext(Dispatchers.IO) { catalogSync.saveAccountMetadata(account, profile, libs) }
+            val fetchedInstanceInfo = try {
+                server.fetchInstanceInfo()
+            } catch (e: ServerException) {
+                if (e.isUnauthorized) throw e
+                _state.value.instanceInfo
+            }
+            if (!isCurrentRequest()) return false
+            withContext(Dispatchers.IO) { catalogSync.saveAccountMetadata(account, profile, libs, fetchedInstanceInfo) }
 
             val targetLib = currentActiveLib?.let { active ->
                 libs.firstOrNull { it.id == active.id && it.isJoined }
@@ -2420,6 +3337,7 @@ class AppViewModel(context: Context) {
             _state.update {
                 it.copy(
                     accountProfile = profile,
+                    instanceInfo = fetchedInstanceInfo,
                     libraries = libs,
                     restoringPersonalLibraryName = null,
                     directorySession = if (targetLib?.id != it.activeLibrary?.id) it.directorySession + 1 else it.directorySession,
@@ -2608,6 +3526,9 @@ class AppViewModel(context: Context) {
         scope.launch {
             val moved = withContext(Dispatchers.IO) {
                 books.count { book ->
+                    if (_state.value.isMigrating(book.id) || bookTransfer.isActive(book.id)) {
+                        return@count false
+                    }
                     try {
                         vault.moveToTrash(book.id, clearReadingData = false) != null
                     } catch (e: CancellationException) {
@@ -2815,6 +3736,10 @@ class AppViewModel(context: Context) {
         val gen = sessionGenerationCounter.incrementAndGet()
         when (item) {
             is LibraryBookItem.Device -> {
+                if (_state.value.isMigrating(item.book.id) || bookTransfer.isActive(item.book.id)) {
+                    showToast(localizedContext.getString(R.string.upload_book_busy))
+                    return
+                }
                 val file = vault.epubFile(item.book.id)
                 if (!file.exists() || file.length() <= 0L) {
                     showToast(localizedContext.getString(R.string.import_error_open))
@@ -3728,6 +4653,9 @@ class AppViewModel(context: Context) {
         val cacheKey = item.coverIdentity(accountScope)
         return withContext(Dispatchers.IO) {
             coverCache.get(cacheKey)?.let { return@withContext it }
+            missingCovers.get(cacheKey)?.let { until ->
+                if (android.os.SystemClock.elapsedRealtime() < until) return@withContext null
+            }
             val bytes = when (item) {
                 is LibraryBookItem.Device -> {
                     if (!item.book.hasCover) null
@@ -3741,7 +4669,14 @@ class AppViewModel(context: Context) {
                         diskFile.readBytes()
                     } else {
                         if (server == null || server.account != account || activeServer !== server) return@withContext null
-                        val fetched = server.fetchCoverBytes(item.book.id, item.book.coverUrl)
+                        val fetched = try {
+                            server.fetchCoverBytes(item.book.id, item.book.coverUrl)
+                        } catch (_: ServerException.Api) {
+                            if (server.account == account && activeServer === server) {
+                                missingCovers.put(cacheKey, android.os.SystemClock.elapsedRealtime() + 60_000L)
+                            }
+                            null
+                        }
                         if (server.account != account || activeServer !== server) return@withContext null
                         if (fetched != null && fetched.isNotEmpty() && diskFile != null) {
                             runCatching {
@@ -3794,6 +4729,245 @@ class AppViewModel(context: Context) {
             avatarCache.put(key, bytes)
         }
         bytes
+    }
+
+    // --- Device Book Upload & Migration ---
+
+    fun migrateDeviceBook(deviceBookId: String, removeDeviceCopy: Boolean = true) {
+        val server = activeServer ?: run {
+            showToast(localizedContext.getString(R.string.error_unauthorized))
+            return
+        }
+        val account = _state.value.connectedAccount ?: run {
+            showToast(localizedContext.getString(R.string.error_unauthorized))
+            return
+        }
+        if (!_state.value.allowsServerUpload) {
+            showToast(localizedContext.getString(R.string.error_forbidden))
+            return
+        }
+        if (_state.value.isMigrating(deviceBookId) || bookTransfer.isActive(deviceBookId)) {
+            return
+        }
+        val bookItemSnapshot = _state.value.deviceBooks.firstOrNull { it.id == deviceBookId }
+        val bookTitle = bookItemSnapshot?.title.orEmpty()
+        val isOpenInReader = (_state.value.activeReader?.content as? ReadingContent.Device)?.bookId == deviceBookId
+        val effectiveRemoveCopy = removeDeviceCopy && !isOpenInReader
+        val uploadId = "device:${java.util.UUID.randomUUID()}"
+        val uploadMaxBytes = _state.value.instanceInfo?.uploadMaxBytes
+
+        beginUploadState(uploadId, deviceBookId)
+        val job = scope.launch {
+            try {
+                val result = bookTransfer.migrate(
+                    bookId = deviceBookId,
+                    server = server,
+                    account = account,
+                    removeDeviceCopy = effectiveRemoveCopy,
+                    uploadMaxBytes = uploadMaxBytes,
+                    canPurge = {
+                        activeServer === server && _state.value.connectedAccount == account &&
+                            uploadId in _state.value.activeUploads &&
+                            (_state.value.activeReader?.content as? ReadingContent.Device)?.bookId != deviceBookId
+                    },
+                    onProgress = { progress ->
+                        updateUploadProgress(uploadId, progress, server, account)
+                    },
+                )
+                val isCurrent = activeServer === server &&
+                    _state.value.connectedAccount == account &&
+                    uploadId in _state.value.activeUploads
+                if (!isCurrent) {
+                    finishUploadState(uploadId, showCompleted = false)
+                    return@launch
+                }
+                finishUploadState(uploadId, showCompleted = true)
+                reloadDeviceBooks()
+                refreshStorageSummary()
+                if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                if (result.removedDeviceCopy && bookItemSnapshot != null) {
+                    evictCoverCacheFor(LibraryBookItem.Device(bookItemSnapshot))
+                }
+                _state.update { st ->
+                    val mergedServerBooks = if (st.activeLibrary == null) {
+                        val existingIdx = st.serverBooks.indexOfFirst { it.id == result.serverBook.id }
+                        if (existingIdx >= 0) {
+                            st.serverBooks.toMutableList().apply { set(existingIdx, result.serverBook) }
+                        } else {
+                            listOf(result.serverBook) + st.serverBooks
+                        }
+                    } else {
+                        st.serverBooks
+                    }
+                    val nextDetailId = if (result.removedDeviceCopy && st.detailBookId == "device:$deviceBookId") {
+                        null
+                    } else {
+                        st.detailBookId
+                    }
+                    st.copy(
+                        serverBooks = mergedServerBooks,
+                        detailBookId = nextDetailId,
+                    )
+                }
+                highlightBook("server:${result.serverBook.id}")
+                showToast(
+                    localizedContext.getString(
+                        if (result.removedDeviceCopy) R.string.upload_book_success
+                        else R.string.upload_book_success_kept_local,
+                    ),
+                )
+                refreshServerState(userInitiated = false)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                finishUploadState(uploadId, showCompleted = false)
+                scope.launch { reloadDeviceBooks() }
+            } catch (e: ServerException.Api) {
+                val isCurrent = activeServer === server && _state.value.connectedAccount == account
+                finishUploadState(uploadId, showCompleted = false)
+                if (!isCurrent) return@launch
+                if (e.code == "BOOK_DUPLICATE") {
+                    val resolvedTitle = bookTitle.ifBlank {
+                        _state.value.deviceBooks.firstOrNull { it.id == deviceBookId }?.title ?: e.serverMessage.orEmpty()
+                    }
+                    _state.update {
+                        it.copy(duplicateUploadPrompt = DuplicateUploadPrompt(deviceBookId, resolvedTitle))
+                    }
+                } else {
+                    showToast(formatTransferError(e))
+                }
+            } catch (e: Throwable) {
+                val isCurrent = activeServer === server && _state.value.connectedAccount == account
+                finishUploadState(uploadId, showCompleted = false)
+                reloadDeviceBooks()
+                refreshStorageSummary()
+                if (isCurrent) {
+                    showToast(formatTransferError(e))
+                }
+            }
+        }
+        uploadJobs[uploadId] = job
+    }
+
+    fun cancelMigration(deviceBookId: String) {
+        val upload = _state.value.activeUploadFor(deviceBookId) ?: return
+        cancelUpload(upload.id)
+    }
+
+    fun cancelUpload(uploadId: String) {
+        uploadJobs[uploadId]?.cancel()
+    }
+
+    fun dismissDuplicateUploadPrompt() {
+        _state.update { it.copy(duplicateUploadPrompt = null) }
+    }
+
+    fun confirmPurgeDuplicateDeviceBook(deviceBookId: String) {
+        _state.update { it.copy(duplicateUploadPrompt = null) }
+        if (_state.value.isMigrating(deviceBookId) || bookTransfer.isActive(deviceBookId)) {
+            showToast(localizedContext.getString(R.string.upload_book_busy))
+            return
+        }
+        if ((_state.value.activeReader?.content as? ReadingContent.Device)?.bookId == deviceBookId) {
+            showToast(localizedContext.getString(R.string.upload_book_close_reader_first))
+            return
+        }
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { transferSource.purgeDuplicate(deviceBookId) }
+                _state.update { st ->
+                    st.copy(
+                        detailBookId = if (st.detailBookId == "device:$deviceBookId") null else st.detailBookId,
+                    )
+                }
+                showToast(localizedContext.getString(R.string.upload_duplicate_deleted_local))
+            } catch (_: Exception) {
+                showToast(localizedContext.getString(R.string.upload_duplicate_delete_failed))
+            } finally {
+                reloadDeviceBooks()
+                refreshStorageSummary()
+            }
+        }
+    }
+
+    private fun beginUploadState(uploadId: String, deviceBookId: String) {
+        uploadVisibilityJobs.remove(uploadId)?.cancel()
+        val entry = ActiveUpload(
+            id = uploadId,
+            deviceBookId = deviceBookId,
+            progress = UploadTransferProgress.Preparing,
+            isVisible = false,
+        )
+        _state.update { it.copy(activeUploads = it.activeUploads + (uploadId to entry)) }
+        // Delay indicator to avoid flashing on near-instant transfers (matches iOS 260ms).
+        uploadVisibilityJobs[uploadId] = scope.launch {
+            delay(260L)
+            _state.update { st ->
+                val cur = st.activeUploads[uploadId] ?: return@update st
+                st.copy(activeUploads = st.activeUploads + (uploadId to cur.copy(isVisible = true)))
+            }
+            uploadVisibilityJobs.remove(uploadId)
+        }
+    }
+
+    private fun updateUploadProgress(
+        uploadId: String,
+        progress: UploadTransferProgress,
+        server: BookDockServer,
+        account: ServerAccount,
+    ) {
+        if (activeServer !== server || _state.value.connectedAccount != account) return
+        _state.update { st ->
+            val cur = st.activeUploads[uploadId] ?: return@update st
+            if (cur.progress == UploadTransferProgress.Completed || cur.progress == progress) return@update st
+            st.copy(activeUploads = st.activeUploads + (uploadId to cur.copy(progress = progress)))
+        }
+    }
+
+    private fun finishUploadState(uploadId: String, showCompleted: Boolean) {
+        uploadJobs.remove(uploadId)
+        uploadVisibilityJobs.remove(uploadId)?.cancel()
+        val cur = _state.value.activeUploads[uploadId] ?: return
+        if (showCompleted && cur.isVisible) {
+            _state.update { st ->
+                val latest = st.activeUploads[uploadId] ?: return@update st
+                st.copy(activeUploads = st.activeUploads + (uploadId to latest.copy(progress = UploadTransferProgress.Completed)))
+            }
+            scope.launch {
+                delay(550L)
+                _state.update { st ->
+                    val latest = st.activeUploads[uploadId]
+                    if (latest?.progress == UploadTransferProgress.Completed) {
+                        st.copy(activeUploads = st.activeUploads - uploadId)
+                    } else st
+                }
+            }
+        } else {
+            _state.update { st -> st.copy(activeUploads = st.activeUploads - uploadId) }
+        }
+    }
+
+    private fun clearAllUploadStates() {
+        uploadJobs.values.forEach { it.cancel() }
+        uploadJobs.clear()
+        uploadVisibilityJobs.values.forEach { it.cancel() }
+        uploadVisibilityJobs.clear()
+        _state.update { it.copy(activeUploads = emptyMap(), duplicateUploadPrompt = null) }
+    }
+
+    private fun formatTransferError(error: Throwable): String = when (error) {
+        is TransferException.Busy -> localizedContext.getString(R.string.upload_book_busy)
+        is TransferException.TooManyIdeaImages -> localizedContext.getString(R.string.upload_book_too_many_images)
+        is TransferException.PayloadTooLarge -> localizedContext.getString(R.string.upload_book_too_large)
+        is TransferException.MissingFile -> localizedContext.getString(R.string.upload_book_missing_file)
+        is TransferException.InvalidData -> localizedContext.getString(R.string.upload_book_invalid_data)
+        is ServerException.Api -> when {
+            error.code == "UPLOAD_TOO_LARGE" || error.httpStatus == 413 ->
+                localizedContext.getString(R.string.upload_book_too_large)
+            error.code == "BOOK_DUPLICATE" ->
+                localizedContext.getString(R.string.upload_book_duplicate_generic)
+            else -> formatServerError(error)
+        }
+        is ServerException -> formatServerError(error)
+        else -> localizedContext.getString(R.string.upload_book_failed)
     }
 
     // --- Helpers ---
@@ -3851,7 +5025,119 @@ class AppViewModel(context: Context) {
         }
     }
 
-    private companion object {
+    internal companion object {
         const val VISIBLE_REFRESH_COALESCE_MS = 5_000L
+
+        fun prepareServerCoverChange(
+            coverChange: app.bookdock.android.model.BookCoverChange,
+        ): app.bookdock.android.model.BookCoverChange = when (coverChange) {
+            is app.bookdock.android.model.BookCoverChange.Replace -> {
+                val normalized = DeviceVaultDatabase.normalizeCoverToJpeg(coverChange.bytes)
+                    ?: throw java.io.IOException("Invalid or oversized cover image")
+                app.bookdock.android.model.BookCoverChange.Replace(
+                    bytes = normalized,
+                    mimeType = "image/jpeg",
+                    extension = "jpg",
+                )
+            }
+            else -> coverChange
+        }
+
+        fun buildPrivateBookMetadataPatch(
+            baseRawBookmetaJson: String?,
+            title: String,
+            authors: List<String>,
+            metadata: app.bookdock.android.model.DeviceBookMetadata,
+            isCollectedShared: Boolean,
+            descriptionChanged: Boolean,
+            coverPaletteId: String?,
+            updatePalette: Boolean,
+        ): JSONObject = JSONObject().apply {
+            put("title", title)
+            put("authors", org.json.JSONArray(authors))
+            if (isCollectedShared) {
+                if (descriptionChanged) {
+                    val trimmed = metadata.description?.trim().orEmpty()
+                    put("descriptionOverride", if (trimmed.isEmpty()) JSONObject.NULL else trimmed)
+                }
+            } else {
+                val bookmeta = baseRawBookmetaJson
+                    ?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    ?: JSONObject()
+                val nullKeys = buildList {
+                    val iter = bookmeta.keys()
+                    while (iter.hasNext()) {
+                        val key = iter.next()
+                        if (bookmeta.isNull(key)) add(key)
+                    }
+                }
+                nullKeys.forEach(bookmeta::remove)
+
+                fun putOrRemove(key: String, raw: String?) {
+                    val trimmed = raw?.trim().orEmpty()
+                    if (trimmed.isNotEmpty()) bookmeta.put(key, trimmed) else bookmeta.remove(key)
+                }
+                putOrRemove("description", metadata.description)
+                putOrRemove("publisher", metadata.publisher)
+                putOrRemove("published", metadata.published)
+                putOrRemove("language", metadata.language)
+                putOrRemove("isbn", metadata.isbn)
+                val trimmedSeries = metadata.series?.trim().orEmpty()
+                if (trimmedSeries.isNotEmpty()) {
+                    bookmeta.put("series", trimmedSeries)
+                    if (metadata.seriesIndex != null) bookmeta.put("seriesIndex", metadata.seriesIndex)
+                    else bookmeta.remove("seriesIndex")
+                } else {
+                    bookmeta.remove("series")
+                    bookmeta.remove("seriesIndex")
+                }
+                if (metadata.subjects.isNotEmpty()) {
+                    bookmeta.put("subjects", org.json.JSONArray(metadata.subjects))
+                } else {
+                    bookmeta.remove("subjects")
+                }
+                put("bookmeta", bookmeta)
+                if (updatePalette) {
+                    put("coverPaletteId", coverPaletteId ?: JSONObject.NULL)
+                }
+            }
+        }
+
+        fun buildSharedVersionMetadataPatch(
+            original: ServerBook,
+            versionName: String,
+            title: String,
+            authors: List<String>,
+            metadata: app.bookdock.android.model.DeviceBookMetadata,
+        ): JSONObject = JSONObject().apply {
+            if (versionName.trim() != original.versionName.orEmpty()) put("name", versionName.trim())
+            if (title != original.title) put("title", title)
+            if (authors != original.authors) put("authors", org.json.JSONArray(authors))
+            if (metadata.description.orEmpty() != original.description.orEmpty()) {
+                put("description", metadata.description.orEmpty())
+            }
+            // The server replaces meta wholesale. Only changed fields become overrides.
+            val changes = JSONObject()
+            fun textField(key: String, before: String?, after: String?) {
+                val value = after?.trim().orEmpty()
+                if (before.orEmpty().trim() != value) changes.put(key, value.ifEmpty { null } ?: JSONObject.NULL)
+            }
+            textField("publisher", original.publisher, metadata.publisher)
+            textField("published", original.published, metadata.published)
+            textField("language", original.language, metadata.language)
+            textField("isbn", original.isbn, metadata.isbn)
+            textField("series", original.series, metadata.series)
+            if (original.seriesIndex != metadata.seriesIndex || (!original.series.isNullOrBlank() && metadata.series.isNullOrBlank())) {
+                changes.put("seriesIndex", metadata.seriesIndex?.takeIf { !metadata.series.isNullOrBlank() } ?: JSONObject.NULL)
+            }
+            if (original.subjects != metadata.subjects) {
+                changes.put("subjects", if (metadata.subjects.isEmpty()) JSONObject.NULL else org.json.JSONArray(metadata.subjects))
+            }
+            if (changes.length() > 0) {
+                val raw = original.rawBookmetaJson?.let { JSONObject(it) } ?: JSONObject()
+                changes.keys().forEach { raw.put(it, changes.get(it)) }
+                put("meta", raw)
+            }
+        }
     }
 }

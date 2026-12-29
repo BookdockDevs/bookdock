@@ -32,6 +32,12 @@ data class AccountProfile(
         get() = displayName?.takeIf { it.isNotBlank() } ?: username
 }
 
+data class InstanceInfo(
+    val allowUserUpload: Boolean = true,
+    val allowUserResourceUpload: Boolean = true,
+    val uploadMaxBytes: Long? = null,
+)
+
 data class ServerLibrary(
     val id: String,
     val name: String,
@@ -61,6 +67,19 @@ data class DeviceBookMetadata(
     val subjects: List<String> = emptyList(),
 )
 
+enum class ReaderReadStatus(val rawValue: String) {
+    WISHLIST("wishlist"),
+    IDLE("idle"),
+    READING("reading"),
+    FINISHED("finished"),
+    ABANDONED("abandoned");
+
+    companion object {
+        fun fromRaw(raw: String?): ReaderReadStatus =
+            entries.firstOrNull { it.rawValue == raw } ?: IDLE
+    }
+}
+
 data class DeviceBook(
     val id: String, // UUID string, never a server ID
     val title: String,
@@ -74,13 +93,20 @@ data class DeviceBook(
     val lastReadAtMs: Long? = null,
     val deletedAtMs: Long? = null,
     val progressPercent: Double = 0.0,
+    val readStatus: String? = null,
     val pinned: Boolean = false,
     val hidden: Boolean = false,
     val fileMetadata: DeviceBookMetadata? = null,
+    val editedMetadata: DeviceBookMetadata? = null,
+    val coverPaletteId: String? = null,
+    val coverRevision: Long = 0L,
 ) {
+    val effectiveMetadata: DeviceBookMetadata
+        get() = editedMetadata ?: fileMetadata ?: DeviceBookMetadata(title = title, authors = authors)
+
     val displayAuthor: String?
         get() {
-            val list = authors.ifEmpty { fileMetadata?.authors.orEmpty() }
+            val list = authors.ifEmpty { effectiveMetadata.authors }
             return list.takeIf { it.isNotEmpty() }?.joinToString(" / ")
         }
 }
@@ -116,6 +142,11 @@ data class ServerBook(
     val pinned: Boolean = false,
     val hidden: Boolean = false,
     val effectiveHidden: Boolean? = null,
+    val workEffectiveHidden: Boolean? = null,
+    val collected: Boolean? = null,
+    val ownsSource: Boolean = false,
+    val readable: Boolean = true,
+    val maintainable: Boolean = false,
     val shelfId: String? = null,
     val categoryPath: List<String> = emptyList(),
     val tags: List<String> = emptyList(),
@@ -129,6 +160,9 @@ data class ServerBook(
     val series: String? = null,
     val seriesIndex: Double? = null,
     val subjects: List<String> = emptyList(),
+    val source: String? = null,
+    val descriptionOverridden: Boolean = false,
+    val rawBookmetaJson: String? = null,
 ) {
     val isOwned: Boolean get() = kind == "personal" || kind == "local"
     val displayAuthor: String?
@@ -141,12 +175,12 @@ sealed interface LibraryBookItem {
     val displayAuthor: String?
     val authorNames: List<String>
         get() = when (this) {
-            is Device -> book.authors.ifEmpty { book.fileMetadata?.authors.orEmpty() }
+            is Device -> book.authors.ifEmpty { book.effectiveMetadata.authors }
             is Server -> book.authors
         }
     val seriesName: String?
         get() = when (this) {
-            is Device -> book.fileMetadata?.series
+            is Device -> book.effectiveMetadata.series
             is Server -> book.series
         }
     val format: String
@@ -162,7 +196,7 @@ sealed interface LibraryBookItem {
     val isDevice: Boolean
 
     fun coverIdentity(accountScope: String?): String = when (this) {
-        is Device -> "$stableId:${book.contentRevision}:${book.hasCover}"
+        is Device -> "$stableId:${book.contentRevision}:${book.hasCover}:${book.coverRevision}:${book.coverPaletteId ?: ""}"
         is Server -> {
             val revision = book.coverVersion ?: book.coverKey ?: book.coverUrl ?: book.updatedAtMs ?: book.revisionId
             "$accountScope:$stableId:${book.libraryVersionLinkId}:$revision"
@@ -182,7 +216,7 @@ sealed interface LibraryBookItem {
         override val pinned: Boolean get() = book.pinned
         override val hidden: Boolean get() = book.hidden
         override val paletteSeed: String get() = book.id
-        override val customPaletteId: String? get() = null
+        override val customPaletteId: String? get() = book.coverPaletteId
         override val isDevice: Boolean get() = true
     }
 
@@ -786,6 +820,242 @@ data class SyncStatusSummary(
     val rejectedCount: Int = 0,
     val lastSyncedAtMs: Long? = null,
 )
+
+sealed interface BookCoverChange {
+    data object Unchanged : BookCoverChange
+    data class Replace(val bytes: ByteArray, val mimeType: String = "image/jpeg", val extension: String = "jpg") : BookCoverChange
+    data object Remove : BookCoverChange
+}
+
+enum class BookMetadataSourceField {
+    TITLE, AUTHORS, DESCRIPTION, PUBLISHER, PUBLISHED, LANGUAGE, ISBN, SUBJECTS, SERIES, SERIES_INDEX;
+
+    companion object {
+        val privateAll: List<BookMetadataSourceField> = entries
+        val collectedShared: List<BookMetadataSourceField> = listOf(TITLE, AUTHORS)
+    }
+}
+
+data class BookMetadataSource(
+    val kind: String, // "file" | "shared"
+    val format: String? = null,
+    val fileName: String? = null,
+    val values: DeviceBookMetadata,
+    val provenance: Map<String, String> = emptyMap(),
+) {
+    val isShared: Boolean get() = kind == "shared"
+
+    fun textValue(field: BookMetadataSourceField): String = when (field) {
+        BookMetadataSourceField.TITLE -> values.title.orEmpty()
+        BookMetadataSourceField.AUTHORS -> values.authors.joinToString("、")
+        BookMetadataSourceField.DESCRIPTION -> values.description.orEmpty()
+        BookMetadataSourceField.PUBLISHER -> values.publisher.orEmpty()
+        BookMetadataSourceField.PUBLISHED -> values.published.orEmpty()
+        BookMetadataSourceField.LANGUAGE -> values.language.orEmpty()
+        BookMetadataSourceField.ISBN -> values.isbn.orEmpty()
+        BookMetadataSourceField.SUBJECTS -> values.subjects.joinToString(", ")
+        BookMetadataSourceField.SERIES -> values.series.orEmpty()
+        BookMetadataSourceField.SERIES_INDEX -> values.seriesIndex?.let {
+            if (it % 1.0 == 0.0) it.toLong().toString() else it.toString()
+        }.orEmpty()
+    }
+
+    fun hasSource(field: BookMetadataSourceField): Boolean {
+        val key = when (field) {
+            BookMetadataSourceField.TITLE -> "title"
+            BookMetadataSourceField.AUTHORS -> "authors"
+            BookMetadataSourceField.DESCRIPTION -> "description"
+            BookMetadataSourceField.PUBLISHER -> "publisher"
+            BookMetadataSourceField.PUBLISHED -> "published"
+            BookMetadataSourceField.LANGUAGE -> "language"
+            BookMetadataSourceField.ISBN -> "isbn"
+            BookMetadataSourceField.SUBJECTS -> "subjects"
+            BookMetadataSourceField.SERIES -> "series"
+            BookMetadataSourceField.SERIES_INDEX -> "seriesIndex"
+        }
+        val prov = provenance[key]
+        if (prov != null) return prov != "missing"
+        return textValue(field).isNotBlank()
+    }
+
+    fun canRestore(field: BookMetadataSourceField, current: String): Boolean {
+        if (!hasSource(field)) return false
+        return current.trim() != textValue(field).trim()
+    }
+
+    fun hasAnyRestorableField(allowed: List<BookMetadataSourceField>, currentValue: (BookMetadataSourceField) -> String): Boolean =
+        allowed.any { canRestore(it, currentValue(it)) }
+
+    companion object {
+        fun fromDeviceBook(book: DeviceBook): BookMetadataSource? {
+            val fileMeta = book.fileMetadata ?: return null
+            val prov = buildMap {
+                if (!fileMeta.title.isNullOrBlank()) put("title", "file")
+                if (fileMeta.authors.isNotEmpty()) put("authors", "file")
+                if (!fileMeta.description.isNullOrBlank()) put("description", "file")
+                if (!fileMeta.publisher.isNullOrBlank()) put("publisher", "file")
+                if (!fileMeta.published.isNullOrBlank()) put("published", "file")
+                if (!fileMeta.language.isNullOrBlank()) put("language", "file")
+                if (!fileMeta.isbn.isNullOrBlank()) put("isbn", "file")
+                if (fileMeta.subjects.isNotEmpty()) put("subjects", "file")
+                if (!fileMeta.series.isNullOrBlank()) put("series", "file")
+                if (fileMeta.seriesIndex != null) put("seriesIndex", "file")
+            }
+            return BookMetadataSource(
+                kind = "file",
+                format = book.format,
+                fileName = book.fileName,
+                values = fileMeta,
+                provenance = prov,
+            )
+        }
+    }
+}
+
+enum class BookShareDuration(val rawValue: String) {
+    ONE_HOUR("1h"),
+    ONE_DAY("1d"),
+    SEVEN_DAYS("7d"),
+    THIRTY_DAYS("30d"),
+    PERMANENT("permanent");
+
+    companion object {
+        fun fromRaw(raw: String?): BookShareDuration? = entries.firstOrNull { it.rawValue == raw }
+    }
+}
+
+data class BookShareLink(
+    val url: String,
+    val duration: BookShareDuration,
+    val expiresAtMs: Long? = null,
+)
+
+data class BookShareContext(
+    val versionId: String,
+    val libraryId: String?,
+    val title: String,
+    val versionLabel: String?,
+    val format: String,
+    val userId: String,
+) {
+    val badge: String
+        get() = listOfNotNull(versionLabel?.takeIf { it.isNotBlank() }, format.uppercase(Locale.ROOT).takeIf { it.isNotBlank() })
+            .joinToString(" · ")
+}
+
+data class MetadataLookupConfiguration(
+    val googlebooks: Boolean = false,
+    val weread: Boolean = false,
+)
+
+data class MetadataLookupProvider(
+    val id: String,
+    val label: String,
+    val isPersonal: Boolean = false,
+    val hasDetail: Boolean = false,
+    val hasIcon: Boolean = false,
+)
+
+data class MetadataSearchCandidate(
+    val id: String,
+    val provider: String,
+    val title: String,
+    val authors: List<String> = emptyList(),
+    val description: String? = null,
+    val publisher: String? = null,
+    val published: String? = null,
+    val isbn: String? = null,
+    val language: String? = null,
+    val coverUrl: String? = null,
+    val sourceUrl: String = "",
+    val series: String? = null,
+    val seriesIndex: String? = null,
+    val subjects: List<String> = emptyList(),
+    val category: String? = null,
+    val tags: List<String> = emptyList(),
+) {
+    fun merging(detail: MetadataSearchCandidate): MetadataSearchCandidate {
+        fun pick(primary: String?, fallback: String?): String? =
+            primary?.takeIf { it.isNotBlank() } ?: fallback
+        return copy(
+            title = detail.title.takeIf { it.isNotBlank() } ?: title,
+            authors = detail.authors.ifEmpty { authors },
+            description = pick(detail.description, description),
+            publisher = pick(detail.publisher, publisher),
+            published = pick(detail.published, published),
+            isbn = pick(detail.isbn, isbn),
+            language = pick(detail.language, language),
+            coverUrl = pick(detail.coverUrl, coverUrl),
+            sourceUrl = if (detail.sourceUrl.isBlank() || detail.sourceUrl == "https://weread.qq.com/") {
+                sourceUrl.ifBlank { detail.sourceUrl }
+            } else {
+                detail.sourceUrl
+            },
+            series = pick(detail.series, series),
+            seriesIndex = pick(detail.seriesIndex, seriesIndex),
+            subjects = detail.subjects.ifEmpty { subjects },
+            category = pick(detail.category, category),
+            tags = detail.tags.ifEmpty { tags },
+        )
+    }
+}
+
+data class MetadataLookupDraft(
+    val title: String = "",
+    val authors: List<String> = emptyList(),
+    val description: String = "",
+    val categoryPath: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+    val publisher: String = "",
+    val published: String = "",
+    val language: String = "",
+    val isbn: String = "",
+    val series: String = "",
+    val seriesIndex: String = "",
+    val subjects: List<String> = emptyList(),
+    val hasCover: Boolean = false,
+)
+
+data class MetadataLookupSelection(
+    val title: String? = null,
+    val authors: List<String>? = null,
+    val description: String? = null,
+    val publisher: String? = null,
+    val published: String? = null,
+    val language: String? = null,
+    val isbn: String? = null,
+    val series: String? = null,
+    val seriesIndex: String? = null,
+    val subjects: List<String>? = null,
+    val category: String? = null,
+    val tags: List<String>? = null,
+    val coverBytes: ByteArray? = null,
+    val coverDownloadFailed: Boolean = false,
+)
+
+enum class BookExportFormatChoice(val format: String) {
+    EPUB("epub"),
+    TXT("txt"),
+}
+
+sealed interface BookExportProgress {
+    data object Waiting : BookExportProgress
+    data class Downloading(val loadedBytes: Long, val totalBytes: Long?) : BookExportProgress
+}
+
+data class BookExportTarget(
+    val id: String,
+    val title: String,
+    val sourceFormat: String,
+    val versionLabel: String? = null,
+    val deviceBook: DeviceBook? = null,
+    val serverBook: ServerBook? = null,
+) {
+    val isDevice: Boolean get() = deviceBook != null
+    val badge: String
+        get() = listOfNotNull(versionLabel?.takeIf { it.isNotBlank() }, sourceFormat.uppercase(Locale.ROOT))
+            .joinToString(" · ")
+}
 
 fun sha256Hex(input: String): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))

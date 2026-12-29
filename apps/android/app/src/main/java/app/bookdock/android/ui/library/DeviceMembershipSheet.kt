@@ -6,8 +6,23 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.RemoveFromQueue
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.runtime.collectAsState
+import app.bookdock.android.model.LibraryBookItem
+import app.bookdock.android.ui.AppViewModel
+import app.bookdock.android.ui.components.BookdockMenuDivider
+import app.bookdock.android.ui.theme.BookdockTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,56 +56,40 @@ private fun membershipTitle(kind: DirectoryKind) = when (kind) {
 
 @Composable
 internal fun DeviceOrganizationActions(onSelect: (DirectoryKind) -> Unit) {
-    DirectoryKind.entries.forEach { kind ->
+    DirectoryKind.entries.filterNot { it == DirectoryKind.SHELF }.forEach { kind ->
         BookdockMenuItem(text = stringResource(membershipTitle(kind)), onClick = { onSelect(kind) })
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun DeviceMembershipSheet(
+internal fun BookClassificationSheet(
     state: AppUiState,
-    bookId: String,
+    initial: DeviceCatalogMembership,
     kind: DirectoryKind,
     refresh: () -> Unit,
-    save: suspend (String, DeviceCatalogMembership) -> String?,
-    createShelf: suspend (String, String) -> String?,
+    save: suspend (DeviceCatalogMembership) -> String?,
     dismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val initial = remember(bookId) { state.deviceCatalogSnapshot.membership[bookId] ?: DeviceCatalogMembership() }
     var input by remember { mutableStateOf("") }
     var tags by remember { mutableStateOf(initial.tags) }
-    var creating by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val catalog = remember(state) { state.directory() }
+    val catalog = remember(state) { state.directory(includeHidden = true) }
     LaunchedEffect(Unit) { refresh() }
     fun submit(value: DeviceCatalogMembership) {
         if (saving) return
         saving = true
         scope.launch {
-            error = save(bookId, value)
+            error = save(value)
             saving = false
             if (error == null) dismiss()
         }
     }
-    if (creating) {
-        BookdockDialog(onDismissRequest = { creating = false }, title = stringResource(R.string.directory_new_shelf)) {
-            BookdockDialogTextField(input, { input = it }, stringResource(R.string.directory_shelf_name))
-            BookdockDialogAction(text = stringResource(R.string.action_save), enabled = input.isNotBlank(), onClick = {
-                creating = false
-                saving = true
-                scope.launch {
-                    error = createShelf(bookId, input.trim())
-                    saving = false
-                    if (error == null) dismiss()
-                }
-            })
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), onClick = { creating = false })
-        }
-    }
     val additions = input.split(',', '，').map(String::trim).filter(String::isNotEmpty)
+    val invalid = if (kind == DirectoryKind.TAG) additions.any { it.length > 100 } else
+        input.isNotBlank() && (input.split('/').size > 2 || input.split('/').any { it.trim().length !in 1..100 })
     BookdockSheet(onDismissRequest = { if (!saving) dismiss() }) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
             Text(stringResource(membershipTitle(kind)), Modifier.padding(12.dp), fontSize = 19.sp)
@@ -102,21 +101,7 @@ internal fun DeviceMembershipSheet(
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                 BookdockGroupedCard {
                     when (kind) {
-                        DirectoryKind.SHELF -> {
-                            for (shelf in sortDirectoryShelves(catalog.shelves, state.directorySort(kind))) {
-                                val local = shelf.id.startsWith("device:")
-                                val key = if (local) shelf.id else state.accountShelfKey(shelf.id)
-                                val suffix = if (local && state.isConnected) " · " + stringResource(R.string.directory_shelf_device_badge) else ""
-                                BookdockMenuItem(text = shelf.name + suffix, selected = initial.shelfId == key,
-                                    onClick = { submit(initial.copy(shelfId = key)) })
-                            }
-                            if (initial.shelfId != null) BookdockMenuItem(
-                                text = stringResource(R.string.directory_remove), destructive = true,
-                                onClick = { submit(initial.copy(shelfId = null)) },
-                            )
-                            BookdockMenuItem(text = stringResource(R.string.directory_new_shelf), enabled = !saving,
-                                onClick = { input = ""; creating = true })
-                        }
+                        DirectoryKind.SHELF -> error("Shelves use the book submenu")
                         DirectoryKind.CATEGORY -> {
                             if (initial.categoryPath.isNotEmpty()) BookdockMenuItem(
                                 text = stringResource(R.string.directory_clear_category), destructive = true,
@@ -136,7 +121,7 @@ internal fun DeviceMembershipSheet(
                             }
                         }
                         DirectoryKind.TAG -> {
-                            if (additions.isNotEmpty()) BookdockMenuItem(text = stringResource(R.string.directory_add), onClick = {
+                            if (!invalid && additions.isNotEmpty()) BookdockMenuItem(text = stringResource(R.string.directory_add), onClick = {
                                 tags = (tags + additions).distinct()
                                 input = ""
                             })
@@ -149,12 +134,93 @@ internal fun DeviceMembershipSheet(
                     }
                 }
             }
+            if (invalid) Text(stringResource(R.string.metadata_invalid_classification),
+                Modifier.padding(12.dp), color = BookdockTheme.colors.destructive)
             error?.let { Text(it, Modifier.padding(12.dp)) }
             if (kind == DirectoryKind.TAG) BookdockDialogAction(
-                text = stringResource(R.string.action_save), enabled = !saving, emphasized = true,
+                text = stringResource(R.string.action_save), enabled = !saving && !invalid, emphasized = true,
                 onClick = { submit(initial.copy(tags = (tags + additions).distinct())) },
             )
             BookdockDialogAction(text = stringResource(R.string.action_cancel), enabled = !saving, onClick = dismiss)
         }
+    }
+}
+
+typealias ShelfMenu = @Composable (LibraryBookItem, (() -> Unit) -> Unit, () -> Unit) -> Unit
+
+@Composable
+internal fun ShelfMenuEntry(open: () -> Unit) {
+    BookdockMenuItem(
+        text = stringResource(R.string.directory_move),
+        leadingIcon = { Icon(Icons.Outlined.Inbox, null, Modifier.size(18.dp)) },
+        trailingIcon = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp)) },
+        onClick = open,
+    )
+}
+
+@Composable
+internal fun rememberShelfMenu(viewModel: AppViewModel, session: Long): ShelfMenu {
+    val scope = rememberCoroutineScope()
+    var creating by remember(session) { mutableStateOf<LibraryBookItem?>(null) }
+    var input by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    creating?.let { item ->
+        BookdockDialog(onDismissRequest = { if (!saving) creating = null }, title = stringResource(R.string.directory_new_shelf)) {
+            BookdockDialogTextField(input, { input = it }, stringResource(R.string.directory_shelf_name))
+            BookdockDialogAction(text = stringResource(R.string.directory_create), enabled = !saving && input.isNotBlank(),
+                onClick = {
+                    saving = true
+                    scope.launch {
+                        val error = when (item) {
+                            is LibraryBookItem.Device -> viewModel.createAndAssignShelf(item.book.id, input.trim())
+                            is LibraryBookItem.Server -> viewModel.createAndAssignServerShelf(item.book, input.trim())
+                        }
+                        saving = false
+                        creating = null
+                        error?.let(viewModel::showToast)
+                    }
+                })
+            BookdockDialogAction(text = stringResource(R.string.action_cancel), enabled = !saving, onClick = { creating = null })
+        }
+    }
+    return { item, runAction, back ->
+        val state by viewModel.state.collectAsState()
+        LaunchedEffect(item.stableId) { viewModel.refreshDirectory() }
+        val membership = state.deviceCatalogSnapshot.membership[(item as? LibraryBookItem.Device)?.book?.id]
+            ?: DeviceCatalogMembership()
+        val current = if (item is LibraryBookItem.Server) item.book.shelfId else membership.shelfId
+        val shelves = if (item.isDevice) state.directory().shelves else state.directoryShelves
+        fun move(id: String?) {
+            runAction {
+                if (id != current && viewModel.state.value.directorySession == session) {
+                    scope.launch {
+                        val error = when (item) {
+                            is LibraryBookItem.Device -> viewModel.saveDeviceMembership(item.book.id, membership.copy(shelfId = id))
+                            is LibraryBookItem.Server -> viewModel.saveServerBookShelf(item.book, id)
+                        }
+                        error?.let(viewModel::showToast)
+                    }
+                }
+            }
+        }
+        BookdockMenuItem(text = stringResource(R.string.directory_move), onClick = back,
+            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, stringResource(R.string.action_back), Modifier.size(18.dp)) })
+        BookdockMenuDivider()
+        for (shelf in sortDirectoryShelves(shelves, state.directorySort(DirectoryKind.SHELF))) {
+            val local = shelf.id.startsWith("device:")
+            val key = if (local || !item.isDevice) shelf.id else state.accountShelfKey(shelf.id)
+            val suffix = if (local && state.isConnected) " · " + stringResource(R.string.directory_shelf_device_badge) else ""
+            BookdockMenuItem(text = shelf.name + suffix, selected = current == key, onClick = { move(key) },
+                leadingIcon = { Icon(if (shelf.pinned) Icons.Outlined.PushPin else Icons.Outlined.Inbox, null, Modifier.size(18.dp)) })
+        }
+        if (current != null) {
+            BookdockMenuDivider()
+            BookdockMenuItem(text = stringResource(R.string.directory_remove), destructive = true, onClick = { move(null) },
+                leadingIcon = { Icon(Icons.Outlined.RemoveFromQueue, null, Modifier.size(18.dp)) })
+        }
+        BookdockMenuDivider()
+        BookdockMenuItem(text = stringResource(R.string.directory_new_shelf) + "…",
+            leadingIcon = { Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)) },
+            onClick = { runAction { input = ""; creating = item } })
     }
 }

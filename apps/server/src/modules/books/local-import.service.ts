@@ -193,6 +193,7 @@ export async function importLocalBookFromClient(
   const libraryBookId = createId('lb')
   const upload = await materializeUpload(userId, file, buffer, versionId, {
     normalizeTitle: false,
+    skipEmbeddedCover: !!assets.cover || payload.book.catalog?.removeCover === true,
     txtRulePatterns: payload.book.txtRulePatterns,
     txtChapters: payload.book.txtChapters,
   })
@@ -203,6 +204,7 @@ export async function importLocalBookFromClient(
   const effectiveCoverSize = customCover?.coverSize ?? upload.coverSize
   const effectiveMeta = {
     ...upload.meta,
+    ...(payload.book.catalog?.removeCover && !customCover ? { coverSuppressed: true } : {}),
     ...(payload.book.fileName ? { fileName: payload.book.fileName } : {}),
     ...(payload.book.catalog?.coverPaletteId ? { coverPaletteId: payload.book.catalog.coverPaletteId } : {}),
   }

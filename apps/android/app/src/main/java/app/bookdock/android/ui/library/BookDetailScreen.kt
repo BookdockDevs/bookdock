@@ -8,11 +8,17 @@ import android.graphics.Color as AndroidColor
 import android.text.format.Formatter
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -43,16 +49,29 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Cancel
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -89,16 +108,18 @@ import androidx.core.graphics.get
 import androidx.core.graphics.scale
 import app.bookdock.android.R
 import app.bookdock.android.model.CoverDisplayMode
-import app.bookdock.android.model.DirectoryKind
 import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.MorandiPalette
+import app.bookdock.android.model.ReaderReadStatus
 import app.bookdock.android.model.ServerBook
+import app.bookdock.android.ui.ActiveUpload
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
+import app.bookdock.android.ui.components.UploadDetailBanner
 import app.bookdock.android.ui.components.bookdockFrostStyle
 import app.bookdock.android.ui.theme.BookdockTheme
 import dev.chrisbanes.haze.hazeEffect
@@ -147,6 +168,10 @@ internal suspend fun warmCoverAccent(identity: String, bytes: ByteArray) {
     if (accent != null) coverAccentCache.put(identity, accent)
 }
 
+internal fun evictCoverAccent(identity: String) {
+    coverAccentCache.remove(identity)
+}
+
 private val PUBLISHED_ISO_PATTERN =
     Regex("""^(\d{4}-\d{2}-\d{2})[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$""", RegexOption.IGNORE_CASE)
 
@@ -173,9 +198,26 @@ fun BookDetailScreen(
     hasCachedDetail: Boolean = true,
     sharedVersions: List<ServerBook> = emptyList(),
     sharedVisibilitySaving: Boolean = false,
+    canManageShared: Boolean = false,
     canRead: Boolean = true,
+    canEditMetadataNow: Boolean = true,
+    canShareLinkNow: Boolean = true,
+    updatingReadStatus: Boolean = false,
+    collecting: Boolean = false,
+    alreadyCollected: Boolean = false,
     onSelectVersion: (String) -> Unit = {},
+    onUpdateReadStatus: ((ReaderReadStatus) -> Unit)? = null,
+    onCollectSharedVersion: (() -> Unit)? = null,
+    onToggleSharedWorkPin: (() -> Unit)? = null,
     onChangeSharedVisibility: ((Boolean) -> Unit)? = null,
+    onDeleteSharedWork: (() -> Unit)? = null,
+    onDeleteSharedVersion: (() -> Unit)? = null,
+    shelfMenu: ShelfMenu? = null,
+    onEditMetadata: (() -> Unit)? = null,
+    onExportBook: (() -> Unit)? = null,
+    onShareLink: (() -> Unit)? = null,
+    onExportCover: (suspend (ByteArray) -> Pair<java.io.File, String>?)? = null,
+    loadFullCover: suspend (LibraryBookItem.Server) -> ByteArray? = { null },
     peekCover: (LibraryBookItem) -> ByteArray? = { null },
     loadCover: suspend (LibraryBookItem) -> ByteArray?,
     onRetryLoadDetail: () -> Unit = {},
@@ -185,11 +227,15 @@ fun BookDetailScreen(
     onFilterSeries: (String) -> Unit,
     onFilterCategory: (List<String>) -> Unit = {},
     onFilterTag: (String) -> Unit = {},
-    onOrganize: ((DirectoryKind) -> Unit)? = null,
-    onTogglePin: () -> Unit,
-    onToggleHide: () -> Unit,
     onDownload: (() -> Unit)?,
     onRemoveDownload: (() -> Unit)?,
+    activeUpload: ActiveUpload? = null,
+    canUploadToServer: Boolean = false,
+    onUploadToServer: (() -> Unit)? = null,
+    onCancelUpload: (() -> Unit)? = null,
+    duplicateUploadTitle: String? = null,
+    onConfirmPurgeDuplicate: (() -> Unit)? = null,
+    onDismissDuplicate: (() -> Unit)? = null,
     onMoveToTrash: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -211,16 +257,20 @@ fun BookDetailScreen(
     )
 
     var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item)) }
-    var coverPending by remember(coverIdentity) { mutableStateOf(coverBytes == null) }
     var coverAccent by remember(coverIdentity) { mutableStateOf(coverAccentCache[coverIdentity]) }
     var menuExpanded by remember { mutableStateOf(false) }
     var versionMenuExpanded by remember { mutableStateOf(false) }
+    var statusMenuExpanded by remember { mutableStateOf(false) }
     var descriptionExpanded by remember(item.stableId) { mutableStateOf(false) }
     var descriptionTruncated by remember(item.stableId) { mutableStateOf(false) }
     var moreInfoExpanded by remember(item.stableId) { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
+    var confirmingMigrate by remember(item.stableId) { mutableStateOf(false) }
     val selectedLinkId = (item as? LibraryBookItem.Server)?.book?.libraryVersionLinkId
     var confirmingLastVersion by remember(item.stableId, selectedLinkId) { mutableStateOf(false) }
+    var confirmingDeleteVersion by remember(item.stableId, selectedLinkId) { mutableStateOf(false) }
+    var confirmingDeleteWork by remember(item.stableId) { mutableStateOf(false) }
+    var showCoverViewer by remember(coverIdentity) { mutableStateOf(false) }
 
     val isSharedBook = item is LibraryBookItem.Server && item.book.sharedLibraryId != null
     val isInitialDetailLoading = item is LibraryBookItem.Server && detailLoading && !hasCachedDetail
@@ -239,7 +289,6 @@ fun BookDetailScreen(
         if (bytes != null) warmCoverAccent(coverIdentity, bytes)
         coverAccent = coverAccentCache[coverIdentity]
         coverBytes = bytes
-        coverPending = false
     }
 
     BackHandler(enabled = true) { onBack() }
@@ -282,30 +331,30 @@ fun BookDetailScreen(
     )
 
     val description = when (item) {
-        is LibraryBookItem.Device -> item.book.fileMetadata?.description
+        is LibraryBookItem.Device -> item.book.effectiveMetadata.description
         is LibraryBookItem.Server -> item.book.description
     }?.trim()?.takeIf { it.isNotEmpty() }
 
     val seriesText = when (item) {
-        is LibraryBookItem.Device -> formatSeries(item.book.fileMetadata?.series, item.book.fileMetadata?.seriesIndex)
+        is LibraryBookItem.Device -> formatSeries(item.book.effectiveMetadata.series, item.book.effectiveMetadata.seriesIndex)
         is LibraryBookItem.Server -> formatSeries(item.book.series, item.book.seriesIndex)
     }
 
     val wordCount = (item as? LibraryBookItem.Server)?.book?.wordCount
     val language = when (item) {
-        is LibraryBookItem.Device -> item.book.fileMetadata?.language
+        is LibraryBookItem.Device -> item.book.effectiveMetadata.language
         is LibraryBookItem.Server -> item.book.language
     }?.takeIf { it.isNotBlank() }
     val published = when (item) {
-        is LibraryBookItem.Device -> item.book.fileMetadata?.published
+        is LibraryBookItem.Device -> item.book.effectiveMetadata.published
         is LibraryBookItem.Server -> item.book.published
     }?.takeIf { it.isNotBlank() }
     val publisher = when (item) {
-        is LibraryBookItem.Device -> item.book.fileMetadata?.publisher
+        is LibraryBookItem.Device -> item.book.effectiveMetadata.publisher
         is LibraryBookItem.Server -> item.book.publisher
     }?.takeIf { it.isNotBlank() }
     val isbn = when (item) {
-        is LibraryBookItem.Device -> item.book.fileMetadata?.isbn
+        is LibraryBookItem.Device -> item.book.effectiveMetadata.isbn
         is LibraryBookItem.Server -> item.book.isbn
     }?.takeIf { it.isNotBlank() }
 
@@ -401,18 +450,19 @@ fun BookDetailScreen(
     val copiedToast = stringResource(R.string.copied_to_clipboard)
     val topBarHazeState = rememberHazeState()
     val orderedSharedVersions = remember(sharedVersions) {
-        sharedVersions.sortedWith(
-            compareBy<ServerBook> { it.createdAtMs ?: 0L }.thenBy { it.libraryVersionLinkId ?: it.id },
-        )
+        sharedVersions.inVersionNumberOrder()
+    }
+    val readableSharedVersions = remember(sharedVersions) {
+        sharedVersions.filter { it.readable }
     }
     val hasTags = tags.isNotEmpty()
     val subjects = when (item) {
-        is LibraryBookItem.Device -> item.book.fileMetadata?.subjects.orEmpty()
+        is LibraryBookItem.Device -> item.book.effectiveMetadata.subjects
         is LibraryBookItem.Server -> item.book.subjects
     }
     val shouldFoldInfo = infoRows.size + (if (subjects.isEmpty()) 0 else 1) > 4
     val visibleInfoRows = if (shouldFoldInfo && !moreInfoExpanded) infoRows.take(3) else infoRows
-    val versionPickerDisabled = detailLoading || sharedVisibilitySaving
+    val versionPickerDisabled = isInitialDetailLoading || sharedVisibilitySaving
 
     Box(
         modifier = Modifier
@@ -463,13 +513,20 @@ fun BookDetailScreen(
                         customPaletteId = item.customPaletteId,
                         coverBytes = coverBytes,
                         coverIdentity = coverIdentity,
-                        coverPending = coverPending,
                         displayMode = CoverDisplayMode.FULL_BOTTOM,
                         naturalAspectInFullMode = false,
                         showPinnedBadge = false,
                         showHiddenBadge = false,
                         heroShadowColor = heroShadowColor,
-                        modifier = Modifier.width(184.dp),
+                        modifier = Modifier
+                            .width(184.dp)
+                            .then(
+                                if (coverBytes != null && onExportCover != null) {
+                                    Modifier.clickable(role = Role.Image) { showCoverViewer = true }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     )
 
                     // Series, title, and clickable authors
@@ -646,14 +703,157 @@ fun BookDetailScreen(
                         }
                     }
 
+                    // Secondary action row: read status menu for editable private books, collect button for shared books.
+                    val currentReadStatus = when (item) {
+                        is LibraryBookItem.Device -> ReaderReadStatus.fromRaw(item.book.readStatus)
+                        is LibraryBookItem.Server -> ReaderReadStatus.fromRaw(item.book.readStatus)
+                    }
+                    val secondaryPillBg = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.surface.copy(alpha = 0.68f)
+                    if (canOrganize && !isSharedBook && onUpdateReadStatus != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .padding(top = 4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                                    .clip(CircleShape)
+                                    .background(secondaryPillBg)
+                                    .border(1.dp, colors.ink.copy(alpha = 0.18f), CircleShape)
+                                    .alpha(if (updatingReadStatus) 0.55f else 1f)
+                                    .clickable(enabled = !updatingReadStatus, role = Role.Button) {
+                                        statusMenuExpanded = true
+                                    }
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            ) {
+                                Icon(
+                                    imageVector = readStatusIcon(currentReadStatus),
+                                    contentDescription = null,
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = stringResource(readStatusLabelRes(currentReadStatus)),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.ExpandMore,
+                                    contentDescription = null,
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                            Box(Modifier.align(Alignment.Center).width(196.dp).height(44.dp)) {
+                                BookdockPopupMenu(
+                                    expanded = statusMenuExpanded,
+                                    modifier = Modifier.width(196.dp),
+                                    onDismissRequest = { statusMenuExpanded = false },
+                                ) {
+                                    ReaderReadStatus.entries.forEach { status ->
+                                        val isSelected = currentReadStatus == status
+                                        BookdockMenuItem(
+                                            text = stringResource(readStatusLabelRes(status)),
+                                            selected = isSelected,
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (isSelected) Icons.Outlined.Check else readStatusIcon(status),
+                                                    contentDescription = null,
+                                                    tint = colors.ink,
+                                                    modifier = Modifier.size(17.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                statusMenuExpanded = false
+                                                if (!isSelected) onUpdateReadStatus(status)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else if (isSharedBook && onCollectSharedVersion != null) {
+                        val collectEnabled = !alreadyCollected && !collecting && item.book.libraryVersionLinkId != null && canRead
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .padding(top = 4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                                    .clip(CircleShape)
+                                    .background(secondaryPillBg)
+                                    .border(
+                                        1.dp,
+                                        colors.ink.copy(alpha = if (alreadyCollected) 0.10f else 0.18f),
+                                        CircleShape,
+                                    )
+                                    .alpha(if (!collectEnabled && !alreadyCollected && !collecting) 0.5f else 1f)
+                                    .clickable(enabled = collectEnabled, role = Role.Button, onClick = onCollectSharedVersion)
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            ) {
+                                if (collecting) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(15.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.ink,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (alreadyCollected) Icons.Outlined.Check else Icons.Outlined.Add,
+                                        contentDescription = null,
+                                        tint = if (alreadyCollected) colors.inkSecondary else colors.ink,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                                Text(
+                                    text = stringResource(if (alreadyCollected) R.string.shared_collect_added else R.string.shared_collect_add),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (alreadyCollected) colors.inkSecondary else colors.ink,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = activeUpload != null && activeUpload.isVisible,
+                        enter = fadeIn(tween(220)) + expandVertically(tween(260)),
+                        exit = fadeOut(tween(180)) + shrinkVertically(tween(220)),
+                    ) {
+                        if (activeUpload != null) {
+                            UploadDetailBanner(
+                                upload = activeUpload,
+                                onCancel = { onCancelUpload?.invoke() },
+                                modifier = Modifier
+                                    .padding(horizontal = 20.dp)
+                                    .padding(top = 14.dp),
+                            )
+                        }
+                    }
+
                     // Shared version picker placed below action row (mirrors iOS)
-                    if (item is LibraryBookItem.Server && orderedSharedVersions.size > 1) {
+                    if (item is LibraryBookItem.Server && readableSharedVersions.size > 1) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.CenterHorizontally)
                                 .padding(top = 12.dp),
                         ) {
-                            val selectedLabel = versionLabel(item.book, orderedSharedVersions, context)
+                            val selectedLabel = versionLabel(item.book, orderedSharedVersions, context, markDefault = true)
                             Row(
                                 modifier = Modifier
                                     .alpha(if (versionPickerDisabled) 0.45f else 1f)
@@ -681,9 +881,9 @@ fun BookDetailScreen(
                                 expanded = versionMenuExpanded,
                                 onDismissRequest = { versionMenuExpanded = false },
                             ) {
-                                sharedVersions.forEach { version ->
+                                readableSharedVersions.forEach { version ->
                                     val linkId = version.libraryVersionLinkId ?: return@forEach
-                                    val fullLabel = versionLabel(version, orderedSharedVersions, context)
+                                    val fullLabel = versionLabel(version, orderedSharedVersions, context, markDefault = true)
                                     BookdockMenuItem(
                                         text = fullLabel,
                                         selected = linkId == item.book.libraryVersionLinkId,
@@ -1043,10 +1243,21 @@ fun BookDetailScreen(
                             .alpha(navTitleAlpha),
                     )
                 }
-                val hasServerDownloadAction = item is LibraryBookItem.Server &&
+                val hasServerDownloadAction = item is LibraryBookItem.Server && canRead &&
                     ((item.isDownloaded && onRemoveDownload != null) || (!item.isDownloaded && onDownload != null))
-                val hasMenu = canOrganize || hasServerDownloadAction ||
-                    (item is LibraryBookItem.Server && onChangeSharedVisibility != null)
+                val hasSharedWorkActions = item is LibraryBookItem.Server && isSharedBook && canManageShared &&
+                    (onToggleSharedWorkPin != null || onChangeSharedVisibility != null)
+                val hasSharedDeleteVersion = item is LibraryBookItem.Server && isSharedBook &&
+                    onDeleteSharedVersion != null && (canManageShared || item.book.maintainable) &&
+                    (sharedVersions.size > 1 || !canManageShared)
+                val hasSharedDeleteWork = item is LibraryBookItem.Server && isSharedBook &&
+                    onDeleteSharedWork != null && canManageShared
+                val hasUploadAction = item is LibraryBookItem.Device && canUploadToServer && onUploadToServer != null
+                val hasEditAction = onEditMetadata != null && (canOrganize || (isSharedBook && canManageShared))
+                val hasExportAction = onExportBook != null && canRead
+                val hasShareLinkAction = onShareLink != null
+                val hasMenu = hasEditAction || canOrganize || hasUploadAction || hasExportAction || hasShareLinkAction ||
+                    hasServerDownloadAction || hasSharedWorkActions || hasSharedDeleteVersion || hasSharedDeleteWork
                 if (hasMenu) {
                     Box(modifier = Modifier.align(Alignment.CenterEnd)) {
                         BookdockIconButton(
@@ -1058,71 +1269,54 @@ fun BookDetailScreen(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false },
                         ) {
-                            if (canOrganize) {
-                                if (onOrganize != null) {
-                                    DeviceOrganizationActions { kind ->
-                                        menuExpanded = false
-                                        onOrganize(kind)
-                                    }
-                                }
+                            var shelves by remember(item.stableId) { mutableStateOf(false) }
+                            if (shelves && shelfMenu != null) {
+                                shelfMenu(item, { action -> menuExpanded = false; action() }) { shelves = false }
+                                return@BookdockPopupMenu
+                            }
+                            if (hasShareLinkAction) {
                                 BookdockMenuItem(
-                                    text = stringResource(if (item.pinned) R.string.book_unpin else R.string.book_pin),
+                                    text = stringResource(R.string.action_share),
+                                    enabled = canShareLinkNow,
                                     leadingIcon = {
                                         Icon(
-                                            Icons.Outlined.PushPin,
+                                            Icons.Outlined.Share,
                                             contentDescription = null,
-                                            tint = colors.ink,
+                                            tint = if (canShareLinkNow) colors.ink else colors.inkTertiary,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     },
                                     onClick = {
                                         menuExpanded = false
-                                        onTogglePin()
+                                        onShareLink()
                                     },
                                 )
+                            }
+                            if (hasShareLinkAction) BookdockMenuDivider()
+                            if (hasEditAction) {
                                 BookdockMenuItem(
-                                    text = stringResource(if (item.hidden) R.string.book_unhide else R.string.book_hide),
+                                    text = stringResource(R.string.book_edit_metadata),
+                                    enabled = canEditMetadataNow,
                                     leadingIcon = {
                                         Icon(
-                                            if (item.hidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                                            Icons.Outlined.Edit,
                                             contentDescription = null,
-                                            tint = colors.ink,
+                                            tint = if (canEditMetadataNow) colors.ink else colors.inkTertiary,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     },
                                     onClick = {
                                         menuExpanded = false
-                                        onToggleHide()
+                                        onEditMetadata()
                                     },
                                 )
                             }
-                            if (item is LibraryBookItem.Server && onChangeSharedVisibility != null) {
-                                BookdockMenuItem(
-                                    text = stringResource(if (item.book.hidden) R.string.shared_work_show else R.string.shared_work_hide),
-                                    onClick = {
-                                        menuExpanded = false
-                                        onChangeSharedVisibility(true)
-                                    },
-                                )
-                                BookdockMenuItem(
-                                    text = stringResource(if (item.book.versionStatus == "unlisted") R.string.shared_version_list else R.string.shared_version_unlist),
-                                    onClick = {
-                                        menuExpanded = false
-                                        if (item.book.versionStatus != "unlisted" && sharedVersions.none {
-                                                it.libraryVersionLinkId != selectedLinkId && it.versionStatus == "published"
-                                            }
-                                        ) {
-                                            confirmingLastVersion = true
-                                        } else {
-                                            onChangeSharedVisibility(false)
-                                        }
-                                    },
-                                )
-                                if (hasServerDownloadAction || canOrganize) BookdockMenuDivider()
+                            if (canOrganize && shelfMenu != null) ShelfMenuEntry { shelves = true }
+                            if (hasEditAction && (hasServerDownloadAction || hasUploadAction || hasExportAction)) {
+                                BookdockMenuDivider()
                             }
-                            if (item is LibraryBookItem.Server) {
+                            if (hasServerDownloadAction) {
                                 if (item.isDownloaded && onRemoveDownload != null) {
-                                    if (canOrganize) BookdockMenuDivider()
                                     BookdockMenuItem(
                                         text = stringResource(R.string.remove_offline_copy),
                                         destructive = true,
@@ -1140,7 +1334,6 @@ fun BookDetailScreen(
                                         },
                                     )
                                 } else if (!item.isDownloaded && onDownload != null) {
-                                    if (canOrganize) BookdockMenuDivider()
                                     BookdockMenuItem(
                                         text = stringResource(R.string.cache_for_offline),
                                         leadingIcon = {
@@ -1154,6 +1347,172 @@ fun BookDetailScreen(
                                         onClick = {
                                             menuExpanded = false
                                             onDownload()
+                                        },
+                                    )
+                                }
+                            }
+                            if (hasUploadAction) {
+                                BookdockMenuItem(
+                                    text = stringResource(
+                                        if (activeUpload != null) R.string.upload_book_in_progress
+                                        else R.string.upload_book_to_server,
+                                    ),
+                                    enabled = activeUpload == null,
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.CloudUpload,
+                                            contentDescription = null,
+                                            tint = if (activeUpload != null) colors.inkTertiary else colors.ink,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        confirmingMigrate = true
+                                    },
+                                )
+                            }
+                            if (hasExportAction) {
+                                BookdockMenuItem(
+                                    text = stringResource(R.string.book_export_file),
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.Download,
+                                            contentDescription = null,
+                                            tint = colors.ink,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onExportBook()
+                                    },
+                                )
+                            }
+                            if (hasSharedWorkActions) {
+                                if (hasServerDownloadAction || hasExportAction || hasEditAction) BookdockMenuDivider()
+                                if (onToggleSharedWorkPin != null) {
+                                    BookdockMenuItem(
+                                        text = stringResource(if (item.book.pinned) R.string.book_unpin else R.string.book_pin),
+                                        enabled = !sharedVisibilitySaving,
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.PushPin,
+                                                contentDescription = null,
+                                                tint = if (sharedVisibilitySaving) colors.inkTertiary else colors.ink,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onToggleSharedWorkPin()
+                                        },
+                                    )
+                                }
+                                if (onChangeSharedVisibility != null) {
+                                    val workInheritedHidden = item.book.workEffectiveHidden == true && !item.book.hidden
+                                    if (workInheritedHidden) {
+                                        BookdockMenuItem(
+                                            text = stringResource(
+                                                if (item.book.hiddenReason == "tag") R.string.shared_work_tag_hidden
+                                                else R.string.shared_work_category_hidden,
+                                            ),
+                                            enabled = false,
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Outlined.VisibilityOff,
+                                                    contentDescription = null,
+                                                    tint = colors.inkTertiary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {},
+                                        )
+                                    } else {
+                                        val isSingleUnlisted = sharedVersions.size == 1 && item.book.versionStatus == "unlisted"
+                                        val workDisplayHidden = item.book.hidden || isSingleUnlisted
+                                        BookdockMenuItem(
+                                            text = stringResource(if (workDisplayHidden) R.string.shared_work_show else R.string.shared_work_hide),
+                                            enabled = !sharedVisibilitySaving,
+                                            leadingIcon = {
+                                                Icon(
+                                                    if (workDisplayHidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                                                    contentDescription = null,
+                                                    tint = if (sharedVisibilitySaving) colors.inkTertiary else colors.ink,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onChangeSharedVisibility(true)
+                                            },
+                                        )
+                                    }
+                                    if (sharedVersions.size > 1) {
+                                        val isVersionUnlisted = item.book.versionStatus == "unlisted"
+                                        BookdockMenuItem(
+                                            text = stringResource(if (isVersionUnlisted) R.string.shared_version_list else R.string.shared_version_unlist),
+                                            enabled = !sharedVisibilitySaving,
+                                            leadingIcon = {
+                                                Icon(
+                                                    if (isVersionUnlisted) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                                                    contentDescription = null,
+                                                    tint = if (sharedVisibilitySaving) colors.inkTertiary else colors.ink,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                menuExpanded = false
+                                                if (!isVersionUnlisted && sharedVersions.none {
+                                                        it.libraryVersionLinkId != selectedLinkId && it.versionStatus == "published"
+                                                    }
+                                                ) {
+                                                    confirmingLastVersion = true
+                                                } else {
+                                                    onChangeSharedVisibility(false)
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            if (hasSharedDeleteVersion || hasSharedDeleteWork) {
+                                if (hasServerDownloadAction || hasSharedWorkActions) BookdockMenuDivider()
+                                if (hasSharedDeleteVersion) {
+                                    BookdockMenuItem(
+                                        text = stringResource(R.string.shared_delete_version),
+                                        destructive = true,
+                                        enabled = !sharedVisibilitySaving,
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.Delete,
+                                                contentDescription = null,
+                                                tint = if (sharedVisibilitySaving) colors.inkTertiary else colors.destructive,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            confirmingDeleteVersion = true
+                                        },
+                                    )
+                                }
+                                if (hasSharedDeleteWork) {
+                                    BookdockMenuItem(
+                                        text = stringResource(R.string.shared_delete_work),
+                                        destructive = true,
+                                        enabled = !sharedVisibilitySaving,
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.Delete,
+                                                contentDescription = null,
+                                                tint = if (sharedVisibilitySaving) colors.inkTertiary else colors.destructive,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            confirmingDeleteWork = true
                                         },
                                     )
                                 }
@@ -1191,11 +1550,27 @@ fun BookDetailScreen(
         }
     }
 
-    if (confirmingLastVersion && onChangeSharedVisibility != null) {
+    if (showCoverViewer && coverBytes != null && onExportCover != null) {
+        var original by remember(coverIdentity) { mutableStateOf<ByteArray?>(null) }
+        LaunchedEffect(coverIdentity) {
+            if (item is LibraryBookItem.Server) original = loadFullCover(item)
+        }
+        val visibleCover = original ?: requireNotNull(coverBytes)
+        BookCoverViewerDialog(
+            title = item.title,
+            coverBytes = visibleCover,
+            onExportCover = { onExportCover(visibleCover) },
+            onShowToast = onShowToast,
+            onDismiss = { showCoverViewer = false },
+        )
+    }
+
+    if (confirmingLastVersion && onChangeSharedVisibility != null && item is LibraryBookItem.Server) {
+        val label = versionLabel(item.book, orderedSharedVersions, context)
         BookdockDialog(
             onDismissRequest = { confirmingLastVersion = false },
-            title = stringResource(R.string.shared_version_last_unlist_title),
-            message = stringResource(R.string.shared_version_last_unlist_message),
+            title = stringResource(R.string.shared_hide_last_version_title_fmt, label),
+            message = stringResource(R.string.shared_hide_last_version_message),
         ) {
             BookdockDialogAction(
                 text = stringResource(R.string.shared_version_unlist),
@@ -1213,15 +1588,115 @@ fun BookDetailScreen(
         }
     }
 
-    if (confirmingDelete) {
+    if (confirmingDeleteVersion && onDeleteSharedVersion != null && item is LibraryBookItem.Server) {
+        val label = versionLabel(item.book, orderedSharedVersions, context)
+        val messageRes = if (sharedVersions.size <= 1) {
+            R.string.shared_delete_last_version_message
+        } else {
+            R.string.shared_delete_version_message
+        }
         BookdockDialog(
-            onDismissRequest = { confirmingDelete = false },
-            title = stringResource(R.string.move_to_trash_title_fmt, item.title),
-            message = stringResource(R.string.move_to_trash_message),
+            onDismissRequest = { confirmingDeleteVersion = false },
+            title = stringResource(R.string.shared_delete_version_title_fmt, label),
+            message = stringResource(messageRes),
         ) {
             BookdockDialogAction(
-                text = stringResource(R.string.move_to_trash_keep_data),
+                text = stringResource(R.string.shared_delete_version),
+                destructive = true,
+                onClick = {
+                    confirmingDeleteVersion = false
+                    onDeleteSharedVersion()
+                },
+            )
+            BookdockMenuDivider()
+            BookdockDialogAction(
+                text = stringResource(R.string.action_cancel),
+                onClick = { confirmingDeleteVersion = false },
+            )
+        }
+    }
+
+    if (confirmingDeleteWork && onDeleteSharedWork != null) {
+        BookdockDialog(
+            onDismissRequest = { confirmingDeleteWork = false },
+            title = stringResource(R.string.shared_delete_work_title_fmt, item.title),
+            message = stringResource(R.string.shared_delete_work_message),
+        ) {
+            BookdockDialogAction(
+                text = stringResource(R.string.shared_delete_work),
+                destructive = true,
+                onClick = {
+                    confirmingDeleteWork = false
+                    onDeleteSharedWork()
+                },
+            )
+            BookdockMenuDivider()
+            BookdockDialogAction(
+                text = stringResource(R.string.action_cancel),
+                onClick = { confirmingDeleteWork = false },
+            )
+        }
+    }
+
+    if (confirmingMigrate && onUploadToServer != null) {
+        BookdockDialog(
+            onDismissRequest = { confirmingMigrate = false },
+            title = stringResource(R.string.upload_book_confirm_title_fmt, item.title),
+            message = stringResource(R.string.upload_book_confirm_message),
+        ) {
+            BookdockDialogAction(
+                text = stringResource(R.string.upload_book_confirm_action),
                 emphasized = true,
+                onClick = {
+                    confirmingMigrate = false
+                    onUploadToServer()
+                },
+            )
+            BookdockMenuDivider()
+            BookdockDialogAction(
+                text = stringResource(R.string.action_cancel),
+                onClick = { confirmingMigrate = false },
+            )
+        }
+    }
+
+    if (duplicateUploadTitle != null && onConfirmPurgeDuplicate != null && onDismissDuplicate != null) {
+        BookdockDialog(
+            onDismissRequest = onDismissDuplicate,
+            title = stringResource(R.string.upload_book_duplicate_title_fmt, duplicateUploadTitle),
+            message = stringResource(R.string.upload_book_duplicate_message),
+        ) {
+            BookdockDialogAction(
+                text = stringResource(R.string.upload_book_duplicate_delete),
+                destructive = true,
+                onClick = onConfirmPurgeDuplicate,
+            )
+            BookdockMenuDivider()
+            BookdockDialogAction(
+                text = stringResource(R.string.action_cancel),
+                onClick = onDismissDuplicate,
+            )
+        }
+    }
+
+    if (confirmingDelete) {
+        val isCollectedShared = item is LibraryBookItem.Server && item.book.sharedLibraryId == null && item.book.kind == "shared"
+        BookdockDialog(
+            onDismissRequest = { confirmingDelete = false },
+            title = stringResource(
+                if (isCollectedShared) R.string.delete_collected_title_fmt else R.string.move_to_trash_title_fmt,
+                item.title,
+            ),
+            message = stringResource(
+                if (isCollectedShared) R.string.delete_collected_message else R.string.move_to_trash_message,
+            ),
+        ) {
+            BookdockDialogAction(
+                text = stringResource(
+                    if (isCollectedShared) R.string.delete_collected_keep_data else R.string.move_to_trash_keep_data,
+                ),
+                emphasized = !isCollectedShared,
+                destructive = isCollectedShared,
                 onClick = {
                     confirmingDelete = false
                     onMoveToTrash(false)
@@ -1229,7 +1704,9 @@ fun BookDetailScreen(
             )
             BookdockMenuDivider()
             BookdockDialogAction(
-                text = stringResource(R.string.move_to_trash_clear_data),
+                text = stringResource(
+                    if (isCollectedShared) R.string.delete_collected_clear_data else R.string.move_to_trash_clear_data,
+                ),
                 destructive = true,
                 onClick = {
                     confirmingDelete = false
@@ -1372,12 +1849,37 @@ private fun DetailMetricsPlaceholder() {
     }
 }
 
-private fun versionLabel(book: ServerBook, orderedVersions: List<ServerBook>, context: Context): String {
+private fun readStatusLabelRes(status: ReaderReadStatus): Int = when (status) {
+    ReaderReadStatus.WISHLIST -> R.string.read_status_wishlist
+    ReaderReadStatus.IDLE -> R.string.read_status_idle
+    ReaderReadStatus.READING -> R.string.read_status_reading
+    ReaderReadStatus.FINISHED -> R.string.read_status_finished
+    ReaderReadStatus.ABANDONED -> R.string.read_status_abandoned
+}
+
+private fun readStatusIcon(status: ReaderReadStatus) = when (status) {
+    ReaderReadStatus.WISHLIST -> Icons.Outlined.BookmarkBorder
+    ReaderReadStatus.IDLE -> Icons.Outlined.Schedule
+    ReaderReadStatus.READING -> Icons.Outlined.Contrast
+    ReaderReadStatus.FINISHED -> Icons.Outlined.CheckCircle
+    ReaderReadStatus.ABANDONED -> Icons.Outlined.Cancel
+}
+
+internal fun List<ServerBook>.inVersionNumberOrder() = sortedWith(
+    compareBy<ServerBook> { it.createdAtMs ?: 0L }.thenBy { it.libraryVersionLinkId ?: it.id },
+)
+
+internal fun versionLabel(
+    book: ServerBook,
+    orderedVersions: List<ServerBook>,
+    context: Context,
+    markDefault: Boolean = false,
+): String {
     val label = book.versionName?.trim()?.takeIf { it.isNotEmpty() } ?: run {
         val index = orderedVersions.indexOfFirst { it.libraryVersionLinkId == book.libraryVersionLinkId }
-        context.getString(R.string.shared_version_numbered_fmt, index + 1)
+        context.getString(R.string.shared_version_numbered_fmt, index.coerceAtLeast(0) + 1)
     }
-    return if (book.libraryVersionLinkId != null && book.libraryVersionLinkId == book.defaultVersionLinkId) {
+    return if (markDefault && book.libraryVersionLinkId != null && book.libraryVersionLinkId == book.defaultVersionLinkId) {
         label + " · " + context.getString(R.string.shared_version_default)
     } else label
 }

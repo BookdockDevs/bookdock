@@ -299,6 +299,44 @@ class DevicePreferences(context: Context) {
         }
     }
 
+    fun loadLookupProvider(): String? = prefs.getString(KEY_LOOKUP_PROVIDER, null)
+
+    fun saveLookupProvider(provider: String) {
+        prefs.edit { putString(KEY_LOOKUP_PROVIDER, provider) }
+    }
+
+    fun loadLookupWeReadScope(): String = prefs.getString(KEY_LOOKUP_WEREAD_SCOPE, "all") ?: "all"
+
+    fun saveLookupWeReadScope(scope: String) {
+        prefs.edit { putString(KEY_LOOKUP_WEREAD_SCOPE, scope) }
+    }
+
+    fun loadLookupReplaceExisting(): Boolean = prefs.getBoolean(KEY_LOOKUP_REPLACE_EXISTING, false)
+
+    fun saveLookupReplaceExisting(value: Boolean) {
+        prefs.edit { putBoolean(KEY_LOOKUP_REPLACE_EXISTING, value) }
+    }
+
+    fun loadLookupApplyCover(defaultValue: Boolean): Boolean =
+        if (prefs.contains(KEY_LOOKUP_APPLY_COVER)) prefs.getBoolean(KEY_LOOKUP_APPLY_COVER, defaultValue) else defaultValue
+
+    fun saveLookupApplyCover(value: Boolean) {
+        prefs.edit { putBoolean(KEY_LOOKUP_APPLY_COVER, value) }
+    }
+
+    fun loadExportFormat(sourceFormat: String): String? =
+        prefs.getString("$KEY_EXPORT_FORMAT_PREFIX.${sourceFormat.lowercase()}", null)
+
+    fun saveExportFormat(sourceFormat: String, targetFormat: String) {
+        prefs.edit { putString("$KEY_EXPORT_FORMAT_PREFIX.${sourceFormat.lowercase()}", targetFormat.lowercase()) }
+    }
+
+    fun loadExportApplyReplacements(): Boolean = prefs.getBoolean(KEY_EXPORT_APPLY_REPLACEMENTS, false)
+
+    fun saveExportApplyReplacements(value: Boolean) {
+        prefs.edit { putBoolean(KEY_EXPORT_APPLY_REPLACEMENTS, value) }
+    }
+
     // All non-account fonts (both device-imported and built-in downloads) use device-global keys
     // so renames and visibility survive sign-out and account switches, matching iOS.
     private fun fontPrefKey(scope: String, id: String, isServer: Boolean): String =
@@ -329,5 +367,11 @@ class DevicePreferences(context: Context) {
         const val KEY_DEVICE_FONT_ORDER = "bookdock.reader.deviceFontOrder"
         const val KEY_DIRECTORY_MODULES = "library_directory_modules"
         const val KEY_DIRECTORY_SORT_PREFIX = "library_directory_sort"
+        const val KEY_LOOKUP_PROVIDER = "metadata_lookup_provider"
+        const val KEY_LOOKUP_WEREAD_SCOPE = "metadata_lookup_weread_scope"
+        const val KEY_LOOKUP_REPLACE_EXISTING = "metadata_lookup_replace_existing"
+        const val KEY_LOOKUP_APPLY_COVER = "metadata_lookup_apply_cover"
+        const val KEY_EXPORT_FORMAT_PREFIX = "book_export_format"
+        const val KEY_EXPORT_APPLY_REPLACEMENTS = "book_export_apply_replacements"
     }
 }

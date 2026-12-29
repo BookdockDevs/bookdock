@@ -76,6 +76,13 @@ internal class ReadingReplacementStore(private val filesDir: File) {
         }
     }
 
+    suspend fun exportRules(content: ReadingContent.Device, server: BookDockServer?, account: ServerAccount?): String {
+        val globals = server?.replacementRules(null)
+        check(server?.account == account)
+        val file = File(filesDir, "reading-rules.json")
+        return effectiveRules(content, globals, if (file.exists()) JSONObject(file.readText()) else null).toString()
+    }
+
     internal fun cacheFile(account: ServerAccount, content: ReadingContent): File {
         val key = if (content is ReadingContent.Server) {
             sha256Hex("${content.bookId}\u0000${content.revisionId}")

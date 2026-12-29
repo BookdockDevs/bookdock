@@ -509,6 +509,7 @@ export async function materializeUpload(
   versionId: string,
   opts?: {
     normalizeTitle?: boolean
+    skipEmbeddedCover?: boolean
     txtRulePatterns?: TocRulePattern[] | null
     txtChapters?: Array<{ title: string; level: number; startOffset: number; endOffset: number; contentStartOffset: number; wordCount: number }>
   },
@@ -546,7 +547,7 @@ export async function materializeUpload(
   if (authors.length > 0) author = authors[0]!
 
   let coverKey: string | null = null
-  if (parsed.meta.cover) {
+  if (!opts?.skipEmbeddedCover && parsed.meta.cover) {
     const ext = detectImageExtension(parsed.meta.cover) || 'jpg'
     coverKey = blobKey(contentHash, `.cover.${ext}`)
     await storage.put(coverKey, parsed.meta.cover)
@@ -645,7 +646,7 @@ export async function materializeUpload(
     author,
     authors,
     coverKey,
-    coverSize: parsed.meta.cover?.length ?? null,
+    coverSize: coverKey ? parsed.meta.cover?.length ?? null : null,
     description: typeof parsed.meta.bookmeta?.description === 'string' ? parsed.meta.bookmeta.description : '',
     chapterCount: metaChapters?.length ?? 0,
     wordCount: typeof meta.wordCount === 'number' ? meta.wordCount : null,

@@ -268,6 +268,102 @@ class DeviceVaultDatabase private constructor(
             updated
         }
 
+    fun updateBookReadStatus(bookId: String, readStatus: String): DeviceBook? =
+        synchronized(lock) {
+            val current = getBook(bookId) ?: return null
+            val updated = current.copy(readStatus = readStatus)
+            updateBook(updated)
+            updated
+        }
+
+    fun editBookMetadata(
+        bookId: String,
+        title: String,
+        authors: List<String>,
+        metadata: DeviceBookMetadata,
+        coverChange: app.bookdock.android.model.BookCoverChange = app.bookdock.android.model.BookCoverChange.Unchanged,
+        coverPaletteId: String? = null,
+        updatePalette: Boolean = false,
+    ): DeviceBook? = synchronized(lock) {
+        val current = getBook(bookId) ?: return@synchronized null
+        var hasCover = current.hasCover
+        var coverRevision = current.coverRevision
+        val targetCover = coverFile(bookId)
+        val backupCover = File(bookDirectory(bookId), "cover.jpg.bak")
+        val tmpCover = File(bookDirectory(bookId), "cover.jpg.tmp")
+        var hadOriginalCover = false
+        var stagedCoverMutation = false
+
+        try {
+            when (coverChange) {
+                app.bookdock.android.model.BookCoverChange.Unchanged -> Unit
+                app.bookdock.android.model.BookCoverChange.Remove -> {
+                    if (targetCover.exists()) {
+                        hadOriginalCover = true
+                        moveFileReplacing(targetCover, backupCover)
+                        stagedCoverMutation = true
+                    }
+                    hasCover = false
+                    coverRevision = System.currentTimeMillis().coerceAtLeast(coverRevision + 1)
+                }
+                is app.bookdock.android.model.BookCoverChange.Replace -> {
+                    val compressed = normalizeCoverToJpeg(coverChange.bytes)
+                        ?: throw java.io.IOException("Invalid or oversized cover image")
+                    tmpCover.parentFile?.mkdirs()
+                    tmpCover.writeBytes(compressed)
+                    if (targetCover.exists()) {
+                        hadOriginalCover = true
+                        moveFileReplacing(targetCover, backupCover)
+                    }
+                    moveFileReplacing(tmpCover, targetCover)
+                    stagedCoverMutation = true
+                    hasCover = true
+                    coverRevision = System.currentTimeMillis().coerceAtLeast(coverRevision + 1)
+                }
+            }
+            val nextPaletteId = if (updatePalette) coverPaletteId else current.coverPaletteId
+            val updated = current.copy(
+                title = title,
+                authors = authors,
+                editedMetadata = metadata,
+                hasCover = hasCover,
+                coverRevision = coverRevision,
+                coverPaletteId = nextPaletteId,
+            )
+            updateBook(updated)
+            if (backupCover.exists()) backupCover.delete()
+            updated
+        } catch (e: Exception) {
+            if (tmpCover.exists()) tmpCover.delete()
+            if (stagedCoverMutation) {
+                if (hadOriginalCover && backupCover.exists()) {
+                    runCatching { moveFileReplacing(backupCover, targetCover) }
+                } else if (!hadOriginalCover && targetCover.exists()) {
+                    targetCover.delete()
+                }
+            }
+            throw e
+        }
+    }
+
+    private fun moveFileReplacing(source: File, target: File) {
+        target.parentFile?.mkdirs()
+        try {
+            java.nio.file.Files.move(
+                source.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            java.nio.file.Files.move(
+                source.toPath(),
+                target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
+    }
+
     fun moveToTrash(bookId: String, clearReadingData: Boolean): DeviceBook? = synchronized(lock) {
         val current = getBook(bookId) ?: return null
         val trashed = current.copy(deletedAtMs = System.currentTimeMillis())
@@ -304,15 +400,36 @@ class DeviceVaultDatabase private constructor(
     fun deleteBook(bookId: String, clearReadingData: Boolean) = synchronized(lock) {
         recoverImports()
         val db = helper.writableDatabase
-        db.delete("books", "id = ?", arrayOf(bookId))
-        if (clearReadingData) {
-            db.delete("device_progress", "book_id = ?", arrayOf(bookId))
-            db.delete("device_marks", "book_id = ?", arrayOf(bookId))
-            db.delete("device_deleted_marks", "book_id = ?", arrayOf(bookId))
-            imageDirectory(bookId).deleteRecursively()
+        db.beginTransaction()
+        try {
+            db.delete("books", "id = ?", arrayOf(bookId))
+            if (clearReadingData) {
+                db.delete("device_progress", "book_id = ?", arrayOf(bookId))
+                db.delete("device_marks", "book_id = ?", arrayOf(bookId))
+                db.delete("device_deleted_marks", "book_id = ?", arrayOf(bookId))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        bookDirectory(bookId).deleteRecursively()
-        stagingDirectory(bookId).deleteRecursively()
+        removePublicationFiles(bookId, clearReadingData)
+    }
+
+    fun finishCommittedRemoval(bookId: String, clearReadingData: Boolean): Boolean = synchronized(lock) {
+        val exists = helper.readableDatabase.rawQuery("SELECT 1 FROM books WHERE id = ?", arrayOf(bookId))
+            .use { it.moveToFirst() }
+        if (exists) return@synchronized false
+        removePublicationFiles(bookId, clearReadingData)
+        true
+    }
+
+    private fun removePublicationFiles(bookId: String, clearReadingData: Boolean) {
+        fun removeFiles(directory: File) {
+            if (directory.exists() && !directory.deleteRecursively()) throw java.io.IOException("Book cleanup failed")
+        }
+        if (clearReadingData) removeFiles(imageDirectory(bookId))
+        removeFiles(bookDirectory(bookId))
+        removeFiles(stagingDirectory(bookId))
     }
 
     fun getProgress(bookId: String, revisionId: String): ReadingProgress? = synchronized(lock) {
@@ -466,6 +583,40 @@ class DeviceVaultDatabase private constructor(
     internal constructor(context: Context, databaseName: String) : this(context, VaultSqliteHelper(context.applicationContext, databaseName))
 
     companion object {
+        const val MAX_COVER_BYTES = 5 * 1024 * 1024
+
+        fun normalizeCoverToJpeg(bytes: ByteArray): ByteArray? {
+            if (bytes.isEmpty()) return null
+            return try {
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                while (maxDim / sample > 1600) sample *= 2
+                val bitmap = android.graphics.BitmapFactory.decodeByteArray(
+                    bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
+                ) ?: return null
+                try {
+                    for (quality in intArrayOf(88, 75, 60)) {
+                        val out = java.io.ByteArrayOutputStream()
+                        if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)) {
+                            return null
+                        }
+                        val encoded = out.toByteArray()
+                        if (encoded.isNotEmpty() && encoded.size <= MAX_COVER_BYTES) {
+                            return encoded
+                        }
+                    }
+                    null
+                } finally {
+                    bitmap.recycle()
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
         fun encodeBook(book: DeviceBook): JSONObject = JSONObject().apply {
             put("id", book.id)
             put("title", book.title)
@@ -479,25 +630,30 @@ class DeviceVaultDatabase private constructor(
             if (book.lastReadAtMs != null) put("lastReadAtMs", book.lastReadAtMs)
             if (book.deletedAtMs != null) put("deletedAtMs", book.deletedAtMs)
             put("progressPercent", book.progressPercent)
+            if (book.readStatus != null) put("readStatus", book.readStatus)
             put("pinned", book.pinned)
             put("hidden", book.hidden)
             book.fileMetadata?.let { meta ->
-                put(
-                    "fileMetadata",
-                    JSONObject().apply {
-                        if (meta.title != null) put("title", meta.title)
-                        put("authors", JSONArray(meta.authors))
-                        put("subjects", JSONArray(meta.subjects))
-                        if (meta.description != null) put("description", meta.description)
-                        if (meta.language != null) put("language", meta.language)
-                        if (meta.publisher != null) put("publisher", meta.publisher)
-                        if (meta.published != null) put("published", meta.published)
-                        if (meta.isbn != null) put("isbn", meta.isbn)
-                        if (meta.series != null) put("series", meta.series)
-                        if (meta.seriesIndex != null) put("seriesIndex", meta.seriesIndex)
-                    }
-                )
+                put("fileMetadata", encodeMetadata(meta))
             }
+            book.editedMetadata?.let { meta ->
+                put("editedMetadata", encodeMetadata(meta))
+            }
+            if (book.coverPaletteId != null) put("coverPaletteId", book.coverPaletteId)
+            if (book.coverRevision != 0L) put("coverRevision", book.coverRevision)
+        }
+
+        internal fun encodeMetadata(meta: DeviceBookMetadata): JSONObject = JSONObject().apply {
+            if (meta.title != null) put("title", meta.title)
+            put("authors", JSONArray(meta.authors))
+            put("subjects", JSONArray(meta.subjects))
+            if (meta.description != null) put("description", meta.description)
+            if (meta.language != null) put("language", meta.language)
+            if (meta.publisher != null) put("publisher", meta.publisher)
+            if (meta.published != null) put("published", meta.published)
+            if (meta.isbn != null) put("isbn", meta.isbn)
+            if (meta.series != null) put("series", meta.series)
+            if (meta.seriesIndex != null) put("seriesIndex", meta.seriesIndex)
         }
 
         fun decodeBook(raw: String): DeviceBook? = try {
@@ -512,6 +668,7 @@ class DeviceVaultDatabase private constructor(
                 }
             }
             val fileMetadata = obj.optJSONObject("fileMetadata")?.let(::decodeDeviceBookMetadata)
+            val editedMetadata = obj.optJSONObject("editedMetadata")?.let(::decodeDeviceBookMetadata)
             DeviceBook(
                 id = obj.getString("id"),
                 title = obj.getString("title"),
@@ -525,9 +682,21 @@ class DeviceVaultDatabase private constructor(
                 lastReadAtMs = if (obj.has("lastReadAtMs") && !obj.isNull("lastReadAtMs")) obj.getLong("lastReadAtMs") else null,
                 deletedAtMs = if (obj.has("deletedAtMs") && !obj.isNull("deletedAtMs")) obj.getLong("deletedAtMs") else null,
                 progressPercent = obj.optDouble("progressPercent", 0.0),
+                readStatus = if (obj.has("readStatus") && !obj.isNull("readStatus")) {
+                    obj.optString("readStatus").takeIf { it.isNotBlank() }
+                } else {
+                    null
+                },
                 pinned = obj.optBoolean("pinned", false),
                 hidden = obj.optBoolean("hidden", false),
                 fileMetadata = fileMetadata,
+                editedMetadata = editedMetadata,
+                coverPaletteId = if (obj.has("coverPaletteId") && !obj.isNull("coverPaletteId")) {
+                    obj.optString("coverPaletteId").takeIf { it.isNotBlank() }
+                } else {
+                    null
+                },
+                coverRevision = obj.optLong("coverRevision", 0L),
             )
         } catch (_: Exception) {
             null
