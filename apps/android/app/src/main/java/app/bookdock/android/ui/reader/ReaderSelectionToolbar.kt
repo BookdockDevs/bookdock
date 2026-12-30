@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Search
@@ -90,6 +91,7 @@ fun ReaderSelectionToolbar(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onSearch: () -> Unit,
+    onReplace: (() -> Unit)? = null,
     onDelete: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
@@ -186,6 +188,7 @@ fun ReaderSelectionToolbar(
                     onCopy = onCopy,
                     onShare = onShare,
                     onSearch = onSearch,
+                    onReplace = onReplace,
                     onDelete = onDelete,
                 )
                 AnimatedVisibility(
@@ -242,6 +245,7 @@ fun ReaderSelectionToolbar(
                     onCopy = onCopy,
                     onShare = onShare,
                     onSearch = onSearch,
+                    onReplace = onReplace,
                     onDelete = onDelete,
                 )
             }
@@ -258,6 +262,7 @@ private fun SelectionActionBubble(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onSearch: () -> Unit,
+    onReplace: (() -> Unit)? = null,
     onDelete: (() -> Unit)?,
 ) {
     val colors = BookdockTheme.colors
@@ -303,6 +308,13 @@ private fun SelectionActionBubble(
                     icon = Icons.Outlined.Search,
                     label = stringResource(R.string.action_search),
                     onClick = onSearch,
+                )
+            }
+            if (onReplace != null) {
+                SelectionActionItem(
+                    icon = Icons.Outlined.FindReplace,
+                    label = stringResource(R.string.replacement_action),
+                    onClick = onReplace,
                 )
             }
         }

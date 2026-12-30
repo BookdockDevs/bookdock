@@ -91,10 +91,15 @@ class ReadingOrderSync(context: Context) {
     private val _errors = MutableStateFlow<Map<String, String>>(emptyMap())
     val errors: StateFlow<Map<String, String>> = _errors.asStateFlow()
 
+    private val _pendingOrders = MutableStateFlow(pending.toMap())
+    val pendingOrders: StateFlow<Map<String, List<String>>> = _pendingOrders.asStateFlow()
+
     private val _receipts = MutableStateFlow<Map<String, Int>>(emptyMap())
     val receipts: StateFlow<Map<String, Int>> = _receipts.asStateFlow()
 
     fun hasPending(key: String): Boolean = synchronized(lock) { key in pending }
+
+    fun pendingOrder(key: String): List<String>? = synchronized(lock) { pending[key] }
 
     fun enqueue(ids: List<String>, key: String, write: suspend (List<String>) -> Unit) {
         synchronized(lock) {
@@ -227,9 +232,11 @@ class ReadingOrderSync(context: Context) {
     }
 
     private fun persist() {
+        val snapshot = pending.toMap()
         val obj = JSONObject()
-        pending.forEach { (key, ids) -> obj.put(key, JSONArray(ids)) }
+        snapshot.forEach { (key, ids) -> obj.put(key, JSONArray(ids)) }
         prefs.edit { putString(KEY_PENDING, obj.toString()) }
+        _pendingOrders.value = snapshot
     }
 
     companion object {

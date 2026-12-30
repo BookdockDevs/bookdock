@@ -2,9 +2,11 @@ package app.bookdock.android.ui.reader
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.FormatLineSpacing
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Remove
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.ViewStream
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.runtime.collectAsState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -78,10 +82,13 @@ import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.model.PageTurnStyle
 import app.bookdock.android.model.ReaderAppearanceConfig
+import app.bookdock.android.model.ReaderCssMode
 import app.bookdock.android.model.ReaderOverrideGroup
 import app.bookdock.android.model.ReaderThemeOption
 import app.bookdock.android.model.ReaderThemePalette
+import app.bookdock.android.model.ReaderThemeSelectionIndex
 import app.bookdock.android.model.ReaderThemeSource
+import app.bookdock.android.model.ReaderTrial
 import app.bookdock.android.model.ResolvedReaderThemeState
 import app.bookdock.android.model.ThemeGallerySlot
 import app.bookdock.android.model.ThemeMode
@@ -120,19 +127,27 @@ fun ReaderAppearanceSheet(
     themeState: ResolvedReaderThemeState? = null,
     onSelectTheme: ((String) -> Unit)? = null,
     onSelectPalette: ((String) -> Unit)? = null,
+    onSetCss: ((ReaderCssMode, String?) -> Unit)? = null,
+    onToggleHighlight: ((String) -> Unit)? = null,
+    onStartTrial: ((ReaderTrial) -> Unit)? = null,
     onSelectPreset: (String?) -> Unit = {},
     onCreatePreset: ((String) -> Unit)? = null,
     onDeletePreset: (String) -> Unit = {},
     onSetBookOverride: (ReaderOverrideGroup?, Boolean) -> Unit = { _, _ -> },
     fontController: ReaderFontController? = null,
+    themeController: ReaderThemeController? = null,
     unavailableFontIds: Set<String> = emptySet(),
     onRetryFont: (() -> Unit)? = null,
     automaticTimerEnabled: Boolean = true,
     onAutomaticTimerChange: (Boolean) -> Unit = {},
+    showTimerPill: Boolean = true,
+    onShowTimerPillChange: (Boolean) -> Unit = {},
     singleHandMode: Boolean = false,
     onSingleHandModeChange: (Boolean) -> Unit = {},
     portraitLock: Boolean = false,
     onPortraitLockChange: (Boolean) -> Unit = {},
+    onOpenReplacements: (() -> Unit)? = null,
+    replacementCount: Int = 0,
 ) {
     // Allow native medium <-> large detents matching iOS `.presentationDetents([.medium, .large])`.
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
@@ -154,19 +169,27 @@ fun ReaderAppearanceSheet(
             themeState = themeState,
             onSelectTheme = onSelectTheme,
             onSelectPalette = onSelectPalette,
+            onSetCss = onSetCss,
+            onToggleHighlight = onToggleHighlight,
+            onStartTrial = onStartTrial,
             onSelectPreset = onSelectPreset,
             onCreatePreset = onCreatePreset,
             onDeletePreset = onDeletePreset,
             onSetBookOverride = onSetBookOverride,
             fontController = fontController,
+            themeController = themeController,
             unavailableFontIds = unavailableFontIds,
             onRetryFont = onRetryFont,
             automaticTimerEnabled = automaticTimerEnabled,
             onAutomaticTimerChange = onAutomaticTimerChange,
+            showTimerPill = showTimerPill,
+            onShowTimerPillChange = onShowTimerPillChange,
             singleHandMode = singleHandMode,
             onSingleHandModeChange = onSingleHandModeChange,
             portraitLock = portraitLock,
             onPortraitLockChange = onPortraitLockChange,
+            onOpenReplacements = onOpenReplacements,
+            replacementCount = replacementCount,
         )
     }
 }
@@ -184,19 +207,27 @@ internal fun ReaderAppearanceContent(
     themeState: ResolvedReaderThemeState? = null,
     onSelectTheme: ((String) -> Unit)? = null,
     onSelectPalette: ((String) -> Unit)? = null,
+    onSetCss: ((ReaderCssMode, String?) -> Unit)? = null,
+    onToggleHighlight: ((String) -> Unit)? = null,
+    onStartTrial: ((ReaderTrial) -> Unit)? = null,
     onSelectPreset: (String?) -> Unit = {},
     onCreatePreset: ((String) -> Unit)? = null,
     onDeletePreset: (String) -> Unit = {},
     onSetBookOverride: (ReaderOverrideGroup?, Boolean) -> Unit = { _, _ -> },
     fontController: ReaderFontController? = null,
+    themeController: ReaderThemeController? = null,
     unavailableFontIds: Set<String> = emptySet(),
     onRetryFont: (() -> Unit)? = null,
     automaticTimerEnabled: Boolean = true,
     onAutomaticTimerChange: (Boolean) -> Unit = {},
+    showTimerPill: Boolean = true,
+    onShowTimerPillChange: (Boolean) -> Unit = {},
     singleHandMode: Boolean = false,
     onSingleHandModeChange: (Boolean) -> Unit = {},
     portraitLock: Boolean = false,
     onPortraitLockChange: (Boolean) -> Unit = {},
+    onOpenReplacements: (() -> Unit)? = null,
+    replacementCount: Int = 0,
 ) {
     val colors = BookdockTheme.colors
     val systemDark = isSystemInDarkTheme()
@@ -209,6 +240,7 @@ internal fun ReaderAppearanceContent(
         ReaderOverrideGroup.entries.filter { book?.optJSONObject(it.key) != null }.toSet()
     }
     var activeSubpage by remember { mutableStateOf<AppearanceSubpage?>(null) }
+    var pendingThemeAction by remember { mutableStateOf<PendingThemeAction?>(null) }
     var presetName by remember { mutableStateOf<String?>(null) }
     BackHandler(activeSubpage != null) {
         activeSubpage = if (activeSubpage == AppearanceSubpage.CHAPTER_TITLE) AppearanceSubpage.LAYOUT else null
@@ -276,6 +308,8 @@ internal fun ReaderAppearanceContent(
             ReaderMoreSettingsSubpage(
                 automaticTimerEnabled = automaticTimerEnabled,
                 onAutomaticTimerChange = onAutomaticTimerChange,
+                showTimerPill = showTimerPill,
+                onShowTimerPillChange = onShowTimerPillChange,
                 singleHandMode = singleHandMode,
                 onSingleHandModeChange = onSingleHandModeChange,
                 portraitLock = portraitLock,
@@ -289,6 +323,9 @@ internal fun ReaderAppearanceContent(
                 themeState = effectiveThemeState,
                 isBookOverride = ReaderOverrideGroup.THEME in enabledOverrideGroups,
                 hasThemeSource = themeSource != null,
+                controller = themeController,
+                pendingAction = pendingThemeAction,
+                onConsumePendingAction = { pendingThemeAction = null },
                 onSelectTheme = { themeId ->
                     if (onSelectTheme != null) {
                         onSelectTheme(themeId)
@@ -306,7 +343,10 @@ internal fun ReaderAppearanceContent(
                         onSelectTheme(paletteId)
                     }
                 },
+                onSetCss = { mode, id -> onSetCss?.invoke(mode, id) },
+                onToggleHighlight = { id -> onToggleHighlight?.invoke(id) },
                 onToggleBookOverride = { onSetBookOverride(ReaderOverrideGroup.THEME, it) },
+                onStartTrial = onStartTrial,
                 onBack = { activeSubpage = null },
             )
             return
@@ -570,6 +610,7 @@ internal fun ReaderAppearanceContent(
                 ThemeGallery(
                     themeState = effectiveThemeState,
                     columns = if (stackControls) 2 else 4,
+                    controller = themeController,
                     onSelectTheme = { themeId ->
                         if (onSelectTheme != null) {
                             onSelectTheme(themeId)
@@ -582,6 +623,10 @@ internal fun ReaderAppearanceContent(
                                 }
                             }
                         }
+                    },
+                    onThemeAction = { option, label, op ->
+                        pendingThemeAction = PendingThemeAction("themes", option.id, label, op)
+                        activeSubpage = AppearanceSubpage.THEME
                     },
                 )
 
@@ -600,6 +645,49 @@ internal fun ReaderAppearanceContent(
                         themeSource = themeSource,
                         onSetOverride = onSetBookOverride,
                     )
+                }
+
+                if (onOpenReplacements != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(BookdockShapeTokens.card)
+                            .background(colors.surface)
+                            .clickable(role = Role.Button) { onOpenReplacements() }
+                            .padding(horizontal = 14.dp)
+                            .heightIn(min = 46.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FindReplace,
+                            contentDescription = null,
+                            tint = colors.ink,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.replacements_title),
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (replacementCount > 0) {
+                                stringResource(R.string.replacement_effective_count_fmt, replacementCount)
+                            } else {
+                                stringResource(R.string.action_manage)
+                            },
+                            fontSize = 13.5.sp,
+                            color = colors.inkSecondary,
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.inkTertiary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
 
                 // Matches iOS moreSettingsEntryCard placement at the bottom of the appearance sheet.
@@ -954,9 +1042,60 @@ private fun <T> AppearanceMenu(
 private fun ThemeGallery(
     themeState: ResolvedReaderThemeState,
     columns: Int,
+    controller: ReaderThemeController? = null,
     onSelectTheme: (String) -> Unit,
+    onThemeAction: ((ReaderThemeOption, String, ThemeMenuOperation) -> Unit)? = null,
 ) {
-    val slots = remember(themeState) { themeState.resolveGallerySlots() }
+    val pendingThemeOrders by (controller?.orderSync?.pendingOrders?.collectAsState()
+        ?: remember { mutableStateOf(emptyMap<String, List<String>>()) })
+    val slots = remember(
+        themeState,
+        controller?.orderScope,
+        controller?.accountThemesRaw,
+        pendingThemeOrders,
+    ) {
+        val sortedThemes = if (controller != null) {
+            val local = controller.prefs.loadThemeOrder(controller.orderScope, "themes")
+            if (local.isEmpty()) {
+                themeState.themes
+            } else {
+                val pending = pendingThemeOrders[app.bookdock.android.data.ReadingOrderSync.key(controller.orderScope, "themes")]
+                val synced = pending ?: run {
+                    val lib = runCatching {
+                        app.bookdock.android.model.ReaderThemeLibraryHelper.themeLibraryObject(controller.accountThemesRaw)
+                    }.getOrNull()
+                    val arr = lib?.optJSONArray("themes")
+                    if (arr != null) {
+                        (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("id")?.takeIf(String::isNotBlank) }
+                    } else {
+                        emptyList()
+                    }
+                }
+                val orderedIds = app.bookdock.android.model.ReaderFontOrdering.orderedFontIds(
+                    themeState.themes.map { it.id },
+                    local,
+                    synced,
+                )
+                val byId = themeState.themes.associateBy { it.id }
+                orderedIds.mapNotNull { byId[it] }
+            }
+        } else {
+            themeState.themes
+        }
+        themeState.copy(themes = sortedThemes).resolveGallerySlots()
+    }
+    val resources = remember(
+        controller?.deviceThemesRaw,
+        controller?.accountThemesRaw,
+        controller?.ownedInstanceThemes,
+        controller?.canManageAccountThemes,
+    ) {
+        ReaderThemeSelectionIndex(
+            device = controller?.deviceThemesRaw,
+            account = if (controller?.canManageAccountThemes == true) controller.accountThemesRaw else null,
+            ownedInstance = controller?.ownedInstanceThemes,
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -972,19 +1111,35 @@ private fun ThemeGallery(
                             val selected = themeState.selectedThemeId == option.id
                             val builtInLabel = ReaderThemePalette.fromId(option.id)?.labelRes
                             val label = if (builtInLabel != null) stringResource(builtInLabel) else option.name
-                            ThemeGalleryTile(
-                                option = option,
-                                label = label,
-                                selected = selected,
-                                onClick = { onSelectTheme(option.id) },
-                                modifier = Modifier.weight(1f),
-                            )
+                            var menuOpen by remember { mutableStateOf(false) }
+                            Box(modifier = Modifier.weight(1f)) {
+                                ThemeGalleryTile(
+                                    option = option,
+                                    label = label,
+                                    selected = selected,
+                                    loadImage = controller?.loadImageBytes,
+                                    onClick = { onSelectTheme(option.id) },
+                                    onLongClick = if (controller != null && onThemeAction != null) ({ menuOpen = true }) else null,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (controller != null && onThemeAction != null) {
+                                    ThemeResourcePopupMenu(
+                                        expanded = menuOpen,
+                                        kind = "themes",
+                                        id = option.id,
+                                        resources = resources,
+                                        onDismiss = { menuOpen = false },
+                                        onOperation = { op -> onThemeAction(option, label, op) },
+                                    )
+                                }
+                            }
                         }
                         is ThemeGallerySlot.Custom -> {
                             ThemeGalleryTile(
                                 option = slot.palette,
                                 label = stringResource(R.string.reader_theme_custom),
                                 selected = true,
+                                loadImage = controller?.loadImageBytes,
                                 onClick = null,
                                 modifier = Modifier.weight(1f),
                             )
@@ -996,6 +1151,7 @@ private fun ThemeGallery(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ThemeGalleryTile(
     option: ReaderThemeOption,
@@ -1003,6 +1159,8 @@ internal fun ThemeGalleryTile(
     selected: Boolean,
     onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    loadImage: (suspend (String) -> ByteArray?)? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val colors = BookdockTheme.colors
     val background = remember(option.backgroundHex) {
@@ -1021,11 +1179,19 @@ internal fun ThemeGalleryTile(
             .clip(AppearanceCardShape)
             .then(
                 if (onClick != null) {
-                    Modifier.selectable(
-                        selected = selected,
-                        role = Role.RadioButton,
-                        onClick = onClick,
-                    )
+                    if (onLongClick != null) {
+                        Modifier.combinedClickable(
+                            role = Role.RadioButton,
+                            onClick = onClick,
+                            onLongClick = onLongClick,
+                        )
+                    } else {
+                        Modifier.selectable(
+                            selected = selected,
+                            role = Role.RadioButton,
+                            onClick = onClick,
+                        )
+                    }
                 } else {
                     Modifier.semantics { this.selected = selected }
                 }
@@ -1039,6 +1205,16 @@ internal fun ThemeGalleryTile(
         ),
     ) {
         Box(modifier = Modifier.heightIn(min = 78.dp)) {
+            if (option.wallpaperId != null && loadImage != null) {
+                ReaderWallpaperImage(
+                    id = option.wallpaperId,
+                    loadImage = loadImage,
+                    maxPixelSize = 320,
+                    opacity = option.wallpaperOpacity.toFloat(),
+                    blurRadiusDp = option.wallpaperBlur.toFloat(),
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -25,21 +26,29 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -75,9 +84,24 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.bookdock.android.R
 import app.bookdock.android.data.AnnotationCommands
+import app.bookdock.android.data.ReadingOrderSync
 import app.bookdock.android.data.device.DeviceVaultDatabase
+import app.bookdock.android.data.device.ReaderReplacementRule
+import app.bookdock.android.data.device.ReadingReplacementStore
+import app.bookdock.android.data.device.ReadingRuleValidationException
+import app.bookdock.android.data.device.ReadingRulesStore
+import app.bookdock.android.data.device.RuleResource
+import app.bookdock.android.ui.settings.ReplacementRuleDraft
+import app.bookdock.android.ui.settings.ReplacementRuleEditorSheet
+import app.bookdock.android.ui.settings.ReplacementRuleScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import app.bookdock.android.data.server.BookDockServer
 import app.bookdock.android.data.server.PublicationEntryBytes
 import app.bookdock.android.data.server.ReaderIdea
@@ -99,9 +123,17 @@ import app.bookdock.android.model.ReaderRect
 import app.bookdock.android.model.ReaderSearchMatch
 import app.bookdock.android.model.ReaderSelectionEvent
 import app.bookdock.android.model.ReaderThemeSource
+import app.bookdock.android.model.ArchiveTheme
 import app.bookdock.android.model.ReadingContent
+import app.bookdock.android.model.ReadingSession
 import app.bookdock.android.model.ResolvedReaderThemeState
 import app.bookdock.android.model.ServerAccount
+import app.bookdock.android.reader.AutoReadingMode
+import app.bookdock.android.reader.AutoReadingPreferences
+import app.bookdock.android.reader.AutoReadingState
+import app.bookdock.android.reader.AutoReadingStatus
+import app.bookdock.android.reader.ManualReadingTimerState
+import app.bookdock.android.reader.ManualTimerAnchor
 import app.bookdock.android.reader.PageDirection
 import app.bookdock.android.reader.PublicationWebView
 import app.bookdock.android.reader.ReaderAnnotationHit
@@ -109,10 +141,14 @@ import app.bookdock.android.reader.ReaderBridgeEvent
 import app.bookdock.android.reader.ReaderIdeaHitEvent
 import app.bookdock.android.reader.TapZone
 import app.bookdock.android.ui.ActiveReaderSession
+import app.bookdock.android.ui.archive.ArchiveTimeFormMode
+import app.bookdock.android.ui.archive.ArchiveTimeFormSheet
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockGlassSurface
 import app.bookdock.android.ui.components.BookdockMenuDivider
+import app.bookdock.android.ui.components.BookdockMenuItem
+import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockPrimaryButton
 import app.bookdock.android.ui.components.BookdockSecondaryButton
 import app.bookdock.android.ui.components.BookdockToastBanner
@@ -125,6 +161,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.time.ZoneId
 import java.util.UUID
 
 private data class NoteDraft(
@@ -156,6 +193,8 @@ fun ReaderScreen(
     onSetBookOverride: (Long, ReaderOverrideGroup?, Boolean) -> Unit,
     loadThemeResource: suspend (String, String, Boolean) -> PublicationEntryBytes?,
     fontController: ReaderFontController? = null,
+    themeController: ReaderThemeController? = null,
+    onSetTrialImages: (Map<String, PublicationEntryBytes>) -> Unit = {},
     onRelocate: (Long, String, Double?, String, String, String) -> Unit,
     onReady: (Long) -> Unit = {},
     onRenderProcessGone: (Long) -> Unit,
@@ -166,27 +205,54 @@ fun ReaderScreen(
     saveHighlightMemory: (ReaderHighlightMemory) -> Unit,
     loadNoteSort: () -> BookNoteSort,
     saveNoteSort: (BookNoteSort) -> Unit,
+    loadAutoReadingPreferences: () -> AutoReadingPreferences = { AutoReadingPreferences() },
+    saveAutoReadingPreferences: (AutoReadingPreferences) -> Unit = {},
+    rulesStore: ReadingRulesStore? = null,
+    orderSync: ReadingOrderSync? = null,
+    connectedAccount: ServerAccount? = null,
+    isOwner: Boolean = false,
+    onReloadReplacements: suspend (Long, String?, Double?, List<ReaderReplacementRule>) -> Unit = { _, _, _, _ -> },
     onRetryOpen: () -> Unit,
     onClose: () -> Unit,
     automaticTimerEnabled: Boolean = true,
+    showTimerPill: Boolean = true,
     singleHandMode: Boolean = false,
     portraitLock: Boolean = false,
     onAutomaticTimerChange: (Boolean) -> Unit = {},
+    onShowTimerPillChange: (Boolean) -> Unit = {},
     onSingleHandModeChange: (Boolean) -> Unit = {},
     onPortraitLockChange: (Boolean) -> Unit = {},
     onTimerBodyVisibilityChange: (Long, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onManualTimerActiveChange: (Boolean) -> Unit = {},
+    onRenewManualTimerClaim: (ReadingContent, Long, Boolean) -> Unit = { _, _, _ -> },
+    onReleaseManualTimerClaim: () -> Unit = {},
+    onCommitManualReadingTime: suspend (ReadingContent, ReadingSession, ReadingSession) -> Result<Unit> = { _, _, _ -> Result.success(Unit) },
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val colors = BookdockTheme.colors
     val systemDark = isSystemInDarkTheme()
     val latestAppearance by rememberUpdatedState(appearance)
     val latestSingleHandMode by rememberUpdatedState(singleHandMode)
     val latestTimerBodyCallback by rememberUpdatedState(onTimerBodyVisibilityChange)
+    val latestManualTimerActive by rememberUpdatedState(onManualTimerActiveChange)
+    val latestRenewManualClaim by rememberUpdatedState(onRenewManualTimerClaim)
+    val latestReleaseManualClaim by rememberUpdatedState(onReleaseManualTimerClaim)
     var resolvedAppearance by remember(session.generation) { mutableStateOf(appearance) }
     var unavailableFontIds by remember(session.generation) { mutableStateOf<Set<String>>(emptySet()) }
     var resolvedThemeState by remember(session.generation) { mutableStateOf<ResolvedReaderThemeState?>(null) }
     var presetSnapshot by remember(session.generation) { mutableStateOf<JSONObject?>(null) }
+    var activeTrial by remember(session.generation) { mutableStateOf<app.bookdock.android.model.ReaderTrial?>(null) }
+    var trialThemeSource by remember(session.generation) { mutableStateOf<ReaderThemeSource?>(null) }
+    var trialAccount by remember(session.generation) { mutableStateOf<ServerAccount?>(null) }
+    var resumeTrial by remember(session.generation) { mutableStateOf<app.bookdock.android.model.ReaderTrial?>(null) }
+    val effectiveThemeSource = trialThemeSource ?: themeSource
+    val trialLabel = stringResource(R.string.reader_theme_trial)
+
+    androidx.compose.runtime.DisposableEffect(session.generation) {
+        onDispose { onSetTrialImages(emptyMap()) }
+    }
     val palette = resolvedAppearance.resolvedPalette(systemDark)
     val pageBackgroundHex = resolvedThemeState?.pageBackgroundHex ?: palette.backgroundHex
     val pageBackground = remember(pageBackgroundHex) {
@@ -202,9 +268,324 @@ fun ReaderScreen(
     var fixedLayout by remember(session.generation) { mutableStateOf(false) }
     var rtl by remember(session.generation) { mutableStateOf(false) }
     var chapters by remember(session.generation) { mutableStateOf<List<ReaderChapter>>(emptyList()) }
+    var currentCfi by remember(session.generation) { mutableStateOf(session.resumeProgress?.effectiveCfi) }
     var currentFraction by remember(session.generation) { mutableStateOf(session.resumeProgress?.fraction) }
     var currentChapterTitle by remember(session.generation) { mutableStateOf(session.resumeProgress?.chapter) }
     var currentChapterHref by remember(session.generation) { mutableStateOf(session.resumeProgress?.chapterHref) }
+    val supportsTimer = session.content !is ReadingContent.BundledSample
+    var manualTimer by remember(session.generation) { mutableStateOf<ManualReadingTimerState?>(null) }
+    var pendingManualTime by remember(session.generation) { mutableStateOf<ReadingSession?>(null) }
+    var topMenuExpanded by remember(session.generation) { mutableStateOf(false) }
+    var autoReadingPrefs by remember { mutableStateOf(loadAutoReadingPreferences()) }
+    var autoReadingState by remember(mountKey) { mutableStateOf<AutoReadingState?>(null) }
+    var atBookEnd by remember(mountKey) { mutableStateOf(false) }
+    var resolvedScrolling by remember(session.generation) { mutableStateOf(false) }
+    var showAutoReadingSheet by remember(session.generation) { mutableStateOf(false) }
+    var showReplacementsSheet by remember(session.generation) { mutableStateOf(false) }
+    var selectionReplacementTarget by remember(session.generation) { mutableStateOf<ReaderSelectionEvent?>(null) }
+    var replacementRules by remember(session.generation) { mutableStateOf<List<ReaderReplacementRule>>(emptyList()) }
+    var replacementMatchCounts by remember(session.generation) { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var replacementCountsKey by remember(session.generation) { mutableStateOf<String?>(null) }
+    var replacementRevision by remember(session.generation) { mutableIntStateOf(0) }
+    var countRequestSeq by remember(mountKey) { mutableStateOf(0L) }
+    val pendingCountRequests = remember(mountKey) { mutableMapOf<Long, CompletableDeferred<Pair<Map<String, Int>, Boolean>>>() }
+    val supportsReplacements = session.content !is ReadingContent.BundledSample && rulesStore != null
+    val replacementBookId = when (val c = session.content) {
+        is ReadingContent.Device -> c.bookId
+        is ReadingContent.Server -> c.bookId
+        is ReadingContent.BundledSample -> ""
+    }
+    val autoReadingFailedText = stringResource(R.string.reader_auto_reading_failed)
+
+    val replacementStoreHelper = remember(context) { ReadingReplacementStore(context.applicationContext.filesDir) }
+
+    suspend fun refreshReplacementList(triggerRemount: Boolean) {
+        val store = rulesStore ?: return
+        val beforeRefresh = replacementRevision
+        val content = session.content
+        if (content is ReadingContent.BundledSample) return
+        val server = connectedAccount?.let(serverForSession)
+        val rules = when (content) {
+            is ReadingContent.Device -> {
+                val globals = if (server != null && connectedAccount != null && !session.offlineMode) {
+                    runCatching { server.replacementRuleList(null) }
+                        .onSuccess { list ->
+                            store.saveCatalogJson(
+                                RuleResource.REPLACEMENTS,
+                                connectedAccount,
+                                JSONArray().apply { list.forEach { put(it.toJson()) } },
+                            )
+                        }
+                        .getOrElse { connectedAccount.let { store.cachedGlobalReplacements(it) }.orEmpty() }
+                } else {
+                    connectedAccount?.let { store.cachedGlobalReplacements(it) }.orEmpty()
+                }
+                withContext(Dispatchers.IO) {
+                    replacementStoreHelper.deviceManagementRules(content, store, connectedAccount, orderSync, globals)
+                }
+            }
+            is ReadingContent.Server -> {
+                if (triggerRemount) {
+                    if (server == null || server.account != content.account) throw ReadingRuleValidationException.Unavailable()
+                    server.replacementRuleList(content.bookId)
+                } else if (server != null && !session.offlineMode) {
+                    runCatching { server.replacementRuleList(content.bookId) }
+                        .getOrDefault(replacementRules)
+                } else {
+                    replacementRules
+                }
+            }
+            ReadingContent.BundledSample -> emptyList()
+        }
+        if (!triggerRemount && beforeRefresh != replacementRevision) return
+        replacementRules = rules
+        replacementRevision += 1
+        if (triggerRemount) {
+            webViewRef?.pauseAutoReading()
+            webViewRef?.clearSelection()
+            onReloadReplacements(session.generation, currentCfi, currentFraction, rules)
+        }
+    }
+
+    LaunchedEffect(session.generation, connectedAccount, showReplacementsSheet) {
+        if (supportsReplacements) {
+            refreshReplacementList(triggerRemount = false)
+        }
+    }
+
+    suspend fun loadReplacementMatchCounts() {
+        val patternRules = replacementRules.filter { it.matchType == "pattern" && !it.pattern.isNullOrEmpty() }
+        val signature = (listOf(session.content.bookKey, session.content.revisionId) +
+            patternRules.map { "${it.id}|${it.pattern}|${it.isRegex}|${it.applyTo}" }.sorted())
+            .joinToString("\n")
+        if (signature == replacementCountsKey) return
+        replacementMatchCounts = emptyMap()
+        replacementCountsKey = null
+        if (patternRules.isEmpty()) {
+            replacementCountsKey = signature
+            return
+        }
+        val content = session.content
+        val server = connectedAccount?.let(serverForSession)
+        val serverArr = JSONArray().apply {
+            patternRules.forEach { rule ->
+                put(
+                    JSONObject()
+                        .put("id", rule.id)
+                        .put("pattern", rule.pattern.orEmpty())
+                        .put("isRegex", rule.isRegex)
+                        .put("applyTo", rule.applyTo),
+                )
+            }
+        }
+        if (content is ReadingContent.Server && !session.offlineMode && server != null) {
+            val remoteResult = runCatching {
+                server.countReplacementMatches(content.bookId, content.revisionId, serverArr)
+            }
+            if (remoteResult.isSuccess) {
+                val res = remoteResult.getOrNull()
+                if (res != null) {
+                    if (res.second) {
+                        replacementMatchCounts = res.first
+                        replacementCountsKey = signature
+                    }
+                    return
+                }
+            } else {
+                return
+            }
+        }
+        val wv = webViewRef ?: return
+        val reqId = countRequestSeq + 1L
+        countRequestSeq = reqId
+        val deferred = CompletableDeferred<Pair<Map<String, Int>, Boolean>>()
+        pendingCountRequests[reqId] = deferred
+        val localArr = JSONArray().apply {
+            patternRules.forEach { rule ->
+                put(
+                    JSONObject()
+                        .put("id", rule.id)
+                        .put("matchType", "pattern")
+                        .put("pattern", rule.pattern.orEmpty())
+                        .put("isRegex", rule.isRegex)
+                        .put("applyTo", rule.applyTo),
+                )
+            }
+        }
+        wv.countReplacements(reqId, localArr)
+        val localResult = runCatching { kotlinx.coroutines.withTimeout(15_000L) { deferred.await() } }.getOrNull()
+        pendingCountRequests.remove(reqId)
+        if (localResult != null && localResult.second) {
+            replacementMatchCounts = localResult.first
+            replacementCountsKey = signature
+        }
+    }
+
+    suspend fun saveReplacementDraft(
+        existing: ReaderReplacementRule?,
+        draft: ReplacementRuleDraft,
+        selection: ReaderSelectionEvent? = null,
+    ) {
+        val store = rulesStore ?: return
+        val content = session.content
+        val server = connectedAccount?.let(serverForSession)
+        val isDeviceBook = content is ReadingContent.Device
+        val useServer = !isDeviceBook || (draft.scope == ReplacementRuleScope.GLOBAL && server != null && connectedAccount != null)
+        val editingOnServer = existing != null && (existing.matchType == "point" && !isDeviceBook || existing.bookId != null && !isDeviceBook || existing.mine != null)
+        if (!isDeviceBook) {
+            val s = server ?: throw ReadingRuleValidationException.Unavailable()
+            val body = JSONObject().apply {
+                when (draft.scope) {
+                    ReplacementRuleScope.POINT -> {
+                        put("matchType", "point")
+                        put("originalText", draft.pattern)
+                        put("bookId", replacementBookId)
+                        put("revisionId", existing?.revisionId ?: content.revisionId)
+                        put("spineHref", selection?.spineHref ?: existing?.spineHref ?: "")
+                        put("textOffset", selection?.textOffset ?: existing?.textOffset ?: 0)
+                    }
+                    ReplacementRuleScope.BOOK -> {
+                        put("matchType", "pattern")
+                        put("pattern", draft.pattern)
+                        put("bookId", replacementBookId)
+                        put("isRegex", draft.isRegex)
+                        put("applyTo", draft.applyTo)
+                    }
+                    ReplacementRuleScope.GLOBAL -> {
+                        put("matchType", "pattern")
+                        put("pattern", draft.pattern)
+                        put("bookId", JSONObject.NULL)
+                        put("isRegex", draft.isRegex)
+                        put("applyTo", draft.applyTo)
+                        put("group", draft.group ?: JSONObject.NULL)
+                        if (draft.availability != null) put("availability", draft.availability)
+                    }
+                }
+                put("replacement", draft.replacement ?: JSONObject.NULL)
+                put("name", draft.name ?: JSONObject.NULL)
+                put("enabled", draft.enabled)
+            }
+            if (existing != null) s.updateReplacementRule(existing.id, body)
+            else s.createReplacementRule(body)
+        } else if (useServer && editingOnServer && server != null) {
+            val body = JSONObject()
+                .put("matchType", "pattern")
+                .put("pattern", draft.pattern)
+                .put("replacement", draft.replacement ?: JSONObject.NULL)
+                .put("isRegex", draft.isRegex)
+                .put("applyTo", draft.applyTo)
+                .put("name", draft.name ?: JSONObject.NULL)
+                .put("group", draft.group ?: JSONObject.NULL)
+                .apply { if (draft.availability != null) put("availability", draft.availability) }
+            server.updateReplacementRule(existing.id, body)
+        } else if (useServer && draft.scope == ReplacementRuleScope.GLOBAL && server != null && existing == null) {
+            val body = JSONObject()
+                .put("matchType", "pattern")
+                .put("pattern", draft.pattern)
+                .put("replacement", draft.replacement ?: JSONObject.NULL)
+                .put("isRegex", draft.isRegex)
+                .put("applyTo", draft.applyTo)
+                .put("enabled", draft.enabled)
+                .put("name", draft.name ?: JSONObject.NULL)
+                .put("group", draft.group ?: JSONObject.NULL)
+                .apply { if (draft.availability != null) put("availability", draft.availability) }
+            server.createReplacementRule(body)
+        } else {
+            val newRule = when (draft.scope) {
+                ReplacementRuleScope.POINT -> ReaderReplacementRule(
+                    id = existing?.id ?: UUID.randomUUID().toString(),
+                    matchType = "point",
+                    pattern = null,
+                    originalText = draft.pattern,
+                    replacement = draft.replacement,
+                    isRegex = false,
+                    applyTo = "content",
+                    enabled = draft.enabled,
+                    spineHref = selection?.spineHref ?: existing?.spineHref,
+                    textOffset = selection?.textOffset ?: existing?.textOffset,
+                    revisionId = existing?.revisionId ?: content.revisionId,
+                    bookId = replacementBookId,
+                    locationAvailable = true,
+                    name = draft.name,
+                    createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                )
+                ReplacementRuleScope.BOOK -> ReaderReplacementRule(
+                    id = existing?.id ?: UUID.randomUUID().toString(),
+                    matchType = "pattern",
+                    pattern = draft.pattern,
+                    replacement = draft.replacement,
+                    isRegex = draft.isRegex,
+                    applyTo = draft.applyTo,
+                    enabled = draft.enabled,
+                    bookId = replacementBookId,
+                    name = draft.name,
+                    createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                )
+                ReplacementRuleScope.GLOBAL -> ReaderReplacementRule(
+                    id = existing?.id ?: UUID.randomUUID().toString(),
+                    matchType = "pattern",
+                    pattern = draft.pattern,
+                    replacement = draft.replacement,
+                    isRegex = draft.isRegex,
+                    applyTo = draft.applyTo,
+                    enabled = draft.enabled,
+                    bookId = null,
+                    name = draft.name,
+                    group = draft.group,
+                    createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                )
+            }
+            withContext(Dispatchers.IO) {
+                store.editDeviceRules { current ->
+                    val filtered = if (existing != null) current.replacements.filterNot { it.id == existing.id } else current.replacements
+                    current.copy(replacements = filtered + newRule)
+                }
+            }
+        }
+        refreshReplacementList(triggerRemount = true)
+    }
+    val timerLocked = manualTimer != null || pendingManualTime != null
+
+    fun timerBookId(): String? = when (val c = session.content) {
+        is ReadingContent.Device -> c.bookId
+        is ReadingContent.Server -> c.bookId
+        is ReadingContent.BundledSample -> null
+    }
+
+    fun startManualTimer() {
+        val bookId = timerBookId() ?: return
+        if (manualTimer != null) return
+        val nowMs = System.currentTimeMillis()
+        latestManualTimerActive(true)
+        manualTimer = ManualReadingTimerState(
+            startedAtMs = nowMs,
+            startUptimeMs = SystemClock.elapsedRealtime(),
+            timeZone = ZoneId.systemDefault(),
+            startAnchor = ManualTimerAnchor(currentCfi, currentFraction),
+            revisionId = session.content.revisionId,
+            bookId = bookId,
+            claimActivityAt = nowMs,
+        )
+        latestRenewManualClaim(session.content, nowMs, true)
+    }
+
+    fun toggleManualTimerPause() {
+        val current = manualTimer ?: return
+        manualTimer = current.togglePause(SystemClock.elapsedRealtime(), System.currentTimeMillis())
+    }
+
+    fun stopManualTimer() {
+        val current = manualTimer ?: return
+        manualTimer = null
+        latestReleaseManualClaim()
+        val finished = current.finish(
+            nowUptimeMs = SystemClock.elapsedRealtime(),
+            endAnchor = ManualTimerAnchor(currentCfi, currentFraction),
+        )
+        if (finished != null) {
+            pendingManualTime = finished
+        }
+    }
     var sectionLoading by remember(mountKey) { mutableStateOf(false) }
     var jumping by remember(mountKey) { mutableStateOf(false) }
     var coverLoading by remember(mountKey) { mutableStateOf(false) }
@@ -219,8 +600,87 @@ fun ReaderScreen(
     var footnoteOpen by remember(mountKey) { mutableStateOf(false) }
 
     var chromeVisible by remember(session.generation) { mutableStateOf(false) }
+
+    fun beginAutoReading() {
+        if (!ready || atBookEnd) return
+        val mode = if (resolvedScrolling) autoReadingPrefs.mode else AutoReadingMode.TIMED
+        webViewRef?.startAutoReading(mode, autoReadingPrefs.speed)
+        chromeVisible = false
+    }
+
+    fun toggleAutoReadingFromMenu() {
+        if (autoReadingState?.isActive == true) {
+            webViewRef?.stopAutoReading()
+        } else {
+            beginAutoReading()
+        }
+    }
+
+    fun performAutoReadingAction() {
+        if (autoReadingState?.status == AutoReadingStatus.RUNNING) {
+            webViewRef?.pauseAutoReading()
+        } else {
+            beginAutoReading()
+        }
+    }
     var showContentsSheet by remember(session.generation) { mutableStateOf(false) }
     var showAppearanceSheet by remember(session.generation) { mutableStateOf(false) }
+
+    fun startTrial(request: app.bookdock.android.model.ReaderTrial) {
+        val library = app.bookdock.android.model.ReaderThemeLibraryHelper.emptyLibrary()
+        val images = mutableListOf<app.bookdock.android.model.ReaderImageRef>()
+        when (val preview = request.previewDraft(trialLabel)) {
+            is app.bookdock.android.model.ReaderComponentDraft.Palette -> {
+                val value = preview.draft.copy(id = null)
+                app.bookdock.android.model.ReaderThemeLibraryHelper.upsertPalette(value, library)
+                value.wallpaper?.let(images::add)
+            }
+            is app.bookdock.android.model.ReaderComponentDraft.Css -> {
+                val value = preview.draft.copy(id = null)
+                app.bookdock.android.model.ReaderThemeLibraryHelper.upsertCssCard(value, library)
+                images.addAll(value.assets)
+            }
+            is app.bookdock.android.model.ReaderComponentDraft.Definition -> {
+                val value = preview.definition.copy(rule = preview.definition.rule.copy(enabled = true))
+                app.bookdock.android.model.ReaderThemeLibraryHelper.upsert(
+                    value.kind,
+                    id = null,
+                    newId = request.draft.id,
+                    fields = value.fields(),
+                    library = library,
+                )
+            }
+        }
+        val trialAssets = buildMap<String, PublicationEntryBytes> {
+            for (img in images) {
+                val bytes = img.data ?: continue
+                val mime = img.mime
+                    ?: app.bookdock.android.data.device.ReadingResourcesStore.detectImageMime(bytes)
+                    ?: continue
+                put(img.id, PublicationEntryBytes(mime, bytes))
+            }
+        }
+        onSetTrialImages(trialAssets)
+        trialAccount = connectedAccount
+        trialThemeSource = themeSource.copy(
+            trial = app.bookdock.android.model.ReaderThemeLibraryHelper.canonicalJson(library),
+        )
+        activeTrial = request
+        resumeTrial = null
+        showAppearanceSheet = false
+        chromeVisible = false
+    }
+
+    fun finishTrial() {
+        val current = activeTrial ?: return
+        onSetTrialImages(emptyMap())
+        activeTrial = null
+        trialThemeSource = null
+        if (trialAccount == connectedAccount) {
+            resumeTrial = current
+        }
+    }
+
     var showNotesSheet by remember(session.generation) { mutableStateOf(false) }
     var contentsTab by remember(session.generation) { mutableStateOf(ReaderContentsTab.CONTENTS) }
     val coroutineScope = rememberCoroutineScope()
@@ -593,7 +1053,8 @@ fun ReaderScreen(
         }
     }
 
-    fun timerPanelOpen() = showContentsSheet || showAppearanceSheet || showNotesSheet || searchNavigatorVisible
+    fun timerPanelOpen() = showContentsSheet || showAppearanceSheet || showNotesSheet || showAutoReadingSheet ||
+        showReplacementsSheet || selectionReplacementTarget != null || searchNavigatorVisible || manualTimer != null || pendingManualTime != null
     fun timerBodyVisible() = ready && session.openError == null && localFailure == null &&
         !timerPanelOpen() && noteDraft == null
 
@@ -602,10 +1063,54 @@ fun ReaderScreen(
     androidx.compose.runtime.SideEffect {
         latestTimerBodyCallback(session.generation, bodyVisible, panelOpen)
     }
+    LaunchedEffect(session.generation, timerLocked) {
+        latestManualTimerActive(timerLocked)
+    }
+    LaunchedEffect(session.generation, manualTimer != null) {
+        if (manualTimer == null) return@LaunchedEffect
+        while (true) {
+            delay(5_000L)
+            latestRenewManualClaim(session.content, System.currentTimeMillis(), false)
+        }
+    }
+    DisposableEffect(lifecycleOwner, session.generation, mountKey) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> webViewRef?.setPrefetchActive(false)
+                Lifecycle.Event.ON_RESUME -> webViewRef?.setPrefetchActive(true)
+                Lifecycle.Event.ON_STOP -> {
+                    webViewRef?.setPrefetchActive(false)
+                    if (manualTimer != null) stopManualTimer()
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+    val autoReadingRunning = autoReadingState?.status == AutoReadingStatus.RUNNING
+    DisposableEffect(view, autoReadingRunning) {
+        if (autoReadingRunning) {
+            view.keepScreenOn = true
+        }
+        onDispose {
+            if (autoReadingRunning) {
+                view.keepScreenOn = false
+            }
+        }
+    }
     DisposableEffect(mountKey) {
         onDispose { latestTimerBodyCallback(session.generation, false, false) }
     }
-    val hideSystemBars = ready && !chromeVisible && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && failureMessage == null
+    DisposableEffect(session.generation) {
+        onDispose {
+            latestReleaseManualClaim()
+            latestManualTimerActive(false)
+        }
+    }
+    val hideSystemBars = ready && !chromeVisible && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showAutoReadingSheet && !showReplacementsSheet && failureMessage == null
     LaunchedEffect(hideSystemBars) {
         val win = activity?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(win, view)
@@ -632,9 +1137,9 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(themeSource, themeGeneration, systemDark, ready) {
+    LaunchedEffect(effectiveThemeSource, themeGeneration, systemDark, ready) {
         if (ready) {
-            webViewRef?.applyAppearance(themeSource, systemDark)
+            webViewRef?.applyAppearance(effectiveThemeSource, systemDark)
         }
     }
 
@@ -649,6 +1154,7 @@ fun ReaderScreen(
     // 1. Footnote overlay -> 2. Active text selection -> 3. Sheets -> 4. Close reader
     BackHandler(enabled = true) {
         when {
+            activeTrial != null -> finishTrial()
             footnoteOpen -> webViewRef?.closeFootnote()
             activeSelection != null -> {
                 activeSelection = null
@@ -667,6 +1173,13 @@ fun ReaderScreen(
             showNotesSheet -> showNotesSheet = false
             showContentsSheet -> showContentsSheet = false
             showAppearanceSheet -> showAppearanceSheet = false
+            showAutoReadingSheet -> showAutoReadingSheet = false
+            showReplacementsSheet -> {
+                showReplacementsSheet = false
+                showAppearanceSheet = true
+            }
+            selectionReplacementTarget != null -> selectionReplacementTarget = null
+            timerLocked -> Unit
             else -> onClose()
         }
     }
@@ -692,7 +1205,7 @@ fun ReaderScreen(
                             initialProgress = session.resumeProgress,
                             initialAppearance = appearance,
                             resolveReplacementRules = session.resolveReplacementRules,
-                            initialThemeSource = themeSource,
+                            initialThemeSource = effectiveThemeSource,
                             systemDark = systemDark,
                             serverSearchEnabled = !session.offlineMode,
                             initialSearchHistory = searchHistory,
@@ -708,9 +1221,14 @@ fun ReaderScreen(
                                         onReady(gen)
                                     }
                                     is ReaderBridgeEvent.Relocate -> {
+                                        if (event.activity == "sync") {
+                                            manualTimer = manualTimer?.clearStartAnchor()
+                                        }
+                                        currentCfi = event.cfi.takeIf { it.isNotBlank() }
                                         currentFraction = event.fraction
                                         currentChapterTitle = event.chapter.takeIf { it.isNotBlank() }
                                         currentChapterHref = event.chapterHref.takeIf { it.isNotBlank() }
+                                        atBookEnd = event.atBookEnd
                                         navRetryAvailable = false
                                         if (activeSelection != null && event.activity != "passive") {
                                             activeSelection = null
@@ -731,6 +1249,20 @@ fun ReaderScreen(
                                             event.activity,
                                         )
                                     }
+                                    is ReaderBridgeEvent.AutoReadingStateChanged -> {
+                                        val previousError = autoReadingState?.error
+                                        autoReadingState = event.state
+                                        if (event.state.error != null && event.state.error != previousError && !showAutoReadingSheet) {
+                                            toastMessage = if (event.state.error == "reader.autoReadingFailed") {
+                                                autoReadingFailedText
+                                            } else {
+                                                event.state.error
+                                            }
+                                        }
+                                    }
+                                    is ReaderBridgeEvent.ReplacementCountsResult -> {
+                                        pendingCountRequests.remove(event.requestId)?.complete(event.counts to event.complete)
+                                    }
                                     is ReaderBridgeEvent.SectionLoading -> {
                                         sectionLoading = event.loading
                                         jumping = event.jumping
@@ -749,7 +1281,7 @@ fun ReaderScreen(
                                             return@PublicationWebView
                                         }
                                         if (event.scrolling || chromeVisible) {
-                                            chromeVisible = !chromeVisible
+                                            if (activeTrial == null) chromeVisible = !chromeVisible
                                         } else {
                                             when (event.zone) {
                                                 TapZone.LEFT -> {
@@ -760,7 +1292,7 @@ fun ReaderScreen(
                                                     }
                                                 }
                                                 TapZone.RIGHT -> webViewRef?.turn(if (rtl) PageDirection.PREVIOUS else PageDirection.NEXT)
-                                                TapZone.CENTER -> chromeVisible = !chromeVisible
+                                                TapZone.CENTER -> if (activeTrial == null) chromeVisible = !chromeVisible
                                             }
                                         }
                                     }
@@ -851,6 +1383,7 @@ fun ReaderScreen(
                                         val fields = JSONObject(latestAppearance.toCanonicalDeviceConfigJson()).getJSONObject("global")
                                         for (field in event.layout.keys()) fields.put(field, event.layout.get(field))
                                         resolvedAppearance = ReaderAppearanceConfig.fromSettings(fields)
+                                        resolvedScrolling = event.layout.optBoolean("scrolling", false) && !fixedLayout
                                         val unavailableArray = event.layout.optJSONArray("unavailableFontIds")
                                         unavailableFontIds = if (unavailableArray != null) {
                                             buildSet {
@@ -930,6 +1463,41 @@ fun ReaderScreen(
             modifier = Modifier.fillMaxSize(),
         ) {
             Box(Modifier.fillMaxSize().background(pageBackground.copy(alpha = 0.32f)))
+        }
+
+        AnimatedVisibility(
+            visible = activeTrial != null,
+            enter = fadeIn(tween(150)) + slideInVertically(tween(150)) { it / 2 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(bottom = 18.dp),
+        ) {
+            BookdockGlassSurface(shape = CircleShape) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { finishTrial() }
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.Undo,
+                        contentDescription = null,
+                        tint = colors.ink,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.reader_theme_trial_exit),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.ink,
+                    )
+                }
+            }
         }
 
         // Fatal error state with Retry & Close (matches iOS ReadingScreen failure view).
@@ -1020,9 +1588,20 @@ fun ReaderScreen(
             }
         }
 
+        if (failureMessage == null) {
+            ReaderAutoReadingProgressBar(
+                state = autoReadingState,
+                isScrolling = resolvedScrolling,
+                enabled = autoReadingPrefs.showProgressBar,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars),
+            )
+        }
+
         // Floating Top Bar (mirrors iOS ReaderTopBar glass close button).
         AnimatedVisibility(
-            visible = chromeVisible && failureMessage == null,
+            visible = activeTrial == null && chromeVisible && failureMessage == null,
             enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it / 3 },
             exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 3 },
             modifier = Modifier
@@ -1043,14 +1622,14 @@ fun ReaderScreen(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
-                            .clickable(role = Role.Button, onClick = onClose)
+                            .clickable(enabled = !timerLocked, role = Role.Button, onClick = onClose)
                             .semantics { contentDescription = closeLabel },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
                             contentDescription = null,
-                            tint = colors.ink,
+                            tint = if (timerLocked) colors.inkTertiary.copy(alpha = 0.45f) else colors.ink,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -1072,30 +1651,104 @@ fun ReaderScreen(
                         }
                     }
 
-                    if (annotationCommands.isSupported) {
-                        val isBookmarked = bookmarkState.id != null
-                        val bookmarkLabel = stringResource(
-                            if (isBookmarked) R.string.reader_bookmark_remove else R.string.reader_bookmark_add,
-                        )
-                        BookdockGlassSurface(shape = CircleShape) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = ready && bookmarkState.canToggle && !annotationBusy, role = Role.Button) {
-                                        val nextReq = bookmarkRequestSeq + 1L
-                                        bookmarkRequestSeq = nextReq
-                                        webViewRef?.requestBookmarkAction(nextReq, defaultBookmarkLabel)
+                    val autoReadingActive = autoReadingState?.isActive == true
+                    val canAutoRead = ready && !atBookEnd
+                    val autoReadingLabel = stringResource(
+                        if (autoReadingActive) R.string.reader_auto_reading_stop else R.string.reader_auto_reading,
+                    )
+                    val isBookmarked = bookmarkState.id != null
+                    val bookmarkLabel = stringResource(
+                        if (isBookmarked) R.string.reader_bookmark_remove else R.string.reader_bookmark_add,
+                    )
+                    val moreLabel = stringResource(R.string.more_actions)
+                    val timerActionLabel = stringResource(
+                        if (manualTimer != null) R.string.reader_timer_stop else R.string.reader_timer_start,
+                    )
+                    BookdockGlassSurface(shape = CircleShape) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            if (annotationCommands.isSupported) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 42.dp, height = 44.dp)
+                                        .clip(CircleShape)
+                                        .clickable(enabled = ready && bookmarkState.canToggle && !annotationBusy, role = Role.Button) {
+                                            val nextReq = bookmarkRequestSeq + 1L
+                                            bookmarkRequestSeq = nextReq
+                                            webViewRef?.requestBookmarkAction(nextReq, defaultBookmarkLabel)
+                                        }
+                                        .semantics { contentDescription = bookmarkLabel },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                        contentDescription = null,
+                                        tint = if (isBookmarked) colors.ink else if (ready && bookmarkState.canToggle) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            Box {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 42.dp, height = 44.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button) { topMenuExpanded = true }
+                                        .semantics { contentDescription = moreLabel },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.MoreHoriz,
+                                        contentDescription = null,
+                                        tint = colors.ink,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                BookdockPopupMenu(
+                                    expanded = topMenuExpanded,
+                                    onDismissRequest = { topMenuExpanded = false },
+                                ) {
+                                    BookdockMenuItem(
+                                        text = autoReadingLabel,
+                                        enabled = autoReadingActive || canAutoRead,
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (autoReadingActive) Icons.Outlined.StopCircle else Icons.Outlined.PlayCircle,
+                                                contentDescription = null,
+                                                tint = if (autoReadingActive || canAutoRead) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            topMenuExpanded = false
+                                            toggleAutoReadingFromMenu()
+                                        },
+                                    )
+                                    if (supportsTimer) {
+                                        BookdockMenuItem(
+                                            text = timerActionLabel,
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Timer,
+                                                    contentDescription = null,
+                                                    tint = if (manualTimer != null) {
+                                                        ArchiveTheme.chartAccent(colors.isDark)
+                                                    } else {
+                                                        colors.ink
+                                                    },
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            },
+                                            onClick = {
+                                                topMenuExpanded = false
+                                                if (manualTimer != null) stopManualTimer() else startManualTimer()
+                                            },
+                                        )
                                     }
-                                    .semantics { contentDescription = bookmarkLabel },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                                    contentDescription = null,
-                                    tint = if (isBookmarked) colors.ink else if (ready && bookmarkState.canToggle) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
-                                    modifier = Modifier.size(20.dp),
-                                )
+                                }
                             }
                         }
                     }
@@ -1140,59 +1793,98 @@ fun ReaderScreen(
                 }
             }
 
-            // Floating jump history pill (Back / Forward) mirroring iOS ReaderHistoryPill.
-            // Hidden while the search result navigator is active to avoid overlapping capsules.
-            if (!searchNavigatorVisible && (canGoBack || canGoForward) && failureMessage == null) {
+            // Floating activity row: jump history pill (left) + auto-reading / manual timer capsules (right).
+            // Mirrors iOS `chromeOverlay` pill row above ReaderBottomBar.
+            val showChrome = activeTrial == null && chromeVisible && failureMessage == null
+            val showHistoryPill = showChrome && !searchNavigatorVisible && (canGoBack || canGoForward)
+            val activeAutoState = autoReadingState?.takeIf { it.isActive }
+            val showAutoPillControl = showChrome && !searchNavigatorVisible && activeAutoState != null
+            val timerPillEligible = supportsTimer && !searchNavigatorVisible &&
+                failureMessage == null && (showTimerPill || manualTimer != null)
+            val showTimerPillControl = showChrome && timerPillEligible
+            if (showHistoryPill || showAutoPillControl || showTimerPillControl) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val backLabel = stringResource(R.string.action_back)
-                    val forwardLabel = stringResource(R.string.action_forward)
-                    BookdockGlassSurface(shape = CircleShape) {
+                    if (showHistoryPill) {
+                        val backLabel = stringResource(R.string.action_back)
+                        val forwardLabel = stringResource(R.string.action_forward)
+                        BookdockGlassSurface(shape = CircleShape) {
+                            Row(
+                                modifier = Modifier.height(36.dp).padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable(enabled = canGoBack, role = Role.Button) {
+                                            webViewRef?.navigateBack()
+                                        }
+                                        .semantics { contentDescription = backLabel },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                        contentDescription = null,
+                                        tint = if (canGoBack) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                VerticalDivider(
+                                    modifier = Modifier.height(16.dp),
+                                    thickness = 0.5.dp,
+                                    color = colors.hairline,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable(enabled = canGoForward, role = Role.Button) {
+                                            webViewRef?.navigateForward()
+                                        }
+                                        .semantics { contentDescription = forwardLabel },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = if (canGoForward) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    AnimatedVisibility(
+                        visible = showAutoPillControl || showTimerPillControl,
+                        enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
+                        exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+                    ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = canGoBack, role = Role.Button) {
-                                        webViewRef?.navigateBack()
-                                    }
-                                    .semantics { contentDescription = backLabel },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-                                    contentDescription = null,
-                                    tint = if (canGoBack) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
-                                    modifier = Modifier.size(20.dp),
+                            if (showAutoPillControl && activeAutoState != null) {
+                                ReaderAutoReadingPill(
+                                    state = activeAutoState,
+                                    onTogglePause = ::performAutoReadingAction,
+                                    onOpenSettings = { showAutoReadingSheet = true },
+                                    onStop = { webViewRef?.stopAutoReading() },
                                 )
                             }
-                            VerticalDivider(
-                                modifier = Modifier.height(16.dp),
-                                thickness = 0.5.dp,
-                                color = colors.hairline,
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = canGoForward, role = Role.Button) {
-                                        webViewRef?.navigateForward()
-                                    }
-                                    .semantics { contentDescription = forwardLabel },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = if (canGoForward) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
-                                    modifier = Modifier.size(20.dp),
+                            if (showTimerPillControl) {
+                                ReaderTimerPill(
+                                    timer = manualTimer,
+                                    busy = false,
+                                    onStartTimer = ::startManualTimer,
+                                    onTogglePause = ::toggleManualTimerPause,
+                                    onStopTimer = ::stopManualTimer,
                                 )
                             }
                         }
@@ -1201,7 +1893,7 @@ fun ReaderScreen(
             }
 
             // Floating Search Result Navigation Bar (mirrors iOS ReaderSearchNavigationBar).
-            if (searchNavigatorVisible && selectedSearchResultIndex != null && failureMessage == null) {
+            if (activeTrial == null && searchNavigatorVisible && selectedSearchResultIndex != null && failureMessage == null) {
                 val index = selectedSearchResultIndex
                 val count = searchMatches.size
                 val prevLabel = stringResource(R.string.reader_search_prev)
@@ -1294,7 +1986,7 @@ fun ReaderScreen(
 
             // Floating Bottom Glass Capsule (Contents + Typography/Theme).
             AnimatedVisibility(
-                visible = chromeVisible && !searchNavigatorVisible && failureMessage == null,
+                visible = activeTrial == null && chromeVisible && !searchNavigatorVisible && failureMessage == null,
                 enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
                 exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
             ) {
@@ -1550,6 +2242,13 @@ fun ReaderScreen(
                     contentsTab = ReaderContentsTab.SEARCH
                     showContentsSheet = true
                 },
+                onReplace = if (supportsReplacements && ready && selectedSearchTerm.isNotEmpty()) {
+                    {
+                        selectionReplacementTarget = currentSel
+                        activeSelection = null
+                        webViewRef?.clearSelection()
+                    }
+                } else null,
                 onDelete = existingSelectionMark?.let { target ->
                     {
                         activeSelection = null
@@ -1648,14 +2347,41 @@ fun ReaderScreen(
             themeSource = themeSource,
             themeState = resolvedThemeState ?: ResolvedReaderThemeState.fallback(resolvedAppearance, systemDark),
             fontController = fontController,
+            themeController = themeController,
             unavailableFontIds = unavailableFontIds,
+            onSetCss = { mode, cssId ->
+                val book = themeSource.bookSettings?.let { runCatching { JSONObject(it) }.getOrNull() }
+                val forBook = book?.optJSONObject(ReaderOverrideGroup.THEME.key) != null
+                webViewRef?.takeIf { ready }?.resolveAppearancePatch(
+                    themeSource, systemDark, "css", cssId, forBook, mode = mode.rawValue,
+                )
+            },
+            onToggleHighlight = { ruleId ->
+                val book = themeSource.bookSettings?.let { runCatching { JSONObject(it) }.getOrNull() }
+                val forBook = book?.optJSONObject(ReaderOverrideGroup.THEME.key) != null
+                webViewRef?.takeIf { ready }?.resolveAppearancePatch(
+                    themeSource, systemDark, "highlight", ruleId, forBook,
+                )
+            },
+            onStartTrial = { request -> startTrial(request) },
             onRetryFont = { transformRemount++ },
             automaticTimerEnabled = automaticTimerEnabled,
             onAutomaticTimerChange = onAutomaticTimerChange,
+            showTimerPill = showTimerPill,
+            onShowTimerPillChange = onShowTimerPillChange,
             singleHandMode = singleHandMode,
             onSingleHandModeChange = onSingleHandModeChange,
             portraitLock = portraitLock,
             onPortraitLockChange = onPortraitLockChange,
+            onOpenReplacements = if (supportsReplacements) {
+                {
+                    showAppearanceSheet = false
+                    showReplacementsSheet = true
+                }
+            } else null,
+            replacementCount = replacementRules.count {
+                it.isEffectivelyEnabled && (it.matchType != "point" || it.locationAvailable != false)
+            },
             onSelectTheme = { themeId ->
                 val book = themeSource.bookSettings?.let { runCatching { JSONObject(it) }.getOrNull() }
                 val forBook = book?.optJSONObject(ReaderOverrideGroup.THEME.key) != null
@@ -1686,6 +2412,90 @@ fun ReaderScreen(
             onDeletePreset = { onDeletePreset(session.generation, it) },
             onSetBookOverride = { group, enabled -> onSetBookOverride(session.generation, group, enabled) },
             onDismiss = { showAppearanceSheet = false },
+        )
+    }
+
+    // Reopen theme editor when returning from trial mode, preserving nested parent & saved components.
+    val resumed = resumeTrial
+    if (resumed != null && themeController != null) {
+        val currentThemeState = resolvedThemeState ?: ResolvedReaderThemeState.fallback(resolvedAppearance, systemDark)
+        val dismissResumed = {
+            val latest = resumeTrial ?: resumed
+            val parent = latest.parent
+            resumeTrial = if (parent != null) {
+                app.bookdock.android.model.ReaderTrial(
+                    draft = app.bookdock.android.model.ReaderComponentDraft.Definition(parent),
+                    saved = latest.saved,
+                )
+            } else {
+                showAppearanceSheet = true
+                null
+            }
+        }
+        val recordComponent: (app.bookdock.android.model.ReaderComponentDraft) -> Unit = { component ->
+            val latest = resumeTrial ?: resumed
+            val parent = latest.parent
+            if (parent != null) {
+                val updatedSaved = latest.saved.toMutableList()
+                val updatedParent = parent.recordSavedComponent(component, updatedSaved)
+                resumeTrial = latest.copy(parent = updatedParent, saved = updatedSaved)
+            }
+        }
+        key(resumed.id) {
+            when (val draft = resumed.draft) {
+                is app.bookdock.android.model.ReaderComponentDraft.Palette -> ReaderPaletteEditorSheet(
+                    initial = draft.draft,
+                    controller = themeController,
+                    onDismiss = dismissResumed,
+                    onStartTrial = { req -> startTrial(req.copy(parent = resumed.parent, saved = resumed.saved)) },
+                    onSave = { saved ->
+                        themeController.onSavePalette(saved)
+                        recordComponent(app.bookdock.android.model.ReaderComponentDraft.Palette(saved))
+                    },
+                )
+                is app.bookdock.android.model.ReaderComponentDraft.Css -> ReaderCssEditorSheet(
+                    initial = draft.draft,
+                    controller = themeController,
+                    initialCursorStart = resumed.cursorStart,
+                    initialCursorEnd = resumed.cursorEnd,
+                    onDismiss = dismissResumed,
+                    onStartTrial = { req -> startTrial(req.copy(parent = resumed.parent, saved = resumed.saved)) },
+                    onSave = { saved ->
+                        themeController.onSaveCssCard(saved)
+                        recordComponent(app.bookdock.android.model.ReaderComponentDraft.Css(saved))
+                    },
+                )
+                is app.bookdock.android.model.ReaderComponentDraft.Definition -> ReaderDefinitionEditorSheet(
+                    initial = draft.definition,
+                    themeState = currentThemeState,
+                    controller = themeController,
+                    initialSavedComponents = if (resumed.parent == null) resumed.saved else emptyList(),
+                    onDismiss = dismissResumed,
+                    onStartTrial = { req -> startTrial(req.copy(parent = resumed.parent, saved = req.saved)) },
+                    onSave = { saved ->
+                        themeController.onSaveDefinition(saved)
+                        recordComponent(app.bookdock.android.model.ReaderComponentDraft.Definition(saved))
+                    },
+                )
+            }
+        }
+    }
+
+    val pendingSession = pendingManualTime
+    if (pendingSession != null && !showNotesSheet) {
+        ArchiveTimeFormSheet(
+            mode = ArchiveTimeFormMode.ManualConfirm(
+                session = pendingSession,
+                onSave = { adjusted ->
+                    onCommitManualReadingTime(session.content, adjusted, pendingSession)
+                },
+                onDiscard = {
+                    pendingManualTime = null
+                },
+            ),
+            onDismiss = {
+                pendingManualTime = null
+            },
         )
     }
 
@@ -1937,11 +2747,128 @@ fun ReaderScreen(
         }
     }
 
+    if (showAutoReadingSheet) {
+        ReaderAutoReadingSheet(
+            isScrolling = resolvedScrolling,
+            state = autoReadingState,
+            preferences = autoReadingPrefs,
+            onPreferencesChange = { next ->
+                autoReadingPrefs = next
+                saveAutoReadingPreferences(next)
+            },
+            onStart = ::beginAutoReading,
+            onPause = { webViewRef?.pauseAutoReading() },
+            onResume = ::beginAutoReading,
+            onStop = { webViewRef?.stopAutoReading() },
+            onConfigure = { mode, speed ->
+                if (autoReadingState?.isActive == true) {
+                    webViewRef?.configureAutoReading(mode, speed)
+                }
+            },
+            onDismiss = { showAutoReadingSheet = false },
+        )
+    }
+
+    if (showReplacementsSheet && supportsReplacements) {
+        val store = rulesStore!!
+        ReaderBookReplacementsSheet(
+            bookId = replacementBookId,
+            isServerBook = session.content is ReadingContent.Server,
+            rules = replacementRules,
+            chapters = chapters,
+            matchCounts = replacementMatchCounts,
+            readerReady = ready,
+            canEditBookRules = true,
+            canPublishToInstance = connectedAccount != null && isOwner,
+            onToggleOverride = { rule, desired ->
+                val content = session.content
+                val server = connectedAccount?.let(serverForSession)
+                if (content is ReadingContent.Device) {
+                    withContext(Dispatchers.IO) {
+                        store.editDeviceRules { current ->
+                            val currentBook = current.overrides[content.bookKey].orEmpty()
+                            val nextBook = if (desired == null) currentBook - rule.id else currentBook + (rule.id to desired)
+                            val nextOverrides = if (nextBook.isEmpty()) current.overrides - content.bookKey else current.overrides + (content.bookKey to nextBook)
+                            current.copy(overrides = nextOverrides)
+                        }
+                    }
+                } else if (server != null) {
+                    server.setReplacementOverride(rule.id, replacementBookId, desired)
+                }
+                refreshReplacementList(triggerRemount = true)
+            },
+            onToggleBookRule = { rule, enabled ->
+                val content = session.content
+                val server = connectedAccount?.let(serverForSession)
+                if (content is ReadingContent.Device) {
+                    withContext(Dispatchers.IO) {
+                        store.editDeviceRules { current ->
+                            current.copy(
+                                replacements = current.replacements.map {
+                                    if (it.id == rule.id) it.copy(enabled = enabled) else it
+                                },
+                            )
+                        }
+                    }
+                } else if (server != null) {
+                    server.updateReplacementRule(rule.id, JSONObject().put("enabled", enabled))
+                }
+                refreshReplacementList(triggerRemount = true)
+            },
+            onSaveRule = { existing, draft -> saveReplacementDraft(existing, draft) },
+            onDeleteRule = { rule ->
+                val content = session.content
+                val server = connectedAccount?.let(serverForSession)
+                if (content is ReadingContent.Device && rule.mine == null) {
+                    withContext(Dispatchers.IO) {
+                        store.editDeviceRules { current ->
+                            current.copy(replacements = current.replacements.filterNot { it.id == rule.id })
+                        }
+                    }
+                } else if (server != null) {
+                    server.deleteReplacementRule(rule.id)
+                }
+                refreshReplacementList(triggerRemount = true)
+            },
+            onJumpToPoint = { href, textOffset, replacement ->
+                showReplacementsSheet = false
+                showAppearanceSheet = false
+                webViewRef?.jumpToReplacement(href, textOffset, replacement)
+            },
+            onLoadCounts = { loadReplacementMatchCounts() },
+            onDismiss = {
+                showReplacementsSheet = false
+                showAppearanceSheet = true
+            },
+        )
+    }
+
+    selectionReplacementTarget?.let { targetSel ->
+        val existingGroups = replacementRules
+            .filter { it.matchType == "pattern" && it.bookId.isNullOrEmpty() }
+            .mapNotNull { it.group?.trim()?.takeIf(String::isNotEmpty) }
+            .distinct()
+            .sorted()
+        ReplacementRuleEditorSheet(
+            initial = null,
+            bookId = replacementBookId,
+            selection = targetSel,
+            existingGroups = existingGroups,
+            canPublishToInstance = connectedAccount != null && isOwner,
+            onDismiss = { selectionReplacementTarget = null },
+            onSave = { draft -> saveReplacementDraft(null, draft, selection = targetSel) },
+        )
+    }
+
     shareMark?.let { mark ->
         val shareSystemLabel = stringResource(R.string.share_card_font_system)
         val shareDefaultLabel = stringResource(R.string.reader_font_default)
+        val deviceFontMimes = remember(fontController, themeGeneration) {
+            fontController?.store?.deviceFonts()?.associate { it.id to it.mime.lowercase() }.orEmpty()
+        }
         val visibleShareFonts = (themeSource.availableFonts - themeSource.hiddenFontIDs)
             .filterNot { it in themeSource.fontAliases.keys }
+            .filterNot { id -> deviceFontMimes[id]?.contains("woff") == true }
             .distinct()
         ReaderShareSheet(
             title = session.title,
@@ -1951,6 +2878,7 @@ fun ReaderScreen(
             loadAvatar = loadShareAvatar,
             fonts = visibleShareFonts,
             loadFont = { loadThemeResource("font", it, false)?.bytes },
+            loadFontFile = { id -> fontController?.store?.resolveLocalFontFile(id) },
             fontLabel = { id ->
                 app.bookdock.android.model.ReaderFontOrdering.resolveDisplayName(
                     rawId = id,

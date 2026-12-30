@@ -3,4 +3,5 @@
     <cache-path name="notes" path="note-exports/" />
     <cache-path name="fonts" path="font-exports/" />
     <cache-path name="books" path="book-exports/" />
+    <cache-path name="themes" path="theme-exports/" />
 </paths>

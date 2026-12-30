@@ -90,6 +90,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -275,6 +276,7 @@ data class AppUiState(
     val archiveStatsRange: app.bookdock.android.model.ArchiveStatsRange = app.bookdock.android.model.ArchiveStatsRange.WEEK,
     val archivePeriodOffset: Int = 0,
     val automaticReadingTimer: Boolean = true,
+    val readerShowTimerPill: Boolean = true,
     val readerSingleHandMode: Boolean = false,
     val readerPortraitLock: Boolean = false,
     val readingGoals: app.bookdock.android.model.ReadingGoals = app.bookdock.android.model.ReadingGoals(),
@@ -907,6 +909,7 @@ class AppViewModel(context: Context) {
     val vault = DeviceVaultDatabase(appContext)
     val prefs = DevicePreferences(appContext)
     val readingResources = app.bookdock.android.data.device.ReadingResourcesStore(appContext)
+    val readingRules = app.bookdock.android.data.device.ReadingRulesStore(appContext)
     val readingOrderSync = app.bookdock.android.data.ReadingOrderSync(appContext)
     private val replacementStore = ReadingReplacementStore(appContext.filesDir)
     val sessionStore = SessionStore(appContext)
@@ -914,7 +917,17 @@ class AppViewModel(context: Context) {
     val remoteStore = RemoteReadingStore(appContext)
     private val deviceCatalog = DeviceCatalogStore(appContext)
     private val importer = DeviceBookImporter(appContext, vault)
-    private val transferSource = DeviceVaultTransferSource(vault, deviceCatalog)
+    private val transferSource = DeviceVaultTransferSource(
+        vault = vault,
+        deviceCatalog = deviceCatalog,
+        hasPendingDraft = { bookId ->
+            val bookKey = "reader.device.$bookId"
+            val drafts = loadStoredTimerDrafts()
+            drafts.values.any { it.isDevice && it.key == bookKey } ||
+                (readingTimer.draft != null && readingTimerContent?.bookKey == bookKey)
+        },
+        rulesProvider = { readingRules.deviceRules() },
+    )
     private val bookTransfer = BookTransfer(File(appContext.filesDir, "Transfers"), transferSource)
     private val uploadJobs = mutableMapOf<String, Job>()
     private val uploadVisibilityJobs = mutableMapOf<String, Job>()
@@ -922,6 +935,8 @@ class AppViewModel(context: Context) {
     private var readingTimerContent: ReadingContent? = null
     private val timerBody = app.bookdock.android.reader.AutomaticTimerBody()
     private var timerClaim: app.bookdock.android.reader.AutomaticTimerClaim? = null
+    private var manualTimerClaim: app.bookdock.android.reader.AutomaticTimerClaim? = null
+    private var manualTimerActive = false
     private val timerSettlement = Mutex()
     private val timerUploads = Mutex()
     private var timerUploadJob: Job? = null
@@ -988,6 +1003,7 @@ class AppViewModel(context: Context) {
             appearance = prefs.loadAppearance(),
             archiveStatsRange = prefs.loadArchiveStatsRange(),
             automaticReadingTimer = prefs.loadAutomaticReadingTimer(),
+            readerShowTimerPill = prefs.loadReaderShowTimerPill(),
             readerSingleHandMode = prefs.loadReaderSingleHandMode(),
             readerPortraitLock = prefs.loadReaderPortraitLock(),
             readingGoals = prefs.loadReadingGoals(),
@@ -1046,6 +1062,10 @@ class AppViewModel(context: Context) {
     private var networkWasLost: Boolean = false
 
     private val readerThemeWrites = Mutex()
+    @Volatile
+    var trialImages: Map<String, PublicationEntryBytes> = emptyMap()
+    val themeCatalogBridge by lazy { app.bookdock.android.data.device.ThemeCatalogBridge(appContext) }
+    private var lastThemeDeletion: app.bookdock.android.model.ReaderThemeDeletion? = null
     private val missingCovers = LruCache<String, Long>(256)
     private val coverCache = LruCache<String, ByteArray>(96)
     private val avatarCache = LruCache<String, ByteArray>(16)
@@ -1158,7 +1178,13 @@ class AppViewModel(context: Context) {
                 val state = _state.value
                 val reader = state.activeReader?.takeIf { it.generation == generation } ?: return@withLock
                 if (state.connectedAccount != account || activeServer !== server) return@withLock
-                val source = prefs.buildThemeSource(state.appearance, reader.content.bookKey, account, state.accountReaderTheme)
+                val source = prefs.buildThemeSource(
+                    state.appearance,
+                    reader.content.bookKey,
+                    account,
+                    state.accountReaderTheme,
+                    deviceThemesOverride = readingResources.deviceThemes(),
+                )
                 try {
                     if (server != null && account != null && accountScope(source)) {
                         val saved = server.updateReadingConfig(edit)
@@ -1209,7 +1235,13 @@ class AppViewModel(context: Context) {
                 if (state.activeReader?.generation != generation || state.connectedAccount != account || activeServer !== server) {
                     return@withLock
                 }
-                val source = prefs.buildThemeSource(state.appearance, reader.content.bookKey, account, state.accountReaderTheme)
+                val source = prefs.buildThemeSource(
+                    state.appearance,
+                    reader.content.bookKey,
+                    account,
+                    state.accountReaderTheme,
+                    deviceThemesOverride = readingResources.deviceThemes(),
+                )
                 val device = JSONObject(requireNotNull(source.deviceConfig))
                 val book = source.bookSettings?.let(::JSONObject) ?: JSONObject()
                 val baseline = JSONObject(before.toCanonicalDeviceConfigJson()).getJSONObject("global")
@@ -1285,7 +1317,13 @@ class AppViewModel(context: Context) {
             readerThemeWrites.withLock {
                 val state = _state.value
                 if (state.activeReader?.generation != generation || state.connectedAccount != account) return@withLock
-                val source = prefs.buildThemeSource(state.appearance, reader.content.bookKey, account, state.accountReaderTheme)
+                val source = prefs.buildThemeSource(
+                    state.appearance,
+                    reader.content.bookKey,
+                    account,
+                    state.accountReaderTheme,
+                    deviceThemesOverride = readingResources.deviceThemes(),
+                )
                 if (forBook) {
                     val book = source.bookSettings?.let(::JSONObject) ?: JSONObject()
                     book.put(ReaderOverrideGroup.THEME.key, fields)
@@ -2490,7 +2528,13 @@ class AppViewModel(context: Context) {
                 val server = activeServer
                 val account = _state.value.connectedAccount
                 val rules = if (applyReplacements) {
-                    replacementStore.exportRules(ReadingContent.Device(book.id, book.contentRevision, book.format), server, account)
+                    replacementStore.exportRules(
+                        ReadingContent.Device(book.id, book.contentRevision, book.format),
+                        server,
+                        account,
+                        rulesStore = readingRules,
+                        orderSync = readingOrderSync,
+                    )
                 } else null
                 app.bookdock.android.data.device.exportDeviceBook(appContext, vault, book, targetFormat, rules, tempFile)
                 if (applyReplacements && (server !== activeServer || account != _state.value.connectedAccount)) {
@@ -3161,6 +3205,10 @@ class AppViewModel(context: Context) {
         archiveListJob?.cancel()
         lastDeviceArchiveAllBooks = emptyList()
         pauseAndFlushReadingTimer()
+        releaseManualTimerClaim()
+        manualTimerActive = false
+        trialImages = emptyMap()
+        lastThemeDeletion = null
         readingTimer.loadDraft(null)
         readingTimerContent = null
         timerBody.clear()
@@ -3169,6 +3217,7 @@ class AppViewModel(context: Context) {
         clearAllUploadStates()
         activeServer?.readerRequests?.close()
         activeServer = null
+        readingRules.catalogs.switchAccount(null)
         cancelReaderReads()
         recentVisibleRefresh = null
         visibleRefreshJob?.cancel()
@@ -3254,6 +3303,10 @@ class AppViewModel(context: Context) {
         if (activeServer == null) invalidateArchiveReads(discard = true)
         if (replacingConnection) {
             if (readingTimerContent is ReadingContent.Server) pauseAndFlushReadingTimer()
+            releaseManualTimerClaim()
+            manualTimerActive = false
+            trialImages = emptyMap()
+            lastThemeDeletion = null
             resetArchiveDetail()
             invalidateArchiveReads(discard = true)
             archiveRefreshJob?.cancel()
@@ -3282,6 +3335,7 @@ class AppViewModel(context: Context) {
             releaseTemporaryReaderFile()
         }
         activeServer = server
+        readingRules.catalogs.switchAccount(account)
         uploadRetryBackoffMs = 10_000L
         serverSupportsReadingGoals = null
         val downloaded = remoteStore.downloadedBookIds(account)
@@ -3441,6 +3495,20 @@ class AppViewModel(context: Context) {
             } catch (e: IOException) {
                 if (activeServer === server && _state.value.connectedAccount == account) {
                     showToast(formatServerError(e as? ServerException ?: ServerException.Transport(e)))
+                }
+            }
+        }
+    }
+
+    val bookImporter: DeviceBookImporter get() = importer
+
+    fun refreshAfterTocRebuild(item: LibraryBookItem) {
+        scope.launch {
+            when (item) {
+                is LibraryBookItem.Device -> reloadDeviceBooks()
+                is LibraryBookItem.Server -> {
+                    openBookDetail(item)
+                    refreshLibrary(userInitiated = false)
                 }
             }
         }
@@ -3901,6 +3969,49 @@ class AppViewModel(context: Context) {
         readerRevalidation = null
     }
 
+    suspend fun reloadReaderReplacements(
+        generation: Long,
+        currentCfi: String?,
+        currentFraction: Double?,
+        rules: List<app.bookdock.android.data.device.ReaderReplacementRule>,
+    ) {
+        val session = _state.value.activeReader ?: return
+        if (session.generation != generation) return
+        // An older opening must not overwrite the snapshot returned after the edit.
+        readerRulesJob?.cancelAndJoin()
+        if (_state.value.activeReader?.generation != generation) return
+        val nextResolver: suspend () -> String = when (val content = session.content) {
+            is ReadingContent.Server -> {
+                val snapshot = withContext(Dispatchers.IO) {
+                    replacementStore.editedServerRules(content, rules, readingRules, readingOrderSync)
+                }
+                suspend { snapshot }
+            }
+            else -> loadOpeningReplacements(content, offline = session.offlineMode)
+        }
+        val updatedProgress = if (!currentCfi.isNullOrBlank()) {
+            ReadingProgress(
+                cfi = currentCfi,
+                contentCfi = currentCfi,
+                fraction = currentFraction,
+                revisionId = session.content.revisionId,
+            )
+        } else {
+            session.resumeProgress
+        }
+        _state.update { st ->
+            val cur = st.activeReader ?: return@update st
+            if (cur.generation != generation) return@update st
+            st.copy(
+                activeReader = cur.copy(
+                    resolveReplacementRules = nextResolver,
+                    initialProgress = updatedProgress,
+                    remountKey = cur.remountKey + 1,
+                ),
+            )
+        }
+    }
+
     private fun loadOpeningReplacements(
         content: ReadingContent,
         offline: Boolean = false,
@@ -3909,7 +4020,15 @@ class AppViewModel(context: Context) {
         val account = _state.value.connectedAccount
         val opening = OpeningReplacementRules()
         readerRulesJob = scope.launch {
-            replacementStore.open(content, server, account, offline, opening)
+            replacementStore.open(
+                content,
+                server,
+                account,
+                offline,
+                opening,
+                rulesStore = readingRules,
+                orderSync = readingOrderSync,
+            )
         }.also { job ->
             job.invokeOnCompletion { opening.publishCached("[]") }
         }
@@ -3954,7 +4073,7 @@ class AppViewModel(context: Context) {
                     showToast(localizedContext.getString(R.string.upload_book_busy))
                     return
                 }
-                val file = vault.epubFile(item.book.id)
+                val file = vault.epubFile(item.book)
                 if (!file.exists() || file.length() <= 0L) {
                     showToast(localizedContext.getString(R.string.import_error_open))
                     return
@@ -4396,8 +4515,146 @@ class AppViewModel(context: Context) {
     }
 
     private fun canRunAutomaticTimer(): Boolean =
-        _state.value.automaticReadingTimer && appForegrounded &&
+        !manualTimerActive && _state.value.automaticReadingTimer && appForegrounded &&
             _state.value.activeReader?.let { timerBody.visible(it.generation) } == true
+
+    fun setManualTimerActive(active: Boolean) {
+        if (manualTimerActive == active) return
+        manualTimerActive = active
+        if (active) {
+            timerBody.discardJump()
+            val settleKey = _state.value.activeReader?.content?.bookKey ?: readingTimerContent?.bookKey
+            parkCurrentTimerDraft(android.os.SystemClock.elapsedRealtime() / 1000.0)
+            if (settleKey != null) {
+                scope.launch {
+                    timerSettlement.withLock { runTimerTick(forceSettleKeys = setOf(settleKey)) }
+                }
+            }
+            ensureTimerLoop()
+        } else {
+            releaseManualTimerClaim()
+        }
+    }
+
+    fun renewManualTimerClaim(content: ReadingContent, activityAt: Long, force: Boolean) {
+        val serverContent = content as? ReadingContent.Server ?: return
+        val server = activeServer ?: return
+        val account = serverContent.account
+        if (server.account != account || _state.value.connectedAccount != account) return
+        if (manualTimerClaim == null) {
+            val deviceId = prefs.timerDeviceId
+            manualTimerClaim = app.bookdock.android.reader.AutomaticTimerClaim(
+                scope = scope,
+                claim = { server.claimReadingTimer(account.userId, deviceId, it, manual = true) },
+                release = { server.releaseReadingTimer(account.userId, deviceId, it) },
+                // Manual timing keeps priority on-device even if another lease denies auto timing.
+                onDenied = {},
+            )
+        }
+        manualTimerClaim?.update(activityAt, activity = force)
+    }
+
+    fun releaseManualTimerClaim() {
+        manualTimerClaim?.stop()
+        manualTimerClaim = null
+    }
+
+    suspend fun commitManualReadingTime(
+        content: ReadingContent,
+        candidate: app.bookdock.android.model.ReadingSession,
+        original: app.bookdock.android.model.ReadingSession,
+    ): Result<Unit> {
+        val unchanged = app.bookdock.android.reader.ManualReadingTimerState.isUnchangedFrom(candidate, original)
+        return try {
+            when (content) {
+                is ReadingContent.Device -> withContext(Dispatchers.IO) {
+                    val toSave = if (unchanged) {
+                        original
+                    } else {
+                        val input = app.bookdock.android.model.ArchiveTimeInput(
+                            date = candidate.date,
+                            durationSeconds = candidate.durationSeconds,
+                            startedAt = candidate.startedAt,
+                            timezone = candidate.timezone,
+                            startFraction = candidate.startFraction,
+                            endFraction = candidate.endFraction,
+                        )
+                        require(input.validate())
+                        input.toSession(
+                            id = original.id,
+                            bookId = content.bookId,
+                            revisionId = content.revisionId,
+                            source = "retroactive",
+                        )
+                    }
+                    vault.saveReadingSessionWithOverlapCheck(session = toSave)
+                }
+                is ReadingContent.Server -> {
+                    val server = activeServer ?: return Result.failure(ServerException.InvalidAddress())
+                    val account = content.account
+                    if (server.account != account || _state.value.connectedAccount != account) {
+                        return Result.failure(ServerException.Api(401, "UNAUTHORIZED", null))
+                    }
+                    if (unchanged) {
+                        try {
+                            server.addReadingSession(
+                                session = original,
+                                expectedUserId = account.userId,
+                                deviceId = prefs.timerDeviceId,
+                            )
+                        } catch (e: ServerException.Transport) {
+                            val item = app.bookdock.android.reader.PendingServerReadingSession(
+                                expectedUserId = account.userId,
+                                session = original,
+                                scopeKey = account.scopeKey,
+                            )
+                            timerUploads.withLock {
+                                val pending = app.bookdock.android.reader.decodePendingServerSessions(
+                                    prefs.loadPendingSessionUploadsJson(),
+                                )
+                                if (pending.none { it.identity == item.identity }) {
+                                    pending.add(item)
+                                    prefs.savePendingSessionUploadsJson(
+                                        app.bookdock.android.reader.encodePendingServerSessions(pending),
+                                    )
+                                }
+                            }
+                            ensureTimerLoop()
+                        }
+                    } else {
+                        val input = app.bookdock.android.model.ArchiveTimeInput(
+                            date = candidate.date,
+                            durationSeconds = candidate.durationSeconds,
+                            startedAt = candidate.startedAt,
+                            timezone = candidate.timezone,
+                            startFraction = candidate.startFraction,
+                            endFraction = candidate.endFraction,
+                        )
+                        require(input.validate())
+                        val editedSession = input.toSession(
+                            id = original.id,
+                            bookId = content.bookId,
+                            revisionId = content.revisionId,
+                            source = "retroactive",
+                        )
+                        server.addReadingSession(
+                            session = editedSession,
+                            expectedUserId = account.userId,
+                            deviceId = prefs.timerDeviceId,
+                        )
+                    }
+                }
+                is ReadingContent.BundledSample -> return Result.success(Unit)
+            }
+            invalidateArchiveReads()
+            if (rootTab == RootTab.ARCHIVE) refreshArchive()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 
     private fun renewTimerClaim(now: Long, activity: Boolean) {
         val content = readingTimerContent as? ReadingContent.Server ?: return
@@ -4546,7 +4803,7 @@ class AppViewModel(context: Context) {
         ).any { item -> _state.value.connectedAccount?.let(item::belongsTo) == true }
     }
 
-    private suspend fun runTimerTick() {
+    private suspend fun runTimerTick(forceSettleKeys: Set<String> = emptySet()) {
         val nowMs = System.currentTimeMillis()
         val uptimeSec = android.os.SystemClock.elapsedRealtime() / 1000.0
         if (readingTimer.isRunning && (!canRunAutomaticTimer() || readingTimer.pauseIfIdle(uptimeSec))) {
@@ -4555,7 +4812,21 @@ class AppViewModel(context: Context) {
 
         renewTimerClaim(nowMs, activity = false)
         checkpointActiveTimerDraft(uptimeSec)
-        val expired = loadStoredTimerDrafts().values.filter { it.expiresAt <= nowMs || it.atLimit }
+        val storedDrafts = loadStoredTimerDrafts()
+        val expired = storedDrafts.values.filter { entry ->
+            if (entry.expiresAt <= nowMs || entry.atLimit || entry.key in forceSettleKeys) {
+                return@filter true
+            }
+            if (entry.isDevice) {
+                val bookId = entry.key.removePrefix("reader.device.")
+                val currentRev = withContext(Dispatchers.IO) {
+                    vault.getBook(bookId, includeTrashed = true)?.contentRevision
+                }
+                currentRev != null && entry.draft.revisionId != currentRev
+            } else {
+                false
+            }
+        }
         var savedDeviceSession = false
         for (entry in expired) {
             // A server clear may finish while another book is being saved to SQLite.
@@ -4915,6 +5186,11 @@ class AppViewModel(context: Context) {
         } else {
             ensureTimerLoop()
         }
+    }
+
+    fun setReaderShowTimerPill(enabled: Boolean) {
+        prefs.saveReaderShowTimerPill(enabled)
+        _state.update { it.copy(readerShowTimerPill = enabled) }
     }
 
     fun setReaderSingleHandMode(enabled: Boolean) {
@@ -6071,16 +6347,48 @@ class AppViewModel(context: Context) {
             immediately = false,
             write = ::updateAccountFontOrder,
         )
+        for (kind in app.bookdock.android.model.ReaderThemeLibraryHelper.ALL_KINDS) {
+            readingOrderSync.resumeIfDue(
+                key = app.bookdock.android.data.ReadingOrderSync.key(account.scopeKey, kind),
+                immediately = false,
+                write = { ids -> reorderAccountThemes(kind, ids) },
+            )
+        }
+        readingOrderSync.resumeIfDue(
+            key = app.bookdock.android.data.ReadingOrderSync.key(account.scopeKey, app.bookdock.android.data.device.RuleResource.TOC.wire),
+            immediately = false,
+            write = { ids ->
+                val server = activeServer?.takeIf { it.account == account }
+                    ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+                val updated = server.reorderTocRules(ids)
+                readingRules.saveCatalogJson(
+                    app.bookdock.android.data.device.RuleResource.TOC,
+                    account,
+                    org.json.JSONArray().apply { updated.forEach { put(it.toJson()) } },
+                )
+            },
+        )
+        readingOrderSync.resumeIfDue(
+            key = app.bookdock.android.data.ReadingOrderSync.key(account.scopeKey, app.bookdock.android.data.device.RuleResource.REPLACEMENTS.wire),
+            immediately = false,
+            write = { ids ->
+                val server = activeServer?.takeIf { it.account == account }
+                    ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+                val updated = server.reorderReplacements(ids)
+                readingRules.saveCatalogJson(
+                    app.bookdock.android.data.device.RuleResource.REPLACEMENTS,
+                    account,
+                    org.json.JSONArray().apply { updated.forEach { put(it.toJson()) } },
+                )
+            },
+        )
     }
 
-    suspend fun uploadDeviceFont(localId: String): String = withContext(Dispatchers.IO) {
+    suspend fun copyDeviceFontToAccount(localId: String, account: ServerAccount): String = withContext(Dispatchers.IO) {
         val state = _state.value
-        val account = state.connectedAccount ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
         val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
-        val isOwner = state.accountProfile?.role == "owner"
-        val allowUpload = isOwner || (state.accountReaderTheme?.allowUserResourceUpload ?: true)
-        if (!allowUpload) {
-            throw ServerException.Api(403, "FORBIDDEN", "Reading resource uploads are disabled by the instance owner")
+        if (state.connectedAccount != account || server.account != account) {
+            throw ServerException.Api(403, "FORBIDDEN", null)
         }
         val font = readingResources.deviceFonts().firstOrNull { it.id == localId }
             ?: throw IOException("Font not found")
@@ -6088,15 +6396,6 @@ class AppViewModel(context: Context) {
         if (activeServer !== server || _state.value.connectedAccount != account) {
             throw ServerException.Api(403, "FORBIDDEN", null)
         }
-        readingResources.rememberFontUpload(
-            localId = localId,
-            reference = app.bookdock.android.data.device.AccountReadingResourceRef(
-                instance = account.instanceUrl,
-                userId = account.userId,
-                id = uploaded.id,
-            ),
-        )
-        prefs.replaceFontInOrder(localId, uploaded.id)
         val current = _state.value.accountReaderTheme ?: ReaderThemeSource()
         val updated = current.copy(
             availableFonts = (current.availableFonts + uploaded.id).distinct(),
@@ -6111,6 +6410,31 @@ class AppViewModel(context: Context) {
         prefs.saveAccountTheme(account, updated)
         _state.update { it.copy(accountReaderTheme = updated, readerThemeGeneration = it.readerThemeGeneration + 1) }
         uploaded.id
+    }
+
+    suspend fun uploadDeviceFont(localId: String): String = withContext(Dispatchers.IO) {
+        val state = _state.value
+        val account = state.connectedAccount ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        val isOwner = state.accountProfile?.role == "owner"
+        val allowUpload = isOwner || (state.accountReaderTheme?.allowUserResourceUpload ?: true)
+        if (!allowUpload) {
+            throw ServerException.Api(403, "FORBIDDEN", "Reading resource uploads are disabled by the instance owner")
+        }
+        val uploadedId = copyDeviceFontToAccount(localId, account)
+        if (activeServer !== server || _state.value.connectedAccount != account) {
+            throw ServerException.Api(403, "FORBIDDEN", null)
+        }
+        readingResources.rememberFontUpload(
+            localId = localId,
+            reference = app.bookdock.android.data.device.AccountReadingResourceRef(
+                instance = account.instanceUrl,
+                userId = account.userId,
+                id = uploadedId,
+            ),
+        )
+        prefs.replaceFontInOrder(localId, uploadedId)
+        uploadedId
     }
 
     suspend fun deleteFonts(ids: List<String>) = withContext(Dispatchers.IO) {
@@ -6247,12 +6571,546 @@ class AppViewModel(context: Context) {
         readingResources.exportFontsToShareFile(combined)
     }
 
+    // --- Reading Theme CRUD / Transfer / Package Import-Export (mirroring iOS ReadingScreen+Theme.swift) ---
+
+    fun hasUndoThemeDeletion(): Boolean {
+        val undo = lastThemeDeletion ?: return false
+        return !undo.isEmpty && undo.account == _state.value.connectedAccount
+    }
+
+    suspend fun loadThemeImageBytes(id: String): ByteArray? = withContext(Dispatchers.IO) {
+        loadReaderThemeResource(_state.value.connectedAccount, "image", id, cacheOnly = false)?.bytes
+    }
+
+    suspend fun importThemePackage(uri: Uri) {
+        app.bookdock.android.data.device.ThemePackageBridge.importPackage(
+            context = appContext,
+            uri = uri,
+            store = readingResources,
+            normalizeLegacy = { raw -> kotlinx.coroutines.runBlocking { themeCatalogBridge.normalizeThemeLibrary(raw) } },
+        )
+        notifyLocalFontsChanged()
+    }
+
+    suspend fun exportThemePackage(keys: Set<app.bookdock.android.model.ReaderResourceKey>?): File {
+        val state = _state.value
+        val account = state.connectedAccount
+        val server = activeServer
+        if (keys == null) {
+            return app.bookdock.android.data.device.ThemePackageBridge.exportPackage(
+                context = appContext,
+                store = readingResources,
+                keys = null,
+            ).first
+        }
+        val isOwner = state.accountProfile?.role == "owner"
+        if (keys.any { it.scope == app.bookdock.android.model.ReaderThemeResourceScope.INSTANCE } && !isOwner) {
+            throw ServerException.Api(403, "FORBIDDEN", null)
+        }
+        val accountTheme = state.accountReaderTheme
+        val defaultsRaw = runCatching { themeCatalogBridge.initialThemeLibrary() }.getOrNull()
+        val transfer = app.bookdock.android.model.ReaderThemeTransfer(
+            deviceRaw = readingResources.deviceThemes(),
+            accountRaw = accountTheme?.customThemes,
+            instanceRaw = accountTheme?.instanceThemes,
+            defaultsRaw = defaultsRaw,
+        )
+        keys.forEach(transfer::add)
+        return app.bookdock.android.data.device.ThemePackageBridge.exportPackage(
+            context = appContext,
+            store = readingResources,
+            keys = transfer.selection,
+            raw = app.bookdock.android.model.ReaderThemeLibraryHelper.canonicalJson(transfer.result),
+            server = server,
+            expectedAccount = account,
+        ).first
+    }
+
+    suspend fun saveThemePalette(draft: app.bookdock.android.model.ReaderPaletteDraft) {
+        saveThemeCard(
+            kind = "palettes",
+            id = draft.resourceId,
+            scope = draft.scope,
+            images = listOfNotNull(draft.wallpaper),
+        ) { library ->
+            app.bookdock.android.model.ReaderThemeLibraryHelper.upsertPalette(draft, library)
+        }
+    }
+
+    suspend fun saveThemeCssCard(draft: app.bookdock.android.model.ReaderCssCardDraft) {
+        saveThemeCard(
+            kind = "css",
+            id = draft.resourceId,
+            scope = draft.scope,
+            images = draft.assets,
+        ) { library ->
+            app.bookdock.android.model.ReaderThemeLibraryHelper.upsertCssCard(draft, library)
+        }
+    }
+
+    suspend fun saveThemeDefinition(draft: app.bookdock.android.model.ReaderDefinition) {
+        val fields = draft.fields()
+        val id = draft.resourceId
+        saveThemeCard(
+            kind = draft.kind,
+            id = id,
+            scope = draft.scope,
+            images = emptyList(),
+        ) { library ->
+            app.bookdock.android.model.ReaderThemeLibraryHelper.upsert(draft.kind, draft.originalId, id, fields, library)
+        }
+    }
+
+    suspend fun resetBuiltinTheme(kind: String, id: String, scope: app.bookdock.android.model.ReaderThemeResourceScope) {
+        val defaultsRaw = themeCatalogBridge.initialThemeLibrary()
+        val defaults = app.bookdock.android.model.ReaderThemeLibraryHelper.themeLibraryObject(defaultsRaw)
+        val original = app.bookdock.android.model.ReaderThemeLibraryHelper.findRecord(kind, id, defaults)
+            ?: throw IOException("Built-in resource unavailable")
+        saveThemeCard(kind, id, scope, emptyList()) { library ->
+            app.bookdock.android.model.ReaderThemeLibraryHelper.upsert(kind, id, id, original, library)
+        }
+    }
+
+    suspend fun copyThemeResource(
+        kind: String,
+        id: String,
+        preferred: app.bookdock.android.model.ReaderThemeResourceScope?,
+    ) {
+        val state = _state.value
+        val account = state.connectedAccount
+        val server = activeServer
+        val defaultsRaw = runCatching { themeCatalogBridge.initialThemeLibrary() }.getOrNull()
+        val accountTheme = state.accountReaderTheme
+        val transfer = app.bookdock.android.model.ReaderThemeTransfer(
+            deviceRaw = readingResources.deviceThemes(),
+            accountRaw = accountTheme?.customThemes,
+            instanceRaw = accountTheme?.instanceThemes,
+            defaultsRaw = defaultsRaw,
+        )
+        val builtin = kind in setOf("themes", "palettes") && id in app.bookdock.android.model.ReaderThemeLibraryHelper.builtInPaletteIDs
+        val defaultScope = if (account == null) {
+            app.bookdock.android.model.ReaderThemeResourceScope.DEVICE
+        } else {
+            app.bookdock.android.model.ReaderThemeResourceScope.ACCOUNT
+        }
+        val source = transfer.source(kind, id, preferred ?: if (builtin) defaultScope else null) ?: defaultScope
+        val destination = if (source == app.bookdock.android.model.ReaderThemeResourceScope.DEVICE) {
+            app.bookdock.android.model.ReaderThemeResourceScope.DEVICE
+        } else {
+            defaultScope
+        }
+        transfer.addPersonalCopy(app.bookdock.android.model.ReaderResourceKey(kind, id, source))
+        val fonts = if (destination == app.bookdock.android.model.ReaderThemeResourceScope.ACCOUNT && server != null && account != null) {
+            remoteThemeFonts(transfer.deviceFontIds(themeCatalogBridge::themeFontIds), server, account)
+        } else {
+            emptyMap()
+        }
+        val uploads = app.bookdock.android.model.ThemeUploads(account)
+        try {
+            val remapped = transfer.prepareImages(
+                scope = destination,
+                fonts = fonts,
+                copying = true,
+                remapCss = themeCatalogBridge::remapThemeCss,
+            )
+            for ((originalId, copyId) in remapped) {
+                if (_state.value.connectedAccount != account) throw ServerException.Api(403, "FORBIDDEN", null)
+                val bytes = loadThemeImageBytes(originalId) ?: throw IOException("Missing image: $originalId")
+                val mime = app.bookdock.android.data.device.ReadingResourcesStore.detectImageMime(bytes)
+                    ?: throw IOException("Unsupported image format")
+                persistThemeImages(
+                    listOf(app.bookdock.android.model.ReaderImageRef(id = copyId, name = copyId, data = bytes, mime = mime)),
+                    destination,
+                    uploads,
+                )
+            }
+            if (_state.value.connectedAccount != account) throw ServerException.Api(403, "FORBIDDEN", null)
+            if (destination == app.bookdock.android.model.ReaderThemeResourceScope.DEVICE) {
+                readingResources.editDeviceThemes { library ->
+                    transfer.writePersonalCopy(library)
+                    library
+                }
+                notifyLocalFontsChanged()
+            } else {
+                val activeSrv = server ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+                val updatedCustom = activeSrv.editAccountThemes(
+                    expectedAccount = account,
+                    uploads = uploads,
+                    defaultsRaw = defaultsRaw,
+                ) { library ->
+                    transfer.writePersonalCopy(library)
+                }
+                applyUpdatedAccountCustomThemes(activeSrv, account!!, updatedCustom)
+                refreshAccountReaderTheme(activeSrv, account)
+            }
+        } catch (e: Exception) {
+            server?.let { srv -> uploads.rollback(srv::deleteThemeAsset) { srv.account } }
+            throw e
+        }
+    }
+
+    private suspend fun saveThemeCard(
+        kind: String,
+        id: String,
+        scope: app.bookdock.android.model.ReaderThemeResourceScope,
+        images: List<app.bookdock.android.model.ReaderImageRef>,
+        edit: (JSONObject) -> Unit,
+    ) {
+        if (scope == app.bookdock.android.model.ReaderThemeResourceScope.DEVICE) {
+            persistThemeImages(images, app.bookdock.android.model.ReaderThemeResourceScope.DEVICE, null)
+            readingResources.editDeviceThemes { library ->
+                edit(library)
+                library
+            }
+            notifyLocalFontsChanged()
+            return
+        }
+        val state = _state.value
+        val account = state.connectedAccount ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        val apiKind = app.bookdock.android.model.ReaderThemeTransfer.KINDS[kind]
+            ?: throw ServerException.InvalidResponse("invalid_theme_kind")
+        val isOwner = state.accountProfile?.role == "owner"
+        val defaultsRaw = runCatching { themeCatalogBridge.initialThemeLibrary() }.getOrNull()
+        val accountTheme = state.accountReaderTheme
+        val transfer = app.bookdock.android.model.ReaderThemeTransfer(
+            deviceRaw = readingResources.deviceThemes(),
+            accountRaw = accountTheme?.customThemes,
+            instanceRaw = accountTheme?.instanceThemes,
+            defaultsRaw = defaultsRaw,
+        )
+        val builtin = kind in setOf("themes", "palettes") && id in app.bookdock.android.model.ReaderThemeLibraryHelper.builtInPaletteIDs
+        val source = if (builtin) app.bookdock.android.model.ReaderThemeResourceScope.ACCOUNT
+        else transfer.source(kind, id) ?: app.bookdock.android.model.ReaderThemeResourceScope.ACCOUNT
+        val publish = scope == app.bookdock.android.model.ReaderThemeResourceScope.INSTANCE
+        if (publish || source == app.bookdock.android.model.ReaderThemeResourceScope.INSTANCE) {
+            if (builtin || !isOwner) throw ServerException.Api(403, "FORBIDDEN", null)
+        }
+        if (source == app.bookdock.android.model.ReaderThemeResourceScope.DEVICE &&
+            (transfer.contains(kind, id, app.bookdock.android.model.ReaderThemeResourceScope.ACCOUNT) ||
+                transfer.contains(kind, id, app.bookdock.android.model.ReaderThemeResourceScope.INSTANCE))
+        ) {
+            throw ServerException.Api(409, "CONFLICT", null)
+        }
+        val raw = when (source) {
+            app.bookdock.android.model.ReaderThemeResourceScope.DEVICE -> readingResources.deviceThemes()
+            app.bookdock.android.model.ReaderThemeResourceScope.ACCOUNT -> accountTheme?.customThemes
+            app.bookdock.android.model.ReaderThemeResourceScope.INSTANCE ->
+                app.bookdock.android.model.ReaderThemeLibraryHelper.instanceThemeLibrary(accountTheme?.instanceThemes)
+        }
+        val library = app.bookdock.android.model.ReaderThemeLibraryHelper.themeLibraryObject(raw)
+        val original = app.bookdock.android.model.ReaderThemeLibraryHelper.findRecord(kind, id, library)
+        fun checkDeviceSource(current: JSONObject) {
+            val prior = app.bookdock.android.model.ReaderThemeLibraryHelper.findRecord(kind, id, current)
+            if (prior == null || original == null ||
+                !app.bookdock.android.model.ReaderThemeLibraryHelper.jsonEqual(prior, original)
+            ) {
+                throw ServerException.Api(409, "CONFLICT", null)
+            }
+        }
+        edit(library)
+        val edited = app.bookdock.android.model.ReaderThemeLibraryHelper.findRecord(kind, id, library)
+            ?: throw IOException("Invalid theme record")
+        val root = app.bookdock.android.model.ReaderResourceKey(kind, id, source)
+        transfer.add(root, edited = edited)
+
+        val uploads = app.bookdock.android.model.ThemeUploads(account)
+        try {
+            val freshIds = images.filter { it.data != null }.map { it.id }.toSet()
+            val fonts = remoteThemeFonts(transfer.deviceFontIds(themeCatalogBridge::themeFontIds), server, account)
+            val remapped = transfer.prepareImages(
+                scope = app.bookdock.android.model.ReaderThemeResourceScope.ACCOUNT,
+                fonts = fonts,
+                fresh = freshIds,
+                remapCss = themeCatalogBridge::remapThemeCss,
+            )
+            for ((localId, remoteId) in remapped) {
+                val draftImg = images.firstOrNull { it.id == localId }?.data
+                val bytes = draftImg ?: loadThemeImageBytes(localId) ?: throw IOException("Missing image: $localId")
+                val mime = app.bookdock.android.data.device.ReadingResourcesStore.detectImageMime(bytes)
+                    ?: throw IOException("Unsupported image format")
+                if (activeServer !== server || _state.value.connectedAccount != account) {
+                    throw ServerException.Api(403, "FORBIDDEN", null)
+                }
+                persistThemeImages(
+                    listOf(app.bookdock.android.model.ReaderImageRef(id = remoteId, name = remoteId, data = bytes, mime = mime)),
+                    app.bookdock.android.model.ReaderThemeResourceScope.ACCOUNT,
+                    uploads,
+                )
+            }
+            if (activeServer !== server || _state.value.connectedAccount != account) {
+                throw ServerException.Api(403, "FORBIDDEN", null)
+            }
+            server.editAccountThemes(
+                expectedAccount = account,
+                publishing = if (publish) transfer.publicationPayload() else null,
+                uploads = uploads,
+                defaultsRaw = defaultsRaw,
+            ) { current ->
+                if (source == app.bookdock.android.model.ReaderThemeResourceScope.DEVICE) {
+                    checkDeviceSource(app.bookdock.android.model.ReaderThemeLibraryHelper.themeLibraryObject(readingResources.deviceThemes()))
+                }
+                transfer.writePersonal(current, root, publishing = publish)
+            }
+            if (activeServer !== server || _state.value.connectedAccount != account) {
+                throw ServerException.Api(403, "FORBIDDEN", null)
+            }
+            if (source == app.bookdock.android.model.ReaderThemeResourceScope.INSTANCE && !publish) {
+                server.deleteInstanceThemeItem(apiKind, id)
+            }
+            if (source == app.bookdock.android.model.ReaderThemeResourceScope.DEVICE) {
+                try {
+                    readingResources.editDeviceThemes { current ->
+                        checkDeviceSource(current)
+                        val arr = current.optJSONArray(kind) ?: org.json.JSONArray()
+                        val kept = org.json.JSONArray()
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            if (item.optString("id") != id) kept.put(item)
+                        }
+                        current.put(kind, kept)
+                        current
+                    }
+                } catch (_: Exception) {
+                    if (publish) {
+                        showToast(localizedContext.getString(R.string.reader_theme_published_kept_local))
+                    }
+                }
+            }
+            refreshAccountReaderTheme(server, account)
+        } catch (e: Exception) {
+            uploads.rollback(server::deleteThemeAsset) { server.account }
+            if (activeServer === server && _state.value.connectedAccount == account) {
+                refreshAccountReaderTheme(server, account)
+            }
+            throw e
+        }
+    }
+
+    private suspend fun persistThemeImages(
+        images: List<app.bookdock.android.model.ReaderImageRef>,
+        scope: app.bookdock.android.model.ReaderThemeResourceScope,
+        uploads: app.bookdock.android.model.ThemeUploads?,
+    ) = withContext(Dispatchers.IO) {
+        val account = _state.value.connectedAccount
+        val server = activeServer
+        for (image in images) {
+            val bytes = image.data ?: continue
+            if (scope == app.bookdock.android.model.ReaderThemeResourceScope.DEVICE) {
+                readingResources.saveThemeImage(image.id, bytes)
+            } else {
+                val activeSrv = server ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+                if (uploads == null || account == null || activeSrv.account != account || uploads.account != account) {
+                    throw ServerException.Api(401, "UNAUTHORIZED", null)
+                }
+                val mime = image.mime
+                    ?: app.bookdock.android.data.device.ReadingResourcesStore.detectImageMime(bytes)
+                    ?: throw IOException("Unsupported image format")
+                val temp = File.createTempFile("theme-asset-", ".tmp", appContext.cacheDir)
+                try {
+                    temp.writeBytes(bytes)
+                    val uploadedId = activeSrv.uploadThemeAsset(temp, mime, image.id, image.name)
+                    if (uploadedId != image.id) throw ServerException.InvalidResponse("uploaded_asset_mismatch")
+                    uploads.ids.add(uploadedId)
+                } finally {
+                    temp.delete()
+                }
+            }
+        }
+    }
+
+    private suspend fun remoteThemeFonts(
+        ids: Set<String>,
+        server: BookDockServer,
+        account: ServerAccount,
+    ): Map<String, String> {
+        if (ids.isEmpty()) return emptyMap()
+        if (server.account != account) throw ServerException.Api(403, "FORBIDDEN", null)
+        val entries = readingResources.fontEntries()
+        val mapped = mutableMapOf<String, String>()
+        val toUpload = mutableListOf<String>()
+        for (id in ids) {
+            val ref = entries.firstOrNull { it.id == id }?.accountResource
+            if (ref != null) {
+                if (!ref.matches(account)) throw IOException("Font belongs to another account")
+                mapped[id] = ref.id
+            } else {
+                toUpload.add(id)
+            }
+        }
+        val state = _state.value
+        val isOwner = state.accountProfile?.role == "owner"
+        val allowUpload = isOwner || (state.accountReaderTheme?.allowUserResourceUpload ?: true)
+        if (toUpload.isNotEmpty() && !allowUpload) {
+            throw ServerException.Api(403, "FORBIDDEN", "Reading resource uploads are disabled by the instance owner")
+        }
+        for (id in toUpload) {
+            mapped[id] = copyDeviceFontToAccount(id, account)
+        }
+        return mapped
+    }
+
+    suspend fun deleteThemeCards(keys: Set<app.bookdock.android.model.ReaderResourceKey>) {
+        val shared = keys.filter { it.scope == app.bookdock.android.model.ReaderThemeResourceScope.INSTANCE }.toSet()
+        val remote = keys.filter { it.scope == app.bookdock.android.model.ReaderThemeResourceScope.ACCOUNT }.toSet()
+        val local = keys.filter { it.scope == app.bookdock.android.model.ReaderThemeResourceScope.DEVICE }.toSet()
+        val needsServer = shared.isNotEmpty() || remote.isNotEmpty()
+        val state = _state.value
+        val account = state.connectedAccount
+        val server = activeServer
+        val isOwner = state.accountProfile?.role == "owner"
+        val undo = app.bookdock.android.model.ReaderThemeDeletion(account)
+        try {
+            if (needsServer) {
+                if (server == null || account == null) throw ServerException.Api(401, "UNAUTHORIZED", null)
+                val instance = if (shared.isEmpty()) JSONObject() else server.currentInstanceThemes()
+                for (key in shared) {
+                    val apiKind = app.bookdock.android.model.ReaderThemeTransfer.KINDS[key.kind]
+                    val card = app.bookdock.android.model.ReaderThemeLibraryHelper.findRecord(key.kind, key.id, instance)
+                    if (server.account != account || !isOwner || apiKind == null || card == null) {
+                        throw ServerException.Api(403, "FORBIDDEN", null)
+                    }
+                    server.deleteInstanceThemeItem(apiKind, key.id)
+                    undo.shared.add(
+                        JSONObject()
+                            .put("kind", apiKind)
+                            .put("itemId", key.id)
+                            .put("payload", app.bookdock.android.model.ReaderThemeLibraryHelper.deepCopyJsonObject(card)),
+                    )
+                }
+                if (remote.isNotEmpty()) {
+                    var change: app.bookdock.android.model.ReaderThemeDeletion.Change? = null
+                    server.editAccountThemes(expectedAccount = account) { library ->
+                        val before = app.bookdock.android.model.ReaderThemeLibraryHelper.deepCopyJsonObject(library)
+                        app.bookdock.android.model.ReaderThemeLibraryHelper.removeCards(remote, library)
+                        change = app.bookdock.android.model.ReaderThemeDeletion.Change(
+                            before = before,
+                            after = app.bookdock.android.model.ReaderThemeLibraryHelper.deepCopyJsonObject(library),
+                        )
+                    }
+                    undo.personal = change
+                }
+            }
+            if (local.isNotEmpty()) {
+                var change: app.bookdock.android.model.ReaderThemeDeletion.Change? = null
+                readingResources.editDeviceThemes { library ->
+                    val before = app.bookdock.android.model.ReaderThemeLibraryHelper.deepCopyJsonObject(library)
+                    app.bookdock.android.model.ReaderThemeLibraryHelper.removeCards(local, library)
+                    change = app.bookdock.android.model.ReaderThemeDeletion.Change(
+                        before = before,
+                        after = app.bookdock.android.model.ReaderThemeLibraryHelper.deepCopyJsonObject(library),
+                    )
+                    library
+                }
+                undo.device = change
+            }
+        } catch (e: Exception) {
+            if (needsServer && server != null && account != null) {
+                runCatching { refreshAccountReaderTheme(server, account) }
+            }
+            throw e
+        } finally {
+            if (!undo.isEmpty && _state.value.connectedAccount == account) {
+                lastThemeDeletion = undo
+            }
+        }
+        if (needsServer && server != null && account != null) {
+            refreshAccountReaderTheme(server, account)
+        } else {
+            notifyLocalFontsChanged()
+        }
+    }
+
+    suspend fun undoThemeDeletion() {
+        val undo = lastThemeDeletion ?: throw ServerException.Api(403, "FORBIDDEN", null)
+        val state = _state.value
+        if (undo.account != state.connectedAccount) throw ServerException.Api(403, "FORBIDDEN", null)
+        val remote = undo.shared.isNotEmpty() || undo.personal != null
+        val server = activeServer
+        val account = undo.account
+        val isOwner = state.accountProfile?.role == "owner"
+        try {
+            if (remote) {
+                if (server == null || account == null) throw ServerException.Api(401, "UNAUTHORIZED", null)
+                if (undo.shared.isNotEmpty()) {
+                    if (!isOwner) throw ServerException.Api(403, "FORBIDDEN", null)
+                    val current = server.currentInstanceThemes()
+                    if (server.account != account) throw ServerException.Api(403, "FORBIDDEN", null)
+                    for (item in undo.shared) {
+                        val libKind = app.bookdock.android.model.ReaderThemeTransfer.apiKindToLibraryKind(item.optString("kind"))
+                        val id = item.optString("itemId")
+                        if (libKind == null || app.bookdock.android.model.ReaderThemeLibraryHelper.findRecord(libKind, id, current) != null) {
+                            throw ServerException.Api(409, "CONFLICT", null)
+                        }
+                    }
+                    server.publishInstanceThemes(undo.shared)
+                    undo.shared.clear()
+                }
+                undo.personal?.let { change ->
+                    server.editAccountThemes(expectedAccount = account) { library ->
+                        val restored = change.restore(library)
+                        val keys = library.keys().asSequence().toList()
+                        keys.forEach { library.remove(it) }
+                        restored.keys().forEach { k -> library.put(k, restored.get(k)) }
+                    }
+                    undo.personal = null
+                }
+            }
+            undo.device?.let { change ->
+                readingResources.editDeviceThemes { library -> change.restore(library) }
+                undo.device = null
+            }
+        } catch (e: Exception) {
+            if (remote && server != null && account != null) {
+                runCatching { refreshAccountReaderTheme(server, account) }
+            }
+            throw e
+        } finally {
+            if (undo.account == _state.value.connectedAccount) {
+                lastThemeDeletion = if (undo.isEmpty) null else undo
+            }
+        }
+        if (remote && server != null && account != null) {
+            refreshAccountReaderTheme(server, account)
+        } else {
+            notifyLocalFontsChanged()
+        }
+    }
+
+    suspend fun reorderAccountThemes(kind: String, ids: List<String>) {
+        val state = _state.value
+        val account = state.connectedAccount ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        val defaultsRaw = runCatching { themeCatalogBridge.initialThemeLibrary() }.getOrNull()
+        server.updateThemeOrder(kind, ids, account, defaultsRaw)
+        if (activeServer === server && _state.value.connectedAccount == account) {
+            refreshAccountReaderTheme(server, account)
+        }
+    }
+
+    private fun applyUpdatedAccountCustomThemes(server: BookDockServer, account: ServerAccount, updated: String) {
+        if (activeServer !== server || _state.value.connectedAccount != account) return
+        val current = _state.value.accountReaderTheme ?: ReaderThemeSource()
+        val next = current.copy(customThemes = updated)
+        prefs.saveAccountTheme(account, next)
+        _state.update { it.copy(accountReaderTheme = next, readerThemeGeneration = it.readerThemeGeneration + 1) }
+    }
+
     suspend fun loadReaderThemeResource(
         account: ServerAccount?, kind: String, id: String, cacheOnly: Boolean,
     ): PublicationEntryBytes? = withContext(Dispatchers.IO) {
         if (kind !in setOf("font", "image") ||
             !Regex("[A-Za-z0-9_-]{1,100}").matches(id)
         ) return@withContext null
+        // Check in-memory trial images first so trial wallpapers/CSS assets resolve immediately.
+        if (kind == "image") {
+            trialImages[id]?.let { return@withContext it }
+            if (id.startsWith("device-")) {
+                return@withContext readingResources.readThemeImage(id)?.let { (mime, bytes) ->
+                    PublicationEntryBytes(mime, bytes)
+                }
+            }
+        }
         // Device-imported fonts and downloaded built-in fonts work offline and signed out.
         if (kind == "font") {
             readingResources.readFontResource(id)?.let { (mime, bytes) ->
@@ -6448,6 +7306,8 @@ class AppViewModel(context: Context) {
         beginUploadState(uploadId, deviceBookId)
         val job = scope.launch {
             try {
+                // Settle any expired automatic timer drafts before capturing the migration digest.
+                timerSettlement.withLock { runTimerTick() }
                 val result = bookTransfer.migrate(
                     bookId = deviceBookId,
                     server = server,
@@ -6506,6 +7366,10 @@ class AppViewModel(context: Context) {
                     ),
                 )
                 refreshServerState(userInitiated = false)
+                if (result.removedDeviceCopy) {
+                    invalidateArchiveReads()
+                    if (rootTab == RootTab.ARCHIVE) refreshArchive()
+                }
             } catch (_: kotlinx.coroutines.CancellationException) {
                 finishUploadState(uploadId, showCompleted = false)
                 scope.launch { reloadDeviceBooks() }
@@ -6644,6 +7508,7 @@ class AppViewModel(context: Context) {
 
     private fun formatTransferError(error: Throwable): String = when (error) {
         is TransferException.Busy -> localizedContext.getString(R.string.upload_book_busy)
+        is TransferException.AutomaticReadingPending -> localizedContext.getString(R.string.upload_book_automatic_pending)
         is TransferException.TooManyIdeaImages -> localizedContext.getString(R.string.upload_book_too_many_images)
         is TransferException.PayloadTooLarge -> localizedContext.getString(R.string.upload_book_too_large)
         is TransferException.MissingFile -> localizedContext.getString(R.string.upload_book_missing_file)
@@ -6703,6 +7568,7 @@ class AppViewModel(context: Context) {
             else localizedContext.getString(R.string.error_invalid_response)
         }
         is ServerException.SyncUnsupported -> localizedContext.getString(R.string.error_sync_unsupported)
+        is ServerException.ThemePublicationUnsupported -> localizedContext.getString(R.string.reader_theme_publication_unsupported)
         is ServerException.Transport -> localizedContext.getString(R.string.error_network)
         is ServerException.Api -> when {
             isLogin && error.httpStatus in setOf(400, 401) -> localizedContext.getString(R.string.error_login_failed)

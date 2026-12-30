@@ -8,7 +8,9 @@ import app.bookdock.android.model.DeviceBookMetadata
 import app.bookdock.android.model.ReaderMark
 import app.bookdock.android.model.ReaderMarkType
 import app.bookdock.android.model.ReaderReadStatus
+import app.bookdock.android.model.ReadingCompletion
 import app.bookdock.android.model.ReadingProgress
+import app.bookdock.android.model.ReadingSession
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerBook
 import app.bookdock.android.model.sha256Hex
@@ -34,6 +36,7 @@ import java.util.UUID
 
 sealed class TransferException(message: String) : IOException(message) {
     class Busy : TransferException("transfer_busy")
+    class AutomaticReadingPending : TransferException("automatic_reading_pending")
     class TooManyIdeaImages : TransferException("too_many_idea_images")
     class PayloadTooLarge : TransferException("transfer_payload_too_large")
     class MissingFile(detail: String) : TransferException(detail)
@@ -53,7 +56,11 @@ interface TransferSource {
     fun imageFile(bookId: String, imageId: String): File
     fun getProgress(bookId: String, revisionId: String): ReadingProgress?
     fun listMarks(bookId: String): List<ReaderMark>
+    fun listReadingSessions(bookId: String): List<ReadingSession>
+    fun listReadingCompletions(bookId: String): List<ReadingCompletion>
+    fun hasPendingAutomaticDraft(bookId: String): Boolean
     fun loadMembership(bookId: String): DeviceCatalogMembership?
+    fun loadDeviceRules(): app.bookdock.android.data.device.DeviceRules = app.bookdock.android.data.device.DeviceRules()
     fun purgeAfterMigration(bookId: String)
     fun purgeDuplicate(bookId: String)
 }
@@ -61,6 +68,8 @@ interface TransferSource {
 class DeviceVaultTransferSource(
     private val vault: DeviceVaultDatabase,
     private val deviceCatalog: DeviceCatalogStore,
+    private val hasPendingDraft: (String) -> Boolean = { false },
+    private val rulesProvider: () -> app.bookdock.android.data.device.DeviceRules = { app.bookdock.android.data.device.DeviceRules() },
 ) : TransferSource {
     override fun getBook(bookId: String, includeTrashed: Boolean): DeviceBook? =
         vault.getBook(bookId, includeTrashed = includeTrashed)
@@ -74,7 +83,7 @@ class DeviceVaultTransferSource(
 
     override fun coverFile(book: DeviceBook): File = vault.coverFile(book.id)
 
-    override fun txtFactsFile(book: DeviceBook): File = File(vault.bookDirectory(book.id), "txt.json")
+    override fun txtFactsFile(book: DeviceBook): File = vault.txtFactsFile(book)
 
     override fun imageFile(bookId: String, imageId: String): File =
         File(vault.imageDirectory(bookId), UUID.fromString(imageId).toString())
@@ -84,8 +93,16 @@ class DeviceVaultTransferSource(
 
     override fun listMarks(bookId: String): List<ReaderMark> = vault.listMarks(bookId)
 
+    override fun listReadingSessions(bookId: String): List<ReadingSession> = vault.listReadingSessions(bookId)
+
+    override fun listReadingCompletions(bookId: String): List<ReadingCompletion> = vault.listReadingCompletions(bookId)
+
+    override fun hasPendingAutomaticDraft(bookId: String): Boolean = hasPendingDraft(bookId)
+
     override fun loadMembership(bookId: String): DeviceCatalogMembership? =
         deviceCatalog.load().membership[bookId]
+
+    override fun loadDeviceRules(): app.bookdock.android.data.device.DeviceRules = rulesProvider()
 
     override fun purgeAfterMigration(bookId: String) = purge(bookId, clearReadingData = true)
 
@@ -232,7 +249,14 @@ class BookTransfer(
         val requestId = previous?.requestId ?: UUID.randomUUID().toString()
         val progress = source.getProgress(bookId, book.contentRevision)
         val marks = source.listMarks(bookId)
+        val sessions = source.listReadingSessions(bookId)
+        val completions = source.listReadingCompletions(bookId)
+        val pendingDraft = source.hasPendingAutomaticDraft(bookId)
         val membership = source.loadMembership(bookId)
+
+        if (previous == null && pendingDraft) {
+            throw TransferException.AutomaticReadingPending()
+        }
 
         var noteImages: List<ValidatedImage> = emptyList()
         var uploadPayloadString: String? = null
@@ -248,9 +272,13 @@ class BookTransfer(
                     book = book,
                     progress = progress,
                     marks = marks,
+                    sessions = sessions,
+                    completions = completions,
                     membership = membership,
                     txtFactsFile = if (format == "txt") source.txtFactsFile(book) else null,
                     requestId = requestId,
+                    deviceRules = source.loadDeviceRules(),
+                    account = account,
                 )
                 val sHash = sha256File(sourceFile)
                 val cHash = if (hasCover) sha256File(coverFile) else null
@@ -258,7 +286,7 @@ class BookTransfer(
             }.getOrNull()
             digest = currentDigest
             entry = previous
-            if (currentDigest == null || entry.digest != currentDigest || !removeDeviceCopy) {
+            if (currentDigest == null || entry.digest != currentDigest || pendingDraft || !removeDeviceCopy) {
                 entry = entry.copy(preserveDeviceCopy = true)
             }
         } else {
@@ -267,9 +295,13 @@ class BookTransfer(
                 book = book,
                 progress = progress,
                 marks = marks,
+                sessions = sessions,
+                completions = completions,
                 membership = membership,
                 txtFactsFile = if (format == "txt") source.txtFactsFile(book) else null,
                 requestId = requestId,
+                deviceRules = source.loadDeviceRules(),
+                account = account,
             )
             val serializedPayload = payloadJson.toString()
             if (serializedPayload.toByteArray(Charsets.UTF_8).size > MAX_PAYLOAD_BYTES) {
@@ -282,7 +314,7 @@ class BookTransfer(
             digest = computedDigest
 
             entry = previous ?: JournalEntry(requestId = requestId, digest = computedDigest)
-            if (entry.digest != computedDigest || !removeDeviceCopy) {
+            if (entry.digest != computedDigest || pendingDraft || !removeDeviceCopy) {
                 entry = entry.copy(preserveDeviceCopy = true)
             }
 
@@ -387,14 +419,21 @@ class BookTransfer(
             } else {
                 val latestProgress = source.getProgress(bookId, latest.contentRevision)
                 val latestMarks = source.listMarks(bookId)
+                val latestSessions = source.listReadingSessions(bookId)
+                val latestCompletions = source.listReadingCompletions(bookId)
+                val latestPendingDraft = source.hasPendingAutomaticDraft(bookId)
                 val latestMembership = source.loadMembership(bookId)
                 val latestPayload = buildPayload(
                     book = latest,
                     progress = latestProgress,
                     marks = latestMarks,
+                    sessions = latestSessions,
+                    completions = latestCompletions,
                     membership = latestMembership,
                     txtFactsFile = if (latest.format.equals("txt", ignoreCase = true)) source.txtFactsFile(latest) else null,
                     requestId = requestId,
+                    deviceRules = source.loadDeviceRules(),
+                    account = account,
                 )
                 val latestDigest = snapshotDigest(
                     latestPayload,
@@ -402,7 +441,7 @@ class BookTransfer(
                     if (latestHasCover) sha256File(latestCoverFile) else null,
                     validateNoteImages(bookId, latestMarks),
                 )
-                latestDigest == digest && latest == book && latestMembership == membership
+                !latestPendingDraft && latestDigest == digest && latest == book && latestMembership == membership
             }
         } catch (_: Exception) {
             false
@@ -424,8 +463,12 @@ class BookTransfer(
         }
         var removed = false
         if (unchanged && server.account == account && currentCoroutineContext().isActive && canPurge() &&
+            !source.hasPendingAutomaticDraft(bookId) &&
             source.getBook(bookId, includeTrashed = true) == book && source.loadMembership(bookId) == membership &&
-            source.listMarks(bookId) == marks && source.getProgress(bookId, book.contentRevision) == progress
+            source.listMarks(bookId) == marks &&
+            source.listReadingSessions(bookId) == sessions &&
+            source.listReadingCompletions(bookId) == completions &&
+            source.getProgress(bookId, book.contentRevision) == progress
         ) {
             source.purgeAfterMigration(bookId)
             removed = true
@@ -550,6 +593,11 @@ class BookTransfer(
         const val MAX_IMAGES_TOTAL = 500
         const val MAX_IMAGE_BYTES = 5L * 1024L * 1024L
         const val MAX_NOTES = 20_000
+        const val MAX_SESSIONS = 50_000
+        const val MAX_COMPLETIONS = 500
+        const val MAX_SESSION_DURATION_SECONDS = 86_400
+        const val MAX_FRAGMENTS_PER_SESSION = 10_000
+        const val MAX_COVERAGE_PER_SESSION = 10_000
         const val MAX_CFI_LENGTH = 2_000
         const val MAX_BOOKMARK_TITLE_UTF16 = 500
         const val MAX_BOOKMARK_CONTEXT_LENGTH = 2_000
@@ -559,6 +607,8 @@ class BookTransfer(
             "stone", "sage", "slate", "amber", "rose", "teal", "sky", "violet", "orange", "zinc",
         )
         private val VALID_HIGHLIGHT_STYLES = setOf("underline", "squiggly", "highlight")
+        private val VALID_SESSION_SOURCES = setOf("auto", "manual", "retroactive", "legacy")
+        private val ISO_DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
 
         internal fun buildPayload(
             book: DeviceBook,
@@ -567,9 +617,19 @@ class BookTransfer(
             membership: DeviceCatalogMembership?,
             txtFactsFile: File?,
             requestId: String,
+            sessions: List<ReadingSession> = emptyList(),
+            completions: List<ReadingCompletion> = emptyList(),
+            deviceRules: app.bookdock.android.data.device.DeviceRules = app.bookdock.android.data.device.DeviceRules(),
+            account: ServerAccount? = null,
         ): JSONObject {
             if (marks.size > MAX_NOTES) {
                 throw TransferException.InvalidData("too_many_notes")
+            }
+            if (sessions.size > MAX_SESSIONS) {
+                throw TransferException.InvalidData("too_many_sessions")
+            }
+            if (completions.size > MAX_COMPLETIONS) {
+                throw TransferException.InvalidData("too_many_completions")
             }
             val title = book.title.trim().take(500)
             if (title.isEmpty()) throw TransferException.InvalidData("missing_title")
@@ -648,16 +708,122 @@ class BookTransfer(
                 notesArr.put(encodeNote(mark, revision, createdAt))
             }
 
+            val sessionsArr = JSONArray()
+            for (session in sessions.sortedBy { it.id }) {
+                sessionsArr.put(encodeSession(session))
+            }
+
+            val completionsArr = JSONArray()
+            for (completion in completions.sortedWith(compareBy<ReadingCompletion> { it.completedAt }.thenBy { it.createdAt })) {
+                completionsArr.put(
+                    JSONObject()
+                        .put("completedAt", completion.completedAt.coerceAtLeast(0L))
+                        .put("createdAt", completion.createdAt.coerceAtLeast(0L)),
+                )
+            }
+
+            val pointRulesArr = JSONArray()
+            for (rule in deviceRules.replacements) {
+                if (rule.matchType != "point") continue
+                if (!rule.bookId.equals(book.id, ignoreCase = true)) continue
+                val href = rule.spineHref ?: continue
+                val offset = rule.textOffset ?: continue
+                val original = rule.originalText ?: continue
+                pointRulesArr.put(
+                    JSONObject()
+                        .put("name", rule.name ?: JSONObject.NULL)
+                        .put("group", rule.group ?: JSONObject.NULL)
+                        .put("replacement", rule.replacement ?: "")
+                        .put("spineHref", href)
+                        .put("textOffset", offset)
+                        .put("originalText", original)
+                        .put("contentId", rule.revisionId ?: JSONObject.NULL)
+                        .put("enabled", rule.enabled)
+                        .put("relocation", if (rule.revisionId == revision) "ok" else "unresolved")
+                        .put("createdAt", createdAt)
+                        .put("updatedAt", createdAt),
+                )
+            }
+            val deviceRuleIds = deviceRules.replacements.map { it.id }.toSet()
+            val otherAccountRuleIds = if (account == null) {
+                emptySet()
+            } else {
+                deviceRules.uploadedReplacements.values
+                    .filterNot { it.matches(account) }
+                    .map { it.id }
+                    .toSet()
+            }
+            val bookKey = "reader.device.${book.id}"
+            val overridesJson = JSONObject()
+            deviceRules.overrides[bookKey]?.forEach { (ruleId, enabled) ->
+                if (ruleId !in deviceRuleIds && ruleId !in otherAccountRuleIds) {
+                    overridesJson.put(ruleId, enabled)
+                }
+            }
+
             return JSONObject().apply {
                 put("requestId", requestId)
                 put("book", bookJson)
                 put("state", stateJson)
                 put("notes", notesArr)
-                // Android does not yet persist local sessions, completions, reviews, or replacement point rules.
-                put("sessions", JSONArray())
-                put("completions", JSONArray())
-                put("pointRules", JSONArray())
-                put("replacementOverrides", JSONObject())
+                put("sessions", sessionsArr)
+                put("completions", completionsArr)
+                put("pointRules", pointRulesArr)
+                put("replacementOverrides", overridesJson)
+            }
+        }
+
+        internal fun encodeSession(session: ReadingSession): JSONObject {
+            if (session.durationSeconds <= 0 || session.durationSeconds > MAX_SESSION_DURATION_SECONDS) {
+                throw TransferException.InvalidData("invalid_session_duration")
+            }
+            if (!ISO_DATE_REGEX.matches(session.date)) {
+                throw TransferException.InvalidData("invalid_session_date")
+            }
+            if (session.fragments.size > MAX_FRAGMENTS_PER_SESSION) {
+                throw TransferException.InvalidData("too_many_session_fragments")
+            }
+            if (session.coverage.size > MAX_COVERAGE_PER_SESSION) {
+                throw TransferException.InvalidData("too_many_session_coverage")
+            }
+            val startCfi = session.startCfi
+            if (startCfi != null && startCfi.length > MAX_CFI_LENGTH) {
+                throw TransferException.InvalidData("session_cfi_too_long")
+            }
+            val endCfi = session.endCfi
+            if (endCfi != null && endCfi.length > MAX_CFI_LENGTH) {
+                throw TransferException.InvalidData("session_cfi_too_long")
+            }
+            val source = session.source.takeIf { it in VALID_SESSION_SOURCES } ?: "manual"
+            val fragmentsArr = JSONArray().apply {
+                session.fragments.forEach { fragment ->
+                    if (fragment.startedAt >= 0L && fragment.endedAt > fragment.startedAt) {
+                        put(fragment.toJson())
+                    }
+                }
+            }
+            val coverageArr = JSONArray().apply {
+                session.coverage.forEach { (start, end) ->
+                    if (start.isFinite() && end.isFinite() && start in 0.0..1.0 && end in 0.0..1.0 && end >= start) {
+                        put(JSONArray().put(start).put(end))
+                    }
+                }
+            }
+            return JSONObject().apply {
+                put("requestId", session.id.take(160))
+                put("source", source)
+                put("date", session.date)
+                put("durationSeconds", session.durationSeconds)
+                put("startedAt", session.startedAt?.takeIf { it >= 0L } ?: JSONObject.NULL)
+                put("endedAt", session.endedAt?.takeIf { it >= 0L } ?: JSONObject.NULL)
+                put("timezone", session.timezone.trim().take(100).takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
+                put("contentId", session.revisionId?.trim()?.take(160)?.takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
+                put("startCfi", startCfi ?: JSONObject.NULL)
+                put("endCfi", endCfi ?: JSONObject.NULL)
+                put("startFraction", session.startFraction?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: JSONObject.NULL)
+                put("endFraction", session.endFraction?.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: JSONObject.NULL)
+                put("fragments", fragmentsArr)
+                put("coverage", coverageArr)
             }
         }
 

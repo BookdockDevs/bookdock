@@ -510,6 +510,12 @@ private fun isWoffFont(bytes: ByteArray): Boolean {
     return magic == "wOFF" || magic == "wOF2"
 }
 
+private fun isWoffFontHeader(file: File): Boolean = runCatching {
+    val header = ByteArray(4)
+    val read = file.inputStream().use { it.read(header) }
+    read == 4 && isWoffFont(header)
+}.getOrDefault(false)
+
 private fun Bitmap.writePng(stream: OutputStream?) {
     requireNotNull(stream).use { check(compress(Bitmap.CompressFormat.PNG, 100, it)) }
 }
@@ -540,6 +546,7 @@ internal fun ReaderShareSheet(
     title: String, author: String?, mark: ReaderMark, reader: String, loadAvatar: suspend () -> ByteArray?,
     fonts: List<String>,
     loadFont: suspend (String) -> ByteArray?,
+    loadFontFile: (suspend (String) -> Pair<String, File>?)? = null,
     fontLabel: (String) -> String = { it },
     dismiss: () -> Unit,
 ) {
@@ -636,24 +643,46 @@ internal fun ReaderShareSheet(
                 cachedAvatar
             } else null
             bitmap = withContext(Dispatchers.Default) {
+                val systemFace = Typeface.create("sans-serif", Typeface.NORMAL)
                 val face = fontCache[style.font] ?: run {
-                    val loaded = if (style.font == "sans-serif") {
-                        Typeface.create("sans-serif", Typeface.NORMAL)
+                    if (style.font == "sans-serif") {
+                        fontCache[style.font] = systemFace
+                        systemFace
                     } else {
-                        val bytes = requireNotNull(loadFont(style.font))
-                        if (isWoffFont(bytes)) {
-                            // Android Typeface.Builder only supports TTF/OTF; fall back to system sans-serif for WOFF/WOFF2.
-                            Typeface.create("sans-serif", Typeface.NORMAL)
+                        // Match iOS ShareCardFontResolver: load local files directly to avoid
+                        // duplicating multi-tens-of-MB CJK fonts in heap, and fall back to the
+                        // system font instead of failing the whole preview when unavailable.
+                        val loaded = runCatching {
+                            val local = loadFontFile?.invoke(style.font)
+                            if (local != null) {
+                                val (mime, file) = local
+                                if (mime.lowercase().contains("woff") || isWoffFontHeader(file)) {
+                                    systemFace
+                                } else {
+                                    Typeface.Builder(file).build() ?: systemFace
+                                }
+                            } else {
+                                val bytes = loadFont(style.font) ?: return@runCatching null
+                                if (isWoffFont(bytes)) {
+                                    systemFace
+                                } else {
+                                    val file = File.createTempFile("share-font", ".tmp", context.cacheDir)
+                                    try {
+                                        file.writeBytes(bytes)
+                                        Typeface.Builder(file).build() ?: systemFace
+                                    } finally {
+                                        file.delete()
+                                    }
+                                }
+                            }
+                        }.getOrNull()
+                        if (loaded != null) {
+                            fontCache[style.font] = loaded
+                            loaded
                         } else {
-                            val file = File.createTempFile("share-font", ".tmp", context.cacheDir)
-                            try {
-                                file.writeBytes(bytes)
-                                Typeface.Builder(file).build() ?: Typeface.create("sans-serif", Typeface.NORMAL)
-                            } finally { file.delete() }
+                            systemFace
                         }
                     }
-                    fontCache[style.font] = loaded
-                    loaded
                 }
                 renderCard(title, author, mark, reader, avatar, style, face, include = true)
             }
@@ -880,7 +909,7 @@ internal fun ReaderShareSheet(
                     Box {
                         BookdockPillButton(
                             onClick = { fontMenu = true },
-                            modifier = Modifier.height(26.dp).widthIn(max = 88.dp),
+                            modifier = Modifier.height(26.dp).widthIn(max = 128.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         ) {
                             Icon(Icons.Outlined.TextFields, null, Modifier.size(12.dp))

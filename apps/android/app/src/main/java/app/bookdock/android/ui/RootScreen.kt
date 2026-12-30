@@ -104,6 +104,8 @@ internal enum class RootTab(val route: String) {
 }
 
 private const val ROUTE_STORAGE = "storage"
+private const val ROUTE_TOC_RULES = "toc_rules"
+private const val ROUTE_REPLACEMENTS = "replacements"
 private const val ROUTE_BOOK_DETAIL = "book_detail"
 private const val ROUTE_BOOK_ARCHIVE = "book_archive"
 private const val ROUTE_ARCHIVE_STATS = "archive_stats"
@@ -138,7 +140,7 @@ fun RootScreen(
     val focusManager = LocalFocusManager.current
     val selectedTab = when (currentRoute) {
         RootTab.ARCHIVE.route, ROUTE_ARCHIVE_STATS, ROUTE_ARCHIVE_BOOKS -> RootTab.ARCHIVE
-        RootTab.SETTINGS.route, ROUTE_STORAGE -> RootTab.SETTINGS
+        RootTab.SETTINGS.route, ROUTE_STORAGE, ROUTE_TOC_RULES, ROUTE_REPLACEMENTS -> RootTab.SETTINGS
         else -> RootTab.LIBRARY
     }
     val showBottomBar = currentRoute == RootTab.LIBRARY.route ||
@@ -284,7 +286,7 @@ fun RootScreen(
                     modifier = Modifier.fillMaxSize(),
                     enterTransition = {
                         val target = targetState.destination.route
-                        if (target == ROUTE_STORAGE || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
+                        if (target == ROUTE_STORAGE || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
                             target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(200))
@@ -294,7 +296,7 @@ fun RootScreen(
                     },
                     exitTransition = {
                         val target = targetState.destination.route
-                        if (target == ROUTE_STORAGE || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
+                        if (target == ROUTE_STORAGE || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
                             target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideOutHorizontally(tween(240)) { -it / 6 } + fadeOut(tween(180))
@@ -304,7 +306,7 @@ fun RootScreen(
                     },
                     popEnterTransition = {
                         val initial = initialState.destination.route
-                        if (initial == ROUTE_STORAGE || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
+                        if (initial == ROUTE_STORAGE || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
                             initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideInHorizontally(tween(240)) { -it / 6 } + fadeIn(tween(180))
@@ -314,7 +316,7 @@ fun RootScreen(
                     },
                     popExitTransition = {
                         val initial = initialState.destination.route
-                        if (initial == ROUTE_STORAGE || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
+                        if (initial == ROUTE_STORAGE || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
                             initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideOutHorizontally(tween(240)) { it / 4 } + fadeOut(tween(180))
@@ -531,9 +533,41 @@ fun RootScreen(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenTocRules = {
+                                navController.navigate(ROUTE_TOC_RULES) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenReplacements = {
+                                navController.navigate(ROUTE_REPLACEMENTS) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onRefreshStorage = viewModel::refreshStorageSummary,
                             peekAvatar = { viewModel.peekAvatarBytes(state.connectedAccount, state.accountProfile) },
                             loadAvatar = { viewModel.loadAvatarBytes(state.connectedAccount, state.accountProfile) },
+                        )
+                    }
+
+                    composable(ROUTE_TOC_RULES) {
+                        app.bookdock.android.ui.settings.TocRulesSettingsScreen(
+                            store = viewModel.readingRules,
+                            orderSync = viewModel.readingOrderSync,
+                            account = state.connectedAccount,
+                            serverProvider = { state.connectedAccount?.let(viewModel::currentServer) },
+                            isOwner = state.accountProfile?.role == "owner",
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+
+                    composable(ROUTE_REPLACEMENTS) {
+                        app.bookdock.android.ui.settings.ReplacementsSettingsScreen(
+                            store = viewModel.readingRules,
+                            orderSync = viewModel.readingOrderSync,
+                            account = state.connectedAccount,
+                            serverProvider = { state.connectedAccount?.let(viewModel::currentServer) },
+                            isOwner = state.accountProfile?.role == "owner",
+                            onBack = { navController.popBackStack() },
                         )
                     }
 
@@ -590,6 +624,7 @@ fun RootScreen(
                                 )
                             val collecting = selectedLinkId != null && state.collectingVersionLinkId == selectedLinkId
                             var showEditMetadata by remember(detailItem.stableId, selectedLinkId) { mutableStateOf(false) }
+                            var showTocRebuild by remember(detailItem.stableId, selectedLinkId) { mutableStateOf(false) }
                             var exportTarget by remember(detailItem.stableId, selectedLinkId) { mutableStateOf<BookExportTarget?>(null) }
                             var shareCtx by remember(detailItem.stableId, selectedLinkId) { mutableStateOf<BookShareContext?>(null) }
                             val isCollectedSharedBook = !isSharedDetail && serverBook?.kind == "shared"
@@ -652,6 +687,9 @@ fun RootScreen(
                                 shelfMenu = shelfMenu,
                                 onEditMetadata = if (canOrganize || (isSharedDetail && canManageShared)) {
                                     { showEditMetadata = true }
+                                } else null,
+                                onRebuildToc = if (canOrganize && !isSharedDetail && detailItem.format.equals("txt", ignoreCase = true)) {
+                                    { showTocRebuild = true }
                                 } else null,
                                 onOpenArchive = if (!isSharedDetail || alreadyCollected) {
                                     {
@@ -868,6 +906,19 @@ fun RootScreen(
                                     onDismiss = { exportTarget = null },
                                 )
                             }
+                            if (showTocRebuild) {
+                                app.bookdock.android.ui.library.BookTocRebuildSheet(
+                                    item = detailItem,
+                                    store = viewModel.readingRules,
+                                    importer = viewModel.bookImporter,
+                                    orderSync = viewModel.readingOrderSync,
+                                    account = state.connectedAccount,
+                                    serverProvider = { state.connectedAccount?.let(viewModel::currentServer) },
+                                    isOwner = state.accountProfile?.role == "owner",
+                                    onApplied = { viewModel.refreshAfterTocRebuild(detailItem) },
+                                    onDismiss = { showTocRebuild = false },
+                                )
+                            }
                             shareCtx?.let { ctx ->
                                 BookShareSheet(
                                     shareContext = ctx,
@@ -927,6 +978,8 @@ fun RootScreen(
             val activeReader = state.activeReader
             if (activeReader != null) {
                 val themeAccount = state.connectedAccount
+                val systemFontLabel = stringResource(R.string.reader_font_system)
+                val pendingOrders by viewModel.readingOrderSync.pendingOrders.collectAsState()
                 ReaderScreen(
                     shareAuthor = state.accountProfile?.title ?: stringResource(R.string.reader_default_author),
                     loadShareAvatar = { viewModel.loadAvatarBytes(state.connectedAccount, state.accountProfile) },
@@ -934,10 +987,14 @@ fun RootScreen(
                     appearance = state.appearance,
                     themeSource = remember(
                         state.appearance, activeReader.content.bookKey, state.connectedAccount,
-                        state.accountReaderTheme, state.readerThemeGeneration,
+                        state.accountReaderTheme, state.readerThemeGeneration, pendingOrders,
                     ) {
                         val base = viewModel.prefs.buildThemeSource(
-                            state.appearance, activeReader.content.bookKey, state.connectedAccount, state.accountReaderTheme,
+                            state.appearance,
+                            activeReader.content.bookKey,
+                            state.connectedAccount,
+                            state.accountReaderTheme,
+                            deviceThemesOverride = viewModel.readingResources.deviceThemes(),
                         )
                         val account = state.connectedAccount
                         val fontEntries = viewModel.readingResources.fontEntries()
@@ -959,17 +1016,18 @@ fun RootScreen(
                             .map { it.id }
                         val builtinIdSet = builtinCatalog.map { it.id }.toSet()
                         val scopeKey = account?.scopeKey ?: "device"
+                        val pendingFontOrder = pendingOrders[app.bookdock.android.data.ReadingOrderSync.key(scopeKey, "fonts")]
                         val allCandidateIds = (slots + builtinIds + accountFonts + aliases.keys.sorted()).distinct()
                         val mergedFonts = app.bookdock.android.model.ReaderFontOrdering.orderedFontIds(
                             allCandidateIds,
                             viewModel.prefs.loadDeviceFontOrder(),
-                            base.accountFontOrder,
+                            pendingFontOrder ?: base.accountFontOrder,
                         )
                         val mergedHidden = mergedFonts.filterTo(mutableSetOf()) { id ->
                             val targetId = aliases[id] ?: id
                             val isServer = !targetId.startsWith("device-") && targetId !in builtinIdSet
                             if (isServer) {
-                                targetId in base.hiddenFontIDs
+                                targetId in base.hiddenFontIDs || base.fontPreferences[targetId]?.enabled == false
                             } else {
                                 viewModel.prefs.isFontHidden(scopeKey, targetId, isServer = false)
                             }
@@ -987,12 +1045,18 @@ fun RootScreen(
                     },
                     themeGeneration = state.readerThemeGeneration,
                     automaticTimerEnabled = state.automaticReadingTimer,
+                    showTimerPill = state.readerShowTimerPill,
                     singleHandMode = state.readerSingleHandMode,
                     portraitLock = state.readerPortraitLock,
                     onAutomaticTimerChange = viewModel::setAutomaticReadingTimer,
+                    onShowTimerPillChange = viewModel::setReaderShowTimerPill,
                     onSingleHandModeChange = viewModel::setReaderSingleHandMode,
                     onPortraitLockChange = viewModel::setReaderPortraitLock,
                     onTimerBodyVisibilityChange = viewModel::setReaderTimerBodyVisible,
+                    onManualTimerActiveChange = viewModel::setManualTimerActive,
+                    onRenewManualTimerClaim = viewModel::renewManualTimerClaim,
+                    onReleaseManualTimerClaim = viewModel::releaseManualTimerClaim,
+                    onCommitManualReadingTime = viewModel::commitManualReadingTime,
                     deviceVault = viewModel.vault,
                     remoteStore = viewModel.remoteStore,
                     serverForSession = viewModel::currentServer,
@@ -1007,6 +1071,99 @@ fun RootScreen(
                     loadThemeResource = { kind, id, cacheOnly ->
                         viewModel.loadReaderThemeResource(themeAccount, kind, id, cacheOnly)
                     },
+                    themeController = remember(
+                        themeAccount,
+                        state.accountProfile?.role,
+                        state.accountReaderTheme,
+                        state.readerThemeGeneration,
+                    ) {
+                        val isOwner = state.accountProfile?.role == "owner"
+                        val canUpload = themeAccount != null &&
+                            (isOwner || (state.accountReaderTheme?.allowUserResourceUpload ?: true))
+                        val scopeKey = themeAccount?.scopeKey ?: "device"
+                        val localFonts = viewModel.readingResources.deviceFonts().map { entry ->
+                            app.bookdock.android.model.ReaderFontOption(
+                                id = entry.id,
+                                name = entry.name,
+                                isServer = false,
+                                isDevice = true,
+                                canDelete = true,
+                            )
+                        }
+                        val builtinFonts = viewModel.readingResources.builtinCatalog().map { builtin ->
+                            app.bookdock.android.model.ReaderFontOption(
+                                id = builtin.id,
+                                name = builtin.name,
+                                isServer = false,
+                                builtin = builtin,
+                                isDownloaded = viewModel.readingResources.isBuiltinDownloaded(builtin),
+                            )
+                        }
+                        val accountNames = state.accountReaderTheme?.availableFontNames.orEmpty()
+                        val serverFonts = state.accountReaderTheme?.availableFonts.orEmpty()
+                            .filterNot { it.startsWith("device-") }
+                            .map { fid ->
+                                app.bookdock.android.model.ReaderFontOption(
+                                    id = fid,
+                                    name = accountNames[fid] ?: fid,
+                                    isServer = true,
+                                )
+                            }
+                        val hiddenIds = state.accountReaderTheme?.hiddenFontIDs.orEmpty()
+                        val fontPrefs = state.accountReaderTheme?.fontPreferences.orEmpty()
+                        val visibleFonts = (
+                            listOf(
+                                app.bookdock.android.model.ReaderFontOption(
+                                    id = app.bookdock.android.model.ReaderFontOption.SYSTEM_FONT_ID,
+                                    name = systemFontLabel,
+                                    isServer = false,
+                                ),
+                            ) + localFonts.filterNot {
+                                viewModel.prefs.isFontHidden(scopeKey, it.id, isServer = false)
+                            } + builtinFonts.filterNot {
+                                viewModel.prefs.isFontHidden(scopeKey, it.id, isServer = false)
+                            } + serverFonts.filterNot {
+                                it.id in hiddenIds || fontPrefs[it.id]?.enabled == false
+                            }
+                            ).distinctBy { it.id }
+                        app.bookdock.android.ui.reader.ReaderThemeController(
+                            store = viewModel.readingResources,
+                            prefs = viewModel.prefs,
+                            orderSync = viewModel.readingOrderSync,
+                            catalogOps = viewModel.themeCatalogBridge,
+                            orderScope = scopeKey,
+                            canManageAccountThemes = themeAccount != null,
+                            canUploadServerResources = canUpload,
+                            isOwner = isOwner,
+                            deviceThemesRaw = viewModel.readingResources.deviceThemes(),
+                            accountThemesRaw = state.accountReaderTheme?.customThemes,
+                            // Strict owner guard matching iOS: `server?.accountInfo?.role == "owner"`.
+                            ownedInstanceThemes = if (isOwner) {
+                                state.accountReaderTheme?.instanceThemes?.let { raw ->
+                                    runCatching {
+                                        app.bookdock.android.model.ReaderThemeLibraryHelper.instanceThemeLibrary(raw)
+                                    }.getOrNull()
+                                }
+                            } else {
+                                null
+                            },
+                            visibleFonts = visibleFonts,
+                            hasUndoDeletion = viewModel.hasUndoThemeDeletion(),
+                            loadImageBytes = viewModel::loadThemeImageBytes,
+                            onSavePalette = viewModel::saveThemePalette,
+                            onSaveCssCard = viewModel::saveThemeCssCard,
+                            onSaveDefinition = viewModel::saveThemeDefinition,
+                            onCopyResource = viewModel::copyThemeResource,
+                            onResetBuiltin = viewModel::resetBuiltinTheme,
+                            onDeleteCards = viewModel::deleteThemeCards,
+                            onUndoDeletion = viewModel::undoThemeDeletion,
+                            onImportPackage = viewModel::importThemePackage,
+                            onExportPackage = viewModel::exportThemePackage,
+                            onReorderAccountThemes = viewModel::reorderAccountThemes,
+                            onStartTrial = {},
+                        )
+                    },
+                    onSetTrialImages = { viewModel.trialImages = it },
                     fontController = remember(
                         themeAccount,
                         state.accountProfile?.role,
@@ -1042,6 +1199,13 @@ fun RootScreen(
                     saveHighlightMemory = viewModel.prefs::saveHighlightMemory,
                     loadNoteSort = viewModel.prefs::loadNoteSort,
                     saveNoteSort = viewModel.prefs::saveNoteSort,
+                    loadAutoReadingPreferences = viewModel.prefs::loadAutoReadingPreferences,
+                    saveAutoReadingPreferences = viewModel.prefs::saveAutoReadingPreferences,
+                    rulesStore = viewModel.readingRules,
+                    orderSync = viewModel.readingOrderSync,
+                    connectedAccount = themeAccount,
+                    isOwner = state.accountProfile?.role == "owner",
+                    onReloadReplacements = viewModel::reloadReaderReplacements,
                     onRetryOpen = viewModel::retryOpenReader,
                     onClose = viewModel::closeReader,
                 )

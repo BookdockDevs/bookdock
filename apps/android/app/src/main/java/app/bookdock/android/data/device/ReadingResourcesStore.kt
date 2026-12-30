@@ -99,8 +99,10 @@ class ReadingResourcesStore(context: Context) {
     private val appContext = context.applicationContext
     val directory: File = File(appContext.filesDir, "ReadingResources")
     private val fontsFile: File = File(directory, "fonts.json")
+    private val themesFile: File = File(directory, "themes.json")
     private val builtinDirectory: File = File(directory, "BuiltinFonts")
     private val exportCacheDir: File = File(appContext.cacheDir, "font-exports")
+    val themeExportCacheDir: File = File(appContext.cacheDir, "theme-exports")
 
     private val lock = Any()
     private val httpClient = OkHttpClient.Builder()
@@ -219,18 +221,21 @@ class ReadingResourcesStore(context: Context) {
 
     fun fontFile(id: String): File = File(directory, id)
 
-    fun readFontResource(id: String): Pair<String, ByteArray>? {
+    fun resolveLocalFontFile(id: String): Pair<String, File>? {
         if (!FONT_ID_REGEX.matches(id)) return null
         val builtin = builtinCatalog().firstOrNull { it.id == id }
         if (builtin != null) {
             val file = builtinFontFile(builtin)
-            if (!file.isFile) return null
-            return runCatching { builtin.mime to file.readBytes() }.getOrNull()
+            return if (file.isFile) builtin.mime to file else null
         }
         val entry = fontEntries().firstOrNull { it.id == id } ?: return null
         val file = fontFile(entry.id)
-        if (!file.isFile) return null
-        return runCatching { entry.mime to file.readBytes() }.getOrNull()
+        return if (file.isFile) entry.mime to file else null
+    }
+
+    fun readFontResource(id: String): Pair<String, ByteArray>? {
+        val (mime, file) = resolveLocalFontFile(id) ?: return null
+        return runCatching { mime to file.readBytes() }.getOrNull()
     }
 
     fun readUploadedFont(account: ServerAccount, serverFontId: String): Pair<String, ByteArray>? {
@@ -240,6 +245,180 @@ class ReadingResourcesStore(context: Context) {
         val file = fontFile(entry.id)
         if (!file.isFile) return null
         return runCatching { entry.mime to file.readBytes() }.getOrNull()
+    }
+
+    // --- Device theme library & local images (mirroring iOS ReadingResources.swift) ---
+
+    fun deviceThemes(): String? = synchronized(lock) {
+        if (!themesFile.isFile) return null
+        runCatching { themesFile.readText(StandardCharsets.UTF_8) }.getOrNull()
+    }
+
+    fun editDeviceThemes(
+        normalizeLegacy: ((String) -> String)? = null,
+        edit: (org.json.JSONObject) -> org.json.JSONObject,
+    ): String = synchronized(lock) {
+        val currentRaw = if (themesFile.isFile) {
+            runCatching { themesFile.readText(StandardCharsets.UTF_8) }.getOrNull()
+        } else {
+            null
+        }
+        val library = app.bookdock.android.model.ReaderThemeLibraryHelper.themeLibraryObject(
+            currentRaw,
+            normalizeLegacy,
+        )
+        val updated = edit(library)
+        val serialized = updated.toString()
+        val bytes = serialized.toByteArray(StandardCharsets.UTF_8)
+        if (bytes.size.toLong() > app.bookdock.android.model.ReaderThemeLibraryHelper.MAX_THEME_LIBRARY_BYTES) {
+            throw IOException("Theme library exceeds 32 MB limit")
+        }
+        directory.mkdirs()
+        val temp = File.createTempFile("themes-", ".tmp", directory)
+        try {
+            temp.writeBytes(bytes)
+            if (!temp.renameTo(themesFile)) {
+                temp.copyTo(themesFile, overwrite = true)
+                temp.delete()
+            }
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
+        serialized
+    }
+
+    fun listDeviceThemeImageIds(): List<String> = synchronized(lock) {
+        directory.listFiles()
+            ?.mapNotNull { file ->
+                file.name.takeIf { file.isFile && ThemePackageProtocol.isValidDeviceAssetName(it) }
+            }
+            ?.sorted()
+            .orEmpty()
+    }
+
+    fun saveThemeImage(id: String, bytes: ByteArray) {
+        if (!SAFE_RESOURCE_ID_REGEX.matches(id)) throw IOException("Invalid theme image id")
+        if (bytes.size.toLong() > ThemePackageProtocol.MAX_ASSET_BYTES) {
+            throw IOException("Theme image exceeds 20 MB limit")
+        }
+        synchronized(lock) {
+            directory.mkdirs()
+            val destination = File(directory, id)
+            val temp = File.createTempFile("img-", ".tmp", directory)
+            try {
+                temp.writeBytes(bytes)
+                if (!temp.renameTo(destination)) {
+                    temp.copyTo(destination, overwrite = true)
+                    temp.delete()
+                }
+            } finally {
+                if (temp.exists()) temp.delete()
+            }
+        }
+    }
+
+    fun readThemeImage(id: String): Pair<String, ByteArray>? {
+        if (!SAFE_RESOURCE_ID_REGEX.matches(id) || !id.startsWith("device-")) return null
+        val file = File(directory, id)
+        if (!file.isFile || file.length() <= 0L || file.length() > ThemePackageProtocol.MAX_ASSET_BYTES) return null
+        return runCatching {
+            val bytes = file.readBytes()
+            val mime = detectImageMime(bytes) ?: return null
+            mime to bytes
+        }.getOrNull()
+    }
+
+    fun prepareThemeImage(
+        rawBytes: ByteArray,
+        displayName: String,
+        scope: app.bookdock.android.model.ReaderThemeResourceScope,
+    ): app.bookdock.android.model.ReaderImageRef {
+        if (rawBytes.isEmpty()) throw IOException("Image file is empty")
+        if (rawBytes.size.toLong() > ThemePackageProtocol.MAX_ASSET_BYTES) {
+            throw IOException("Image exceeds 20 MB limit")
+        }
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IOException("Invalid image file")
+        }
+        if (maxOf(bounds.outWidth, bounds.outHeight) > MAX_IMAGE_DIMENSION_PX) {
+            throw IOException("Image dimensions exceed 8192 px limit")
+        }
+        val detectedMime = detectImageMime(rawBytes)
+        val finalBytes: ByteArray
+        val finalMime: String
+        val suffix: String
+        if (detectedMime in setOf("image/jpeg", "image/png", "image/webp")) {
+            finalBytes = rawBytes
+            finalMime = detectedMime!!
+            suffix = when (finalMime) {
+                "image/png" -> "png"
+                "image/webp" -> "webp"
+                else -> "jpg"
+            }
+        } else {
+            val bitmap = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                ?: throw IOException("Unsupported image format")
+            val out = ByteArrayOutputStream()
+            try {
+                if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)) {
+                    throw IOException("Failed to encode image as JPEG")
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            finalBytes = out.toByteArray()
+            if (finalBytes.size.toLong() > ThemePackageProtocol.MAX_ASSET_BYTES) {
+                throw IOException("Converted image exceeds 20 MB limit")
+            }
+            finalMime = "image/jpeg"
+            suffix = "jpg"
+        }
+        val base = displayName.substringBeforeLast('.').ifBlank { "photo" }.take(80)
+        val hash = sha256HexBytes(finalBytes)
+        val id = if (scope == app.bookdock.android.model.ReaderThemeResourceScope.DEVICE) {
+            "device-$hash"
+        } else {
+            UUID.randomUUID().toString().lowercase(Locale.ROOT)
+        }
+        return app.bookdock.android.model.ReaderImageRef(
+            id = id,
+            name = "$base.$suffix",
+            data = finalBytes,
+            mime = finalMime,
+        )
+    }
+
+    fun readImageBytesFromUri(uri: Uri): Pair<String, ByteArray> {
+        val name = resolveDisplayName(uri) ?: "photo"
+        val out = ByteArrayOutputStream()
+        appContext.contentResolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > ThemePackageProtocol.MAX_ASSET_BYTES) {
+                    throw IOException("Image exceeds 20 MB limit")
+                }
+                out.write(buf, 0, read)
+            }
+        } ?: throw IOException("Unable to read image")
+        return name to out.toByteArray()
+    }
+
+    fun createThemeExportFile(filename: String): File {
+        themeExportCacheDir.mkdirs()
+        val cutoff = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(6)
+        themeExportCacheDir.listFiles()?.forEach { file ->
+            if (file.lastModified() < cutoff) file.delete()
+        }
+        val clean = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_").trim('.', '_')
+            .ifBlank { "themes.zip" }
+            .take(120)
+        return File(themeExportCacheDir, clean)
     }
 
     suspend fun importDeviceFont(uri: Uri): DeviceReadingFont = withContext(Dispatchers.IO) {
@@ -436,7 +615,30 @@ class ReadingResourcesStore(context: Context) {
 
     companion object {
         const val MAX_FONT_BYTES = 100L * 1024L * 1024L
+        const val MAX_IMAGE_DIMENSION_PX = 8192
         private val FONT_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,100}$")
+        private val SAFE_RESOURCE_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,100}$")
+
+        fun detectImageMime(bytes: ByteArray): String? {
+            if (bytes.size < 12) return null
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            val b3 = bytes[3].toInt() and 0xFF
+            return when {
+                b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF -> "image/jpeg"
+                b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47 -> "image/png"
+                b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46 &&
+                    bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+                    bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte() -> "image/webp"
+                else -> null
+            }
+        }
+
+        fun sha256HexBytes(bytes: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            return digest.joinToString("") { "%02x".format(it) }
+        }
 
         fun detectMimeFromHeader(bytes: ByteArray): String? {
             if (bytes.size < 4) return null

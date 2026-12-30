@@ -634,18 +634,19 @@ fun BookdockTextField(
     placeholder: String = "",
     singleLine: Boolean = true,
     enabled: Boolean = true,
+    textStyle: androidx.compose.ui.text.TextStyle? = null,
 ) {
     val colors = BookdockTheme.colors
+    val resolvedTextStyle = (textStyle ?: androidx.compose.ui.text.TextStyle(fontSize = 15.sp)).copy(
+        color = if (enabled) colors.ink else colors.inkTertiary,
+    )
     androidx.compose.foundation.text.BasicTextField(
         value = value,
         onValueChange = onValueChange,
         enabled = enabled,
         singleLine = singleLine,
         cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.ink),
-        textStyle = androidx.compose.ui.text.TextStyle(
-            fontSize = 15.sp,
-            color = if (enabled) colors.ink else colors.inkTertiary,
-        ),
+        textStyle = resolvedTextStyle,
         modifier = modifier.fillMaxWidth(),
         decorationBox = { inner ->
             Box(

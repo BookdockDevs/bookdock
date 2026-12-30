@@ -7,7 +7,10 @@ import app.bookdock.android.model.InstanceInfo
 import app.bookdock.android.model.ReaderContentImage
 import app.bookdock.android.model.ReaderMark
 import app.bookdock.android.model.ReaderMarkType
+import app.bookdock.android.model.ReadingCompletion
 import app.bookdock.android.model.ReadingProgress
+import app.bookdock.android.model.ReadingSession
+import app.bookdock.android.model.ReadingTimeFragment
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerLibrary
 import app.bookdock.android.model.ServerSession
@@ -1101,6 +1104,140 @@ class BookTransferTest {
         assertEquals(0L, legacy.coverRevision)
     }
 
+    @Test
+    fun `payload includes sessions and sorted completions matching shared contract`() {
+        val book = seedEpubBook()
+        val sessions = listOf(
+            ReadingSession(
+                id = "sess-manual",
+                bookId = book.id,
+                source = "manual",
+                date = "2026-12-30",
+                startedAt = 1_700_000_000_000L,
+                endedAt = 1_700_000_120_000L,
+                durationSeconds = 120,
+                timezone = "Asia/Shanghai",
+                revisionId = book.contentRevision,
+                startCfi = "epubcfi(/6/2!/4/2/1:0)",
+                endCfi = "epubcfi(/6/2!/4/6/1:0)",
+                startFraction = 0.1,
+                endFraction = 0.25,
+                fragments = listOf(ReadingTimeFragment(1_700_000_000_000L, 1_700_000_120_000L)),
+                coverage = listOf(0.1 to 0.25),
+            ),
+            ReadingSession(
+                id = "sess-retro",
+                bookId = book.id,
+                source = "retroactive",
+                date = "2026-12-29",
+                durationSeconds = 1800,
+                timezone = "Asia/Shanghai",
+            ),
+        )
+        val completions = listOf(
+            ReadingCompletion(bookId = book.id, id = "c-2", completedAt = 2_000L, createdAt = 2_100L),
+            ReadingCompletion(bookId = book.id, id = "c-1", completedAt = 1_000L, createdAt = 1_050L),
+        )
+
+        val payload = BookTransfer.buildPayload(
+            book = book,
+            progress = source.progress[book.id],
+            marks = emptyList(),
+            membership = null,
+            txtFactsFile = null,
+            requestId = "req-1",
+            sessions = sessions,
+            completions = completions,
+        )
+
+        val encodedSessions = payload.getJSONArray("sessions")
+        assertEquals(2, encodedSessions.length())
+        val first = encodedSessions.getJSONObject(0)
+        assertEquals("sess-manual", first.getString("requestId"))
+        assertEquals("manual", first.getString("source"))
+        assertEquals(120, first.getInt("durationSeconds"))
+        assertEquals(1, first.getJSONArray("fragments").length())
+        assertEquals(1, first.getJSONArray("coverage").length())
+        val second = encodedSessions.getJSONObject(1)
+        assertEquals("sess-retro", second.getString("requestId"))
+        assertTrue(second.isNull("startedAt"))
+
+        val encodedCompletions = payload.getJSONArray("completions")
+        assertEquals(2, encodedCompletions.length())
+        assertEquals(1_000L, encodedCompletions.getJSONObject(0).getLong("completedAt"))
+        assertEquals(2_000L, encodedCompletions.getJSONObject(1).getLong("completedAt"))
+    }
+
+    @Test
+    fun `rejects initial migration when automatic reading draft is pending`() = runBlocking {
+        val book = seedEpubBook()
+        source.pendingDraftBookIds += book.id
+        var requests = 0
+        val server = createServer(accountA) {
+            requests += 1
+            unexpectedEndpoint("No HTTP call should happen when draft is pending")
+        }
+        try {
+            transfer.migrate(book.id, server, accountA)
+            fail("Expected AutomaticReadingPending")
+        } catch (_: TransferException.AutomaticReadingPending) {
+            assertEquals(0, requests)
+            assertTrue(source.purgedAfterMigration.isEmpty())
+        }
+    }
+
+    @Test
+    fun `preserves device copy when session is added during upload`() = runBlocking {
+        val book = seedEpubBook()
+        val server = createServer(accountA) { chain ->
+            when (chain.request().url.encodedPath) {
+                "/api/v1/books/duplicate-check" ->
+                    jsonReply(chain, 200, JSONObject().put("data", JSONObject().put("duplicated", false)).toString())
+                "/api/v1/books/import-from-local" -> {
+                    val mp = readRequestBody(chain)
+                    val reqId = JSONObject(
+                        Regex("""name="payload"\r?\n[\s\S]*?\r?\n\r?\n(\{[\s\S]*?\})\r?\n--""").find(mp)!!.groupValues[1],
+                    ).getString("requestId")
+                    source.sessions[book.id] = listOf(
+                        ReadingSession(
+                            id = "sess-new",
+                            bookId = book.id,
+                            source = "manual",
+                            date = "2026-12-30",
+                            durationSeconds = 90,
+                        ),
+                    )
+                    jsonReply(
+                        chain,
+                        201,
+                        JSONObject().put("data", JSONObject().put("requestId", reqId).put("book", serverBookJson("srv-new"))).toString(),
+                    )
+                }
+                else -> unexpectedEndpoint("Unexpected")
+            }
+        }
+        val result = transfer.migrate(book.id, server, accountA, removeDeviceCopy = true)
+        assertFalse(result.removedDeviceCopy)
+        assertTrue(source.purgedAfterMigration.isEmpty())
+    }
+
+    @Test(expected = TransferException.InvalidData::class)
+    fun `rejects payloads exceeding completion limit`() {
+        val book = seedEpubBook()
+        val tooMany = (0..BookTransfer.MAX_COMPLETIONS).map { idx ->
+            ReadingCompletion(bookId = book.id, id = "c-$idx", completedAt = idx.toLong(), createdAt = idx.toLong())
+        }
+        BookTransfer.buildPayload(
+            book = book,
+            progress = null,
+            marks = emptyList(),
+            membership = null,
+            txtFactsFile = null,
+            requestId = "req-limit",
+            completions = tooMany,
+        )
+    }
+
     private class FakeTransferSource(
         private val bookDir: File,
         private val imageDir: File,
@@ -1108,6 +1245,9 @@ class BookTransferTest {
         val books = mutableMapOf<String, DeviceBook>()
         val progress = mutableMapOf<String, ReadingProgress>()
         val marks = mutableMapOf<String, List<ReaderMark>>()
+        val sessions = mutableMapOf<String, List<ReadingSession>>()
+        val completions = mutableMapOf<String, List<ReadingCompletion>>()
+        val pendingDraftBookIds = mutableSetOf<String>()
         val memberships = mutableMapOf<String, DeviceCatalogMembership>()
         val purgedAfterMigration = mutableListOf<String>()
         val purgedDuplicate = mutableListOf<String>()
@@ -1122,6 +1262,9 @@ class BookTransferTest {
         override fun imageFile(bookId: String, imageId: String): File = File(imageDir, UUID.fromString(imageId).toString())
         override fun getProgress(bookId: String, revisionId: String): ReadingProgress? = progress[bookId]
         override fun listMarks(bookId: String): List<ReaderMark> = marks[bookId].orEmpty()
+        override fun listReadingSessions(bookId: String): List<ReadingSession> = sessions[bookId].orEmpty()
+        override fun listReadingCompletions(bookId: String): List<ReadingCompletion> = completions[bookId].orEmpty()
+        override fun hasPendingAutomaticDraft(bookId: String): Boolean = bookId in pendingDraftBookIds
         override fun loadMembership(bookId: String): DeviceCatalogMembership? {
             if (throwOnMembership) throw IOException("corrupt catalog")
             return memberships[bookId]

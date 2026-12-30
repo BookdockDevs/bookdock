@@ -51,6 +51,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -215,6 +216,7 @@ fun BookDetailScreen(
     onDeleteSharedVersion: (() -> Unit)? = null,
     shelfMenu: ShelfMenu? = null,
     onEditMetadata: (() -> Unit)? = null,
+    onRebuildToc: (() -> Unit)? = null,
     onOpenArchive: (() -> Unit)? = null,
     onExportBook: (() -> Unit)? = null,
     onShareLink: (() -> Unit)? = null,
@@ -1288,9 +1290,11 @@ fun BookDetailScreen(
                     onDeleteSharedWork != null && canManageShared
                 val hasUploadAction = item is LibraryBookItem.Device && canUploadToServer && onUploadToServer != null
                 val hasEditAction = onEditMetadata != null && (canOrganize || (isSharedBook && canManageShared))
+                val hasRebuildTocAction = onRebuildToc != null && canOrganize && !isSharedBook &&
+                    item.format.equals("txt", ignoreCase = true)
                 val hasExportAction = onExportBook != null && canRead
                 val hasShareLinkAction = onShareLink != null
-                val hasMenu = hasEditAction || canOrganize || hasUploadAction || hasExportAction || hasShareLinkAction ||
+                val hasMenu = hasEditAction || hasRebuildTocAction || canOrganize || hasUploadAction || hasExportAction || hasShareLinkAction ||
                     hasServerDownloadAction || hasSharedWorkActions || hasSharedDeleteVersion || hasSharedDeleteWork
                 if (hasMenu) {
                     Box(modifier = Modifier.align(Alignment.CenterEnd)) {
@@ -1342,6 +1346,24 @@ fun BookDetailScreen(
                                     onClick = {
                                         menuExpanded = false
                                         onEditMetadata()
+                                    },
+                                )
+                            }
+                            if (hasRebuildTocAction) {
+                                BookdockMenuItem(
+                                    text = stringResource(R.string.toc_rebuild_action),
+                                    enabled = canEditMetadataNow,
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.FormatListNumbered,
+                                            contentDescription = null,
+                                            tint = if (canEditMetadataNow) colors.ink else colors.inkTertiary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onRebuildToc()
                                     },
                                 )
                             }

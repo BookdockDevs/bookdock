@@ -1,8 +1,11 @@
 import './foliate-js/reader-entry.js'
 import * as CFI from './foliate-js/epubcfi.js'
 import {
+  AutoReadingController,
   applyReplacementsWithWorker,
   applyTitleReplacementsWithWorker,
+  countPatternMatches,
+  textContentRangeNearOffset,
   BOOKMARK_CONTEXT_MAX_LENGTH,
   bookmarkContext,
   buildTxtFileMetadataSource,
@@ -53,6 +56,57 @@ const CHUNK_BYTE_SIZE = 256 * 1024
 let archive = null
 let activeBook = null
 let appearanceController = null
+let autoReading = null
+let autoPreferences = null
+let prefetchActive = true
+let gestureAt = -Infinity
+let touchOrigin = null
+const autoEvents = new EventTarget()
+const publishAutoEvent = (event, detail) => autoEvents.dispatchEvent(new CustomEvent(event, { detail }))
+const observeGesture = event => {
+  if (!event.isTrusted) return
+  if (event.type === 'wheel') {
+    gestureAt = performance.now()
+    publishAutoEvent('userInteraction')
+    return
+  }
+  if (event.type === 'touchstart') {
+    const touch = event.touches?.[0]
+    touchOrigin = touch ? { x: touch.screenX, y: touch.screenY, dragged: false } : null
+    return
+  }
+  if (event.type === 'touchmove') {
+    const touch = event.touches?.[0]
+    if (!touch) return
+    if (!touchOrigin) {
+      touchOrigin = { x: touch.screenX, y: touch.screenY, dragged: false }
+      return
+    }
+    if (!touchOrigin.dragged && Math.hypot(touch.screenX - touchOrigin.x, touch.screenY - touchOrigin.y) < 10) {
+      return
+    }
+    touchOrigin.dragged = true
+    gestureAt = performance.now()
+    publishAutoEvent('userInteraction')
+    return
+  }
+  if (event.type === 'touchend' || event.type === 'touchcancel') {
+    const dragged = Boolean(touchOrigin?.dragged)
+    touchOrigin = null
+    if (!dragged) return
+    gestureAt = performance.now()
+    publishAutoEvent('userInteractionEnd')
+  }
+}
+const pauseInlineMedia = () => {
+  for (const content of view.renderer?.getContents?.() ?? []) {
+    try {
+      for (const media of content?.doc?.querySelectorAll?.('video, audio') ?? []) {
+        media.pause?.()
+      }
+    } catch {}
+  }
+}
 let receiveOpeningRules = null
 let activeSearchStream = null
 let searchGeneration = 0
@@ -107,8 +161,8 @@ const historyAutoHide = createHistoryAutoHide(() => {
 
 function emitNavigationHistory() {
   send('navigation-history', {
-    canGoBack: jumpHistory.canGoBack(),
-    canGoForward: jumpHistory.canGoForward(),
+    canGoBack: jumpHistory.canBack(),
+    canGoForward: jumpHistory.canForward(),
   })
 }
 
@@ -514,7 +568,9 @@ async function attachBookTransforms(book, options = {}) {
       detail.url = 'data:text/plain,'
     })
   }
-  const titleRules = replacements.filter(rule => rule.matchType === 'pattern' && rule.applyTo !== 'content')
+  const titleRules = replacements.filter(
+    rule => rule.matchType === 'pattern' && rule.applyTo !== 'content' && (rule.effectiveEnabled ?? rule.enabled),
+  )
   if ((convert || titleRules.length) && book.toc?.length) {
     const labels = []
     const collect = items => {
@@ -763,6 +819,7 @@ function handleDocumentSelection(doc, index) {
     return
   }
   nativeSelectionDocument = doc
+  publishAutoEvent('textSelectionStart')
   const range = value.getRangeAt(0)
   const cfi = view.getCFI?.(index, range)
   if (!cfi) return
@@ -842,6 +899,15 @@ function bindSectionDocument(doc, index) {
     doc.__bdSelectionBound = true
     doc.addEventListener('selectionchange', () => handleDocumentSelection(doc, index))
   }
+  if (!doc.__bdAutoReadingBound) {
+    doc.__bdAutoReadingBound = true
+    for (const name of ['wheel', 'touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+      doc.addEventListener(name, observeGesture, { passive: true, capture: true })
+    }
+    doc.addEventListener('play', () => {
+      void autoReading?.pause()
+    }, true)
+  }
 }
 
 function sendTapZone(x) {
@@ -857,27 +923,36 @@ view.addEventListener('open-media', ({ detail }) => sendTapZone(detail?.x))
 
 async function navigate(target, operation, activity = 'jump') {
   if (!ready || navigating) return false
+  const passive = activity === 'passive'
   navigating = true
-  publishBookmarkState()
   sectionLoadFailed = false
   currentActivity = activity
-  lastNavigationTarget = target
-  reportSectionLoading()
+  lastNavigationTarget = passive ? null : target
+  if (!passive) {
+    publishAutoEvent('userJump')
+    publishBookmarkState()
+    reportSectionLoading()
+  }
+  publishAutoEvent('navigatePending', { pending: true })
   try {
-    await operation()
+    const result = await operation()
     if (sectionLoadFailed) throw new Error('Section load failed')
     lastNavigationTarget = null
-    send('navigated')
-    return true
+    if (!passive) send('navigated')
+    return passive ? result : true
   } catch (error) {
+    if (passive) throw error
     console.error(error)
     send('navigation-error')
     return false
   } finally {
     currentActivity = 'continuous'
     navigating = false
-    publishBookmarkState()
-    reportSectionLoading()
+    if (!passive) {
+      publishBookmarkState()
+      reportSectionLoading()
+    }
+    publishAutoEvent('navigatePending', { pending: false })
     if (deferredSync) {
       const queued = deferredSync
       deferredSync = null
@@ -976,12 +1051,16 @@ async function runImportValidation(init) {
       const txtBlob = await response.blob()
       const fileMeta = buildTxtFileMetadataSource(fileName, normalizeTitle, true).values
       const title = fileMeta.title || fileName.replace(/\.[^.]+$/, '') || fileName
-      const contentId = `urn:bookdock:txt:${Date.now()}`
-      const prepared = await prepareLocalTxt(txtBlob, fileName, title, contentId)
+      const contentId = init.contentRevision || `urn:bookdock:txt:${Date.now()}`
+      const prepared = await prepareLocalTxt(txtBlob, fileName, title, contentId, init.tocRule || undefined)
       await streamBlobChunks('epub', prepared.publication)
       await streamBlobChunks('text', prepared.normalizedText)
       const factsBlob = new Blob([JSON.stringify(prepared.source)], { type: 'application/json' })
       await streamBlobChunks('facts', factsBlob)
+      if (init.conversionOnly) {
+        send('validated', { metadata: {} })
+        return
+      }
       txtMetadata = { title, authors: fileMeta.authors || [] }
       book = await openZipEpub(new ZipReader(new BlobReader(prepared.publication)))
     } else {
@@ -1057,10 +1136,15 @@ function publishAppearance(layout, resolved) {
     themeState: {
       themes: resolved.themes,
       palettes: resolved.palettes,
+      cssCards: resolved.cssCards,
+      highlightCards: resolved.highlightCards,
       selectedThemeId: resolved.selectedThemeId,
       lightThemeId: resolved.lightThemeId,
       darkThemeId: resolved.darkThemeId,
       effectivePaletteId: resolved.effectivePaletteId,
+      effectiveCssId: resolved.effectiveCssId,
+      cssMode: resolved.cssMode,
+      effectiveHighlightIds: resolved.effectiveHighlightIds,
       slot: resolved.slot,
       pageBackground: resolved.pageBackground,
     },
@@ -1122,6 +1206,40 @@ async function startReading(init) {
     )
     if (applied?.layout) publishAppearance(applied.layout, resolvedAppearance)
 
+    for (const name of ['wheel', 'touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+      view.renderer.addEventListener(name, observeGesture, { passive: true, capture: true })
+    }
+    autoPreferences = {
+      mode: 'timed',
+      speed: 30,
+      readingMode: view.renderer.scrolled && !isFixedLayout ? 'scroll' : 'page',
+    }
+    autoReading = new AutoReadingController({
+      on: (name, listener) => {
+        const callback = event => listener(event.detail)
+        autoEvents.addEventListener(name, callback)
+        return () => autoEvents.removeEventListener(name, callback)
+      },
+      isAtEnd: () => view.renderer?.atEnd === true,
+      setAutoReadingActive: () => {},
+      scrollByPixels: async distance => {
+        if (navigating) return true
+        return await navigate({ kind: 'auto', value: 'scroll' }, () => view.renderer.scrollByPixels(distance), 'passive')
+      },
+      scrollByPages: async () => {
+        return navigate(
+          { kind: 'auto', value: 'page' },
+          () => view.next(autoPreferences.readingMode === 'scroll'
+            ? Math.round(view.renderer.size * 0.92)
+            : undefined),
+          'passive',
+        )
+      },
+    }, autoPreferences)
+    autoReading.subscribe(() => {
+      send('auto-reading-state', autoReading.getSnapshot())
+    })
+
     view.addEventListener('load', ({ detail }) => {
       if (detail?.doc) bindSectionDocument(detail.doc, detail.index)
     })
@@ -1138,7 +1256,9 @@ async function startReading(init) {
       const lineGap = Number.isFinite(parsedLineHeight) ? Math.max(0, (parsedLineHeight - fontSize) / 2) : fontSize * 0.25
       const inkOffset = Math.max(0, Math.min(3, lineGap * 0.45))
       if (annotation.type === 'idea-focus') {
-        const focusColor = darkAnnotationTheme ? '#facc15' : '#b45309'
+        const focusColor = annotation.isFriend
+          ? (darkAnnotationTheme ? '#e5e7eb' : '#4b5563')
+          : (darkAnnotationTheme ? '#facc15' : '#b45309')
         draw(Overlayer.ink, {
           color: focusColor,
           style: 'dashed',
@@ -1260,7 +1380,10 @@ async function startReading(init) {
     })
 
     view.addEventListener('create-overlay', ({ detail }) => {
-      if (typeof detail?.index === 'number') paintSearchHits(new Set([detail.index]))
+      if (typeof detail?.index === 'number') {
+        paintSearchHits(new Set([detail.index]))
+        void appearanceController?.refresh?.(detail.index)?.catch?.(() => {})
+      }
       for (const mark of paintedMarks) void view.addAnnotation?.(mark)?.catch?.(() => {})
       if (focusedIdeaMark) void view.addAnnotation?.(focusedIdeaMark)?.catch?.(() => {})
     })
@@ -1283,11 +1406,29 @@ async function startReading(init) {
       reportSectionLoading()
     })
 
+    let lastRelocatePos = null
     view.addEventListener('relocate', ({ detail }) => {
       if (!detail?.cfi) return
-      const activity = currentActivity === 'continuous' && detail.reason === 'anchor' ? 'passive' : currentActivity
-      if (activity === 'continuous') {
-        historyAutoHide.onRead?.()
+      const r = view.renderer
+      const chapterIndex = detail.index ?? r?.page ?? 0
+      const start = r?.start
+      const page = r?.page
+      let movedScreens = 0
+      if (lastRelocatePos) {
+        if (r?.scrolled && start !== undefined && lastRelocatePos.start !== undefined && r.size > 0) {
+          movedScreens = Math.abs(start - lastRelocatePos.start) / r.size
+        } else if (page !== undefined && lastRelocatePos.page !== undefined) {
+          movedScreens = Math.abs(page - lastRelocatePos.page)
+        }
+      }
+      lastRelocatePos = { chapterIndex, start, page }
+      const interactive = (performance.now() - gestureAt) < 1200
+      const autoPassive = autoReading?.getSnapshot().status === 'running' && !interactive
+      const activity = currentActivity === 'continuous' && (detail.reason === 'anchor' || autoPassive)
+        ? 'passive'
+        : currentActivity
+      if (ready && currentActivity !== 'jump' && currentActivity !== 'sync') {
+        historyAutoHide.trackRelocate?.(movedScreens, chapterIndex)
       }
       appearanceController?.updateMarginals()
       send('relocate', {
@@ -1296,6 +1437,7 @@ async function startReading(init) {
         chapter: detail.tocItem?.label || '',
         chapterHref: detail.tocItem?.href || '',
         activity,
+        atBookEnd: view.renderer?.atEnd === true,
       })
       publishBookmarkState()
     })
@@ -1320,14 +1462,17 @@ async function startReading(init) {
     const chapters = flattenToc(book.toc || [])
     view.startViewportActivityTracking()
     ready = true
+    void appearanceController?.refresh?.()?.catch?.(() => {})
     send('ready', {
       chapters,
       fixedLayout: isFixedLayout,
       rtl: book.dir === 'rtl',
     })
+    send('auto-reading-state', autoReading.getSnapshot())
     send('relocate', {
       cfi: view.lastLocation.cfi,
       fraction: typeof view.lastLocation.fraction === 'number' ? view.lastLocation.fraction : null,
+      atBookEnd: view.renderer?.atEnd === true,
       chapter: view.lastLocation.tocItem?.label || '',
       chapterHref: view.lastLocation.tocItem?.href || '',
       activity: 'initial',
@@ -1472,6 +1617,89 @@ globalThis.bookdockReader = {
     }
   },
   restoreSyncedPosition,
+  async jumpToReplacement(href, textOffset, replacement) {
+    if (typeof textOffset !== 'number' || !Number.isFinite(textOffset) || textOffset < 0) {
+      await jumpToHref(href)
+      return true
+    }
+    const resolved = activeBook?.resolveHref?.(href)
+    const sectionIndex = resolved?.index ?? (activeBook?.sections ?? []).findIndex(section => section?.id === href)
+    if (sectionIndex < 0) {
+      await jumpToHref(href)
+      return true
+    }
+    const departure = view.lastLocation?.cfi
+    const ok = await navigate({ kind: 'replacement', value: href }, async () => {
+      await view.renderer.goTo({
+        index: sectionIndex,
+        anchor: doc => textContentRangeNearOffset(doc, replacement ?? '', textOffset) ?? 0,
+      })
+    })
+    const arrived = view.lastLocation?.cfi
+    if (ok && departure && arrived && arrived !== departure) {
+      jumpHistory.push(departure)
+      emitNavigationHistory()
+      historyAutoHide.reset?.()
+    }
+    return ok
+  },
+  async countReplacements(requestId, rules) {
+    const patternRules = (Array.isArray(rules) ? rules : []).filter(rule => rule && rule.id && rule.pattern)
+    if (!patternRules.length) {
+      send('replacement-counts-result', { requestId, counts: {}, complete: true })
+      return
+    }
+    if (!activeBook?.sections?.length) {
+      send('replacement-counts-result', { requestId, counts: {}, complete: false })
+      return
+    }
+    const counts = Object.fromEntries(patternRules.map(rule => [rule.id, 0]))
+    const sections = activeBook.sections.filter(section => section?.id && section.linear !== 'no')
+    let incomplete = false
+    for (const section of sections) {
+      let markup = null
+      try {
+        if (typeof section.loadText === 'function') {
+          markup = await section.loadText()
+        } else if (typeof section.createDocument === 'function') {
+          const doc = await section.createDocument()
+          markup = doc?.documentElement?.outerHTML ?? null
+        }
+      } catch {
+        incomplete = true
+        continue
+      } finally {
+        section.unload?.()
+      }
+      if (typeof markup !== 'string') {
+        incomplete = true
+        continue
+      }
+      const per = countPatternMatches(markup, patternRules, 'application/xhtml+xml')
+      for (const [id, n] of Object.entries(per)) counts[id] = (counts[id] ?? 0) + n
+    }
+    send('replacement-counts-result', { requestId, counts, complete: !incomplete })
+  },
+  setPrefetchActive(active) {
+    prefetchActive = Boolean(active)
+    if (!prefetchActive) {
+      void autoReading?.pause()
+      pauseInlineMedia()
+    }
+  },
+  async autoReading({ action, mode, speed } = {}) {
+    if (!autoReading || !autoPreferences) return
+    if (mode === 'timed' || mode === 'smooth') autoPreferences.mode = mode
+    if (typeof speed === 'number' && Number.isFinite(speed)) autoPreferences.speed = speed
+    autoReading.setPreferences(autoPreferences)
+    if (action === 'pause') await autoReading.pause()
+    else if (action === 'stop') await autoReading.stop()
+    else if (action === 'start' && prefetchActive && !document.hidden && view.renderer?.atEnd !== true) {
+      gestureAt = -Infinity
+      pauseInlineMedia()
+      await autoReading.start()
+    }
+  },
   setSafeArea,
   fixedLayoutZoom(action, scale) {
     if (!isFixedLayout || pendingFootnote || footnoteStack.length || !Number.isFinite(scale)) return
@@ -1504,6 +1732,10 @@ globalThis.bookdockReader = {
         reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
       }, true)
       if (!applied?.layout) return
+      if (autoPreferences && autoReading) {
+        autoPreferences.readingMode = applied.layout.scrolling && !isFixedLayout ? 'scroll' : 'page'
+        autoReading.setPreferences(autoPreferences)
+      }
       publishAppearance(applied.layout, resolved)
       for (const entry of footnoteStack) {
         if (entry.view) appearanceController.applyFootnoteStyles(entry.view)
@@ -1542,6 +1774,7 @@ globalThis.bookdockReader = {
       paintedMarks = next
       await Promise.allSettled(previous.map(mark => view.deleteAnnotation?.(mark)))
       await Promise.allSettled(next.map(mark => view.addAnnotation?.(mark)))
+      await appearanceController?.setManualMarks?.(next)
     })
     marksUpdate = update.catch(() => {})
     return update
@@ -1579,7 +1812,7 @@ globalThis.bookdockReader = {
   async setFocusedAnnotation(cfi, isFriend = false) {
     const previous = focusedIdeaMark
     focusedIdeaMark = (typeof cfi === 'string' && cfi.startsWith('epubcfi('))
-      ? { value: `${cfi}|__idea-focus__`, type: 'idea-focus', color: isFriend ? '#4b5563' : '#b45309', style: 'dashed' }
+      ? { value: `${cfi}|__idea-focus__`, type: 'idea-focus', isFriend: Boolean(isFriend), color: isFriend ? '#4b5563' : '#b45309', style: 'dashed' }
       : null
     if (previous) {
       for (const content of view.renderer?.getContents?.() ?? []) {
@@ -1592,11 +1825,14 @@ globalThis.bookdockReader = {
 }
 
 window.addEventListener('pagehide', () => {
+  autoReading?.dispose()
+  historyAutoHide.dispose?.()
   clearSearchState(searchGeneration + 1, true)
   closeFootnoteOverlay()
   footnoteHandler.disposeAll()
   appearanceController?.dispose()
   view.close?.()
+  activeBook?.destroy?.()
   void archive?.close?.()
 }, { once: true })
 

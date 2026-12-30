@@ -90,6 +90,63 @@ enum class TapZone { LEFT, CENTER, RIGHT }
 
 enum class PageDirection(val command: String) { PREVIOUS("prev"), NEXT("next") }
 
+enum class AutoReadingMode(val wire: String) {
+    TIMED("timed"),
+    SMOOTH("smooth");
+
+    companion object {
+        fun fromWire(value: String?): AutoReadingMode =
+            if (value == "smooth") SMOOTH else TIMED
+    }
+}
+
+enum class AutoReadingStatus(val wire: String) {
+    IDLE("idle"),
+    RUNNING("running"),
+    PAUSED("paused");
+
+    companion object {
+        fun fromWire(value: String?): AutoReadingStatus = when (value) {
+            "running" -> RUNNING
+            "paused" -> PAUSED
+            else -> IDLE
+        }
+    }
+}
+
+data class AutoReadingState(
+    val status: AutoReadingStatus = AutoReadingStatus.IDLE,
+    val mode: AutoReadingMode = AutoReadingMode.TIMED,
+    val speed: Int = 50,
+    val error: String? = null,
+    val stepStartedAtMs: Double? = null,
+    val stepDurationMs: Double? = null,
+    val stepRemainingMs: Double? = null,
+) {
+    val isActive: Boolean get() = status == AutoReadingStatus.RUNNING || status == AutoReadingStatus.PAUSED
+
+    companion object {
+        fun fromJson(obj: JSONObject?): AutoReadingState? {
+            if (obj == null) return null
+            return AutoReadingState(
+                status = AutoReadingStatus.fromWire(obj.optString("status")),
+                mode = AutoReadingMode.fromWire(obj.optString("mode")),
+                speed = obj.optInt("speed", 50).coerceIn(1, 100),
+                error = if (obj.isNull("error")) null else obj.optString("error").takeIf { it.isNotBlank() },
+                stepStartedAtMs = if (obj.has("stepStartedAt") && !obj.isNull("stepStartedAt")) obj.optDouble("stepStartedAt") else null,
+                stepDurationMs = if (obj.has("stepDuration") && !obj.isNull("stepDuration")) obj.optDouble("stepDuration") else null,
+                stepRemainingMs = if (obj.has("stepRemaining") && !obj.isNull("stepRemaining")) obj.optDouble("stepRemaining") else null,
+            )
+        }
+    }
+}
+
+data class AutoReadingPreferences(
+    val mode: AutoReadingMode = AutoReadingMode.TIMED,
+    val speed: Int = 50,
+    val showProgressBar: Boolean = true,
+)
+
 data class ReaderAnnotationHit(
     val id: String,
     val cfi: String,
@@ -118,7 +175,10 @@ sealed interface ReaderBridgeEvent {
         val chapter: String,
         val chapterHref: String,
         val activity: String, // "initial" | "continuous" | "jump" | "sync" | "passive"
+        val atBookEnd: Boolean = false,
     ) : ReaderBridgeEvent
+
+    data class AutoReadingStateChanged(val state: AutoReadingState) : ReaderBridgeEvent
 
     data class SectionLoading(val loading: Boolean, val jumping: Boolean, val cover: Boolean) : ReaderBridgeEvent
     data class Tap(val zone: TapZone, val scrolling: Boolean) : ReaderBridgeEvent
@@ -149,6 +209,11 @@ sealed interface ReaderBridgeEvent {
     data class IdeaHit(val event: ReaderIdeaHitEvent) : ReaderBridgeEvent
     data class BookmarkStateChanged(val state: BookmarkState) : ReaderBridgeEvent
     data class BookmarkActionResult(val requestId: Long, val action: BookmarkAction?) : ReaderBridgeEvent
+    data class ReplacementCountsResult(
+        val requestId: Long,
+        val counts: Map<String, Int>,
+        val complete: Boolean,
+    ) : ReaderBridgeEvent
     data object Navigated : ReaderBridgeEvent
     data object NavigationFailed : ReaderBridgeEvent
     data class OpenFailed(val reason: String?) : ReaderBridgeEvent
@@ -337,10 +402,12 @@ class PublicationWebView(
                     }
                     "resolve-replacement-rules" -> {
                         CoroutineScope(publicationRequests + Dispatchers.Main.immediate).launch {
-                            val rules = resolveReplacementRules?.invoke() ?: "[]"
+                            val rulesArray = runCatching {
+                                JSONArray(resolveReplacementRules?.invoke() ?: "[]")
+                            }.getOrElse { JSONArray() }
                             reply.postMessage(JSONObject()
                                 .put("type", "replacement-rules")
-                                .put("rules", JSONArray(rules))
+                                .put("rules", rulesArray)
                                 .toString())
                         }
                     }
@@ -397,9 +464,22 @@ class PublicationWebView(
                                     chapter = data.optString("chapter", ""),
                                     chapterHref = data.optString("chapterHref", ""),
                                     activity = data.optString("activity", "continuous"),
+                                    atBookEnd = data.optBoolean("atBookEnd", false),
                                 )
                             )
                         }
+                    }
+                    "auto-reading-state" -> AutoReadingState.fromJson(data)?.let {
+                        emit(ReaderBridgeEvent.AutoReadingStateChanged(it))
+                    }
+                    "replacement-counts-result" -> {
+                        val requestId = data.optLong("requestId", -1L)
+                        val complete = data.optBoolean("complete", false)
+                        val countsObj = data.optJSONObject("counts")
+                        val counts = buildMap {
+                            countsObj?.keys()?.forEach { key -> put(key, countsObj.optInt(key, 0)) }
+                        }
+                        emit(ReaderBridgeEvent.ReplacementCountsResult(requestId, counts, complete))
                     }
                     "section-loading" -> emit(
                         ReaderBridgeEvent.SectionLoading(
@@ -632,7 +712,9 @@ class PublicationWebView(
                     }
                     "reopen-for-appearance" -> emit(ReaderBridgeEvent.ReopenForAppearance)
                     "sync-restored" -> {
-                        if (data.has("updatedAt")) emit(ReaderBridgeEvent.SyncRestored(data.getLong("updatedAt")))
+                        if (data.has("updatedAt") && !data.isNull("updatedAt")) {
+                            emit(ReaderBridgeEvent.SyncRestored(data.getLong("updatedAt")))
+                        }
                     }
                     "navigated" -> emit(ReaderBridgeEvent.Navigated)
                     "navigation-error" -> emit(ReaderBridgeEvent.NavigationFailed)
@@ -714,9 +796,11 @@ class PublicationWebView(
             "/theme-resource" -> {
                 val kind = uri.getQueryParameter("kind") ?: return null
                 val id = uri.getQueryParameter("id") ?: return null
-                val resource = runBlocking {
-                    loadThemeResource(kind, id, uri.getQueryParameter("cacheOnly") == "1")
-                } ?: return null
+                val resource = runCatching {
+                    runBlocking(publicationRequests) {
+                        loadThemeResource(kind, id, uri.getQueryParameter("cacheOnly") == "1")
+                    }
+                }.getOrNull() ?: return null
                 WebResourceResponse(resource.mime, null, ByteArrayInputStream(resource.bytes))
             }
             "/publication" -> {
@@ -922,13 +1006,57 @@ class PublicationWebView(
         kind: String,
         id: String?,
         forBook: Boolean,
+        mode: String? = null,
     ) {
         val sourceJson = themeSource.toJson().toString()
-        val actionJson = JSONObject().put("kind", kind).put("id", id ?: JSONObject.NULL).toString()
+        val actionJson = JSONObject()
+            .put("kind", kind)
+            .put("id", id ?: JSONObject.NULL)
+            .apply { if (mode != null) put("mode", mode) }
+            .toString()
         evaluateJavascript(
             "window.bookdockReader?.resolveAppearancePatch($sourceJson, $systemDark, $actionJson, $forBook)",
             null,
         )
+    }
+
+    fun jumpToReplacement(href: String, textOffset: Int?, replacement: String?) {
+        val escapedHref = JSONObject.quote(href)
+        val offsetArg = textOffset?.toString() ?: "null"
+        val replacementArg = if (replacement != null) JSONObject.quote(replacement) else "null"
+        evaluateJavascript("window.bookdockReader?.jumpToReplacement($escapedHref, $offsetArg, $replacementArg)", null)
+    }
+
+    fun countReplacements(requestId: Long, rules: JSONArray) {
+        evaluateJavascript("window.bookdockReader?.countReplacements($requestId, $rules)", null)
+    }
+
+    fun setPrefetchActive(active: Boolean) {
+        evaluateJavascript("window.bookdockReader?.setPrefetchActive($active)", null)
+    }
+
+    fun startAutoReading(mode: AutoReadingMode, speed: Int) {
+        val payload = JSONObject()
+            .put("action", "start")
+            .put("mode", mode.wire)
+            .put("speed", speed.coerceIn(1, 100))
+        evaluateJavascript("window.bookdockReader?.autoReading($payload)", null)
+    }
+
+    fun configureAutoReading(mode: AutoReadingMode, speed: Int) {
+        val payload = JSONObject()
+            .put("action", "configure")
+            .put("mode", mode.wire)
+            .put("speed", speed.coerceIn(1, 100))
+        evaluateJavascript("window.bookdockReader?.autoReading($payload)", null)
+    }
+
+    fun pauseAutoReading() {
+        evaluateJavascript("window.bookdockReader?.autoReading({ action: 'pause' })", null)
+    }
+
+    fun stopAutoReading() {
+        evaluateJavascript("window.bookdockReader?.autoReading({ action: 'stop' })", null)
     }
 
     fun closeFootnote() {

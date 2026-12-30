@@ -63,6 +63,7 @@ sealed class ServerException(message: String) : IOException(message) {
     class InvalidAddress : ServerException("invalid_address")
     class InvalidResponse(detail: String = "invalid_response") : ServerException(detail)
     class SyncUnsupported : ServerException("sync_unsupported")
+    class ThemePublicationUnsupported : ServerException("theme_publication_unsupported")
     class Transport(cause: Throwable) : ServerException(cause.message ?: "network_error") {
         init {
             initCause(cause)
@@ -1429,6 +1430,243 @@ class BookDockServer internal constructor(
         data
     }
 
+    internal suspend fun replacementRuleList(bookId: String?): List<app.bookdock.android.data.device.ReaderReplacementRule> {
+        val arr = replacementRules(bookId)
+        return buildList {
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let(app.bookdock.android.data.device.ReaderReplacementRule::fromJson)?.let(::add)
+            }
+        }
+    }
+
+    internal suspend fun createReplacementRule(
+        fields: JSONObject,
+    ): app.bookdock.android.data.device.ReaderReplacementRule = withContext(Dispatchers.IO) {
+        val obj = postJson(apiUrl("replacements"), fields.toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.data.device.ReaderReplacementRule.fromJson(obj) ?: throw ServerException.InvalidResponse()
+    }
+
+    internal suspend fun updateReplacementRule(
+        id: String,
+        fields: JSONObject,
+    ): app.bookdock.android.data.device.ReaderReplacementRule = withContext(Dispatchers.IO) {
+        val obj = putJson(apiUrl("replacements", id), fields.toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.data.device.ReaderReplacementRule.fromJson(obj) ?: throw ServerException.InvalidResponse()
+    }
+
+    internal suspend fun deleteReplacementRule(id: String) = withContext(Dispatchers.IO) {
+        deleteJson(apiUrl("replacements", id))
+        Unit
+    }
+
+    internal suspend fun setReplacementOverride(
+        id: String,
+        bookId: String,
+        enabled: Boolean?,
+    ): app.bookdock.android.data.device.ReaderReplacementRule = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("bookId", bookId)
+            .put("enabled", enabled ?: JSONObject.NULL)
+        val obj = putJson(apiUrl("replacements", id, "override"), body.toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.data.device.ReaderReplacementRule.fromJson(obj) ?: throw ServerException.InvalidResponse()
+    }
+
+    internal suspend fun batchDeleteReplacements(ids: List<String>) = withContext(Dispatchers.IO) {
+        postJson(apiUrl("replacements", "batch-delete"), JSONObject().put("ruleIds", JSONArray(ids)).toString())
+        Unit
+    }
+
+    internal suspend fun reorderReplacements(
+        ids: List<String>,
+    ): List<app.bookdock.android.data.device.ReaderReplacementRule> = withContext(Dispatchers.IO) {
+        val write: (List<String>) -> List<app.bookdock.android.data.device.ReaderReplacementRule> = { order ->
+            val data = putJson(
+                apiUrl("replacements", "reorder"),
+                JSONObject().put("replacementIds", JSONArray(order)).toString(),
+            ).optJSONArray("data") ?: throw ServerException.InvalidResponse()
+            buildList {
+                for (i in 0 until data.length()) {
+                    data.optJSONObject(i)?.let(app.bookdock.android.data.device.ReaderReplacementRule::fromJson)?.let(::add)
+                }
+            }
+        }
+        try {
+            write(ids)
+        } catch (e: ServerException.Api) {
+            if (e.httpStatus != 404) throw e
+            val current = replacementRuleList(null)
+            val currentIds = current.filter { it.matchType == "pattern" && it.bookId.isNullOrEmpty() }.map { it.id }
+            val reordered = app.bookdock.android.data.ResourceOrderDraft.reordered(currentIds, ids)
+            if (reordered == currentIds) current else write(reordered)
+        }
+    }
+
+    internal suspend fun importReplacements(envelope: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        postJson(apiUrl("replacements", "import"), envelope.toString())
+    }
+
+    /**
+     * Streams per-rule replacement match counts from the server.
+     * Returns `null` only when an older server returns a non-JSON 404, signaling local fallback.
+     */
+    internal suspend fun countReplacementMatches(
+        bookId: String,
+        revisionId: String,
+        rules: JSONArray,
+    ): Pair<Map<String, Int>, Boolean>? = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("revisionId", revisionId)
+            .put("rules", rules)
+        val url = apiUrl("books", bookId, "reader", "replacement-counts")
+        val request = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        executeReaderRaw(request, allowPlainNotFound = true) { resp ->
+            if (resp.code == 404) return@executeReaderRaw null
+            val source = resp.body?.source() ?: throw ServerException.InvalidResponse()
+            var result: Pair<Map<String, Int>, Boolean>? = null
+            while (!source.exhausted()) {
+                val line = source.readUtf8Line() ?: break
+                if (line.isBlank()) continue
+                val event = try {
+                    JSONObject(line)
+                } catch (_: JSONException) {
+                    throw ServerException.InvalidResponse("invalid_replacement_count_event")
+                }
+                val eventRevision = event.optString("revisionId")
+                if (eventRevision.isNotEmpty() && eventRevision != revisionId) {
+                    throw ServerException.Api(409, "REVISION_CHANGED", "Revision changed")
+                }
+                if (event.optString("type") == "progress") continue
+                if (event.optString("type") != "terminal" || result != null) {
+                    throw ServerException.InvalidResponse("invalid_replacement_count_event")
+                }
+                val status = event.optString("status")
+                if (status == "canceled") throw kotlinx.coroutines.CancellationException()
+                val complete = status == "complete"
+                val counts = if (complete) {
+                    val countsObj = event.optJSONObject("counts")
+                    buildMap {
+                        countsObj?.keys()?.forEach { key ->
+                            put(key, countsObj.optInt(key, 0))
+                        }
+                    }
+                } else {
+                    emptyMap()
+                }
+                result = counts to complete
+                break
+            }
+            result ?: throw ServerException.InvalidResponse()
+        }
+    }
+
+    internal suspend fun tocRules(): List<app.bookdock.android.data.device.InstanceTocRule> = withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("toc-rules")).optJSONArray("data") ?: throw ServerException.InvalidResponse()
+        buildList {
+            for (i in 0 until data.length()) {
+                data.optJSONObject(i)?.let(app.bookdock.android.data.device.InstanceTocRule::fromJson)?.let(::add)
+            }
+        }
+    }
+
+    internal suspend fun createTocRule(
+        name: String,
+        patterns: List<app.bookdock.android.data.device.DeviceTocPattern>,
+        enabled: Boolean = true,
+        availability: String? = null,
+        deviceRuleId: String? = null,
+    ): app.bookdock.android.data.device.InstanceTocRule = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("name", name)
+            .put("enabled", enabled)
+            .put("patterns", JSONArray().apply { patterns.forEach { put(it.toJson()) } })
+            .apply {
+                if (availability != null) put("availability", availability)
+                if (deviceRuleId != null) put("deviceRuleId", deviceRuleId)
+            }
+        val obj = postJson(apiUrl("toc-rules"), body.toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.data.device.InstanceTocRule.fromJson(obj) ?: throw ServerException.InvalidResponse()
+    }
+
+    internal suspend fun updateTocRule(
+        id: String,
+        fields: JSONObject,
+    ): app.bookdock.android.data.device.InstanceTocRule = withContext(Dispatchers.IO) {
+        val obj = putJson(apiUrl("toc-rules", id), fields.toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.data.device.InstanceTocRule.fromJson(obj) ?: throw ServerException.InvalidResponse()
+    }
+
+    internal suspend fun deleteTocRule(id: String) = withContext(Dispatchers.IO) {
+        deleteJson(apiUrl("toc-rules", id))
+        Unit
+    }
+
+    internal suspend fun seedTocRules(): List<app.bookdock.android.data.device.InstanceTocRule> = withContext(Dispatchers.IO) {
+        val data = postJson(apiUrl("toc-rules", "seed"), "{}").optJSONArray("data")
+            ?: throw ServerException.InvalidResponse()
+        buildList {
+            for (i in 0 until data.length()) {
+                data.optJSONObject(i)?.let(app.bookdock.android.data.device.InstanceTocRule::fromJson)?.let(::add)
+            }
+        }
+    }
+
+    internal suspend fun batchDeleteTocRules(ids: List<String>) = withContext(Dispatchers.IO) {
+        postJson(apiUrl("toc-rules", "batch-delete"), JSONObject().put("ruleIds", JSONArray(ids)).toString())
+        Unit
+    }
+
+    internal suspend fun reorderTocRules(ids: List<String>): List<app.bookdock.android.data.device.InstanceTocRule> = withContext(Dispatchers.IO) {
+        val write: (List<String>) -> List<app.bookdock.android.data.device.InstanceTocRule> = { order ->
+            val data = putJson(
+                apiUrl("toc-rules", "reorder"),
+                JSONObject().put("tocRuleIds", JSONArray(order)).toString(),
+            ).optJSONArray("data") ?: throw ServerException.InvalidResponse()
+            buildList {
+                for (i in 0 until data.length()) {
+                    data.optJSONObject(i)?.let(app.bookdock.android.data.device.InstanceTocRule::fromJson)?.let(::add)
+                }
+            }
+        }
+        try {
+            write(ids)
+        } catch (e: ServerException.Api) {
+            if (e.httpStatus != 404) throw e
+            val current = tocRules()
+            val currentIds = current.map { it.id }
+            val reordered = app.bookdock.android.data.ResourceOrderDraft.reordered(currentIds, ids)
+            if (reordered == currentIds) current else write(reordered)
+        }
+    }
+
+    internal suspend fun importTocRules(envelope: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        postJson(apiUrl("toc-rules", "import"), envelope.toString())
+    }
+
+    internal suspend fun rebuildServerToc(
+        bookId: String,
+        libraryId: String? = null,
+        workId: String? = null,
+        linkId: String? = null,
+        preview: Boolean,
+        fields: JSONObject,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val action = if (preview) "toc-preview" else "re-toc"
+        val url = if (libraryId != null && workId != null && linkId != null) {
+            apiUrl("libraries", libraryId, "books", workId, "versions", linkId, action)
+        } else {
+            apiUrl("books", bookId, action)
+        }
+        return@withContext postJson(url, fields.toString()).optJSONObject("data") ?: JSONObject()
+    }
+
     suspend fun getProgress(bookId: String, background: Boolean = false): ReadingProgress? {
         val activeUserId = account?.userId ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
         val url = apiUrl("progress", bookId).newBuilder()
@@ -1967,6 +2205,147 @@ class BookDockServer internal constructor(
             if (bytes.isEmpty()) throw ServerException.InvalidResponse("empty_theme_resource")
             PublicationEntryBytes(requireNotNull(mime), bytes)
         }
+    }
+
+    // --- Reading Theme Library & Assets (mirroring iOS ReadingResources.swift) ---
+
+    suspend fun currentInstanceThemes(): JSONObject = withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("reading-themes", "instance")).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse("missing_instance_themes")
+        data
+    }
+
+    suspend fun uploadThemeAsset(
+        file: File,
+        mime: String,
+        assetId: String,
+        fileName: String = file.name,
+    ): String = withContext(Dispatchers.IO) {
+        if (mime !in setOf("image/jpeg", "image/png", "image/webp")) {
+            throw ServerException.InvalidResponse("unsupported_theme_asset")
+        }
+        val safeName = fileName.map { ch ->
+            if (ch == '"' || ch == '\\' || ch == '\r' || ch == '\n') '_' else ch
+        }.joinToString("").ifBlank { "asset.bin" }
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("assetId", assetId)
+            .addFormDataPart("file", safeName, file.asRequestBody(mime.toMediaType()))
+            .build()
+        val data = executeJson(Request.Builder().url(apiUrl("reading-themes", "assets")).post(body).build())
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse("missing_uploaded_asset")
+        data.stringOrNull("assetId") ?: throw ServerException.InvalidResponse("missing_uploaded_asset_id")
+    }
+
+    suspend fun deleteThemeAsset(id: String) = withContext(Dispatchers.IO) {
+        deleteJson(apiUrl("reading-themes", "assets", id))
+        Unit
+    }
+
+    suspend fun publishInstanceThemes(items: List<JSONObject>) = withContext(Dispatchers.IO) {
+        val payload = JSONObject().put("items", JSONArray(items))
+        postJson(apiUrl("reading-themes", "instance"), payload.toString())
+        Unit
+    }
+
+    suspend fun deleteInstanceThemeItem(apiKind: String, id: String) = withContext(Dispatchers.IO) {
+        deleteJson(apiUrl("reading-themes", "instance", apiKind, id))
+        Unit
+    }
+
+    suspend fun updateThemeOrder(
+        kind: String,
+        ids: List<String>,
+        expectedAccount: ServerAccount,
+        defaultsRaw: String? = null,
+        normalizeLegacy: ((String) -> String)? = null,
+    ) {
+        if (account != expectedAccount) throw CancellationException("Account changed")
+        try {
+            editAccountThemes(
+                expectedAccount = expectedAccount,
+                defaultsRaw = defaultsRaw,
+                normalizeLegacy = normalizeLegacy,
+            ) { library ->
+                val arr = library.optJSONArray(kind) ?: JSONArray()
+                val byId = LinkedHashMap<String, JSONObject>(arr.length())
+                val current = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val id = item.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    byId.putIfAbsent(id, item)
+                    current.add(id)
+                }
+                val reordered = app.bookdock.android.data.ResourceOrderDraft.reordered(current, ids)
+                val next = JSONArray()
+                reordered.forEach { id -> byId[id]?.let(next::put) }
+                library.put(kind, next)
+            }
+        } catch (e: Exception) {
+            if (account != expectedAccount) throw CancellationException("Account changed")
+            throw e
+        }
+    }
+
+    /**
+     * Atomically updates `customThemes` via `PUT /api/v1/settings` (with `expectedCustomThemes`
+     * optimistic concurrency and up to 3 attempts on HTTP 409) or publishes to instance via
+     * `POST /api/v1/reading-themes/instance/publish` when [publishing] is provided.
+     * Mirrors iOS `BookDockServer.editAccountThemes`.
+     */
+    suspend fun editAccountThemes(
+        expectedAccount: ServerAccount? = account,
+        publishing: JSONObject? = null,
+        uploads: app.bookdock.android.model.ThemeUploads? = null,
+        defaultsRaw: String? = null,
+        normalizeLegacy: ((String) -> String)? = null,
+        edit: (JSONObject) -> Unit,
+    ): String = withContext(Dispatchers.IO) {
+        val targetAccount = expectedAccount ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+        for (attempt in 0 until 3) {
+            if (account != targetAccount) throw ServerException.Api(403, "FORBIDDEN", null)
+            val previousSettings = readerSettings()
+            val previousRaw = previousSettings.stringOrNull("customThemes")
+            val library = app.bookdock.android.model.ReaderThemeLibraryHelper.personalThemeLibrary(
+                previousRaw,
+                defaultsRaw,
+                normalizeLegacy,
+            )
+            edit(library)
+            val next = app.bookdock.android.model.ReaderThemeLibraryHelper.canonicalJson(library)
+            if (account != targetAccount) throw ServerException.Api(403, "FORBIDDEN", null)
+            try {
+                val change = JSONObject()
+                    .put("customThemes", next)
+                    .put("expectedCustomThemes", previousRaw ?: JSONObject.NULL)
+                kotlinx.coroutines.currentCoroutineContext().let { ctx ->
+                    if (ctx[kotlinx.coroutines.Job]?.isCancelled == true) {
+                        throw CancellationException("Theme edit cancelled")
+                    }
+                }
+                uploads?.canRollback = false
+                if (publishing != null) {
+                    val pubPayload = JSONObject(publishing.toString()).put("personalLibrary", change)
+                    postJson(apiUrl("reading-themes", "instance", "publish"), pubPayload.toString())
+                    if (account != targetAccount) throw CancellationException("Account changed")
+                    return@withContext next
+                }
+                val resp = putJson(apiUrl("settings"), change.toString())
+                if (account != targetAccount) throw ServerException.Api(403, "FORBIDDEN", null)
+                val updated = resp.optJSONObject("data")?.stringOrNull("customThemes") ?: next
+                return@withContext updated
+            } catch (e: ServerException.Api) {
+                if (e.httpStatus in setOf(400, 401, 403, 404, 409, 413, 422)) {
+                    if (account != targetAccount) throw CancellationException("Account changed")
+                    uploads?.canRollback = true
+                    if (e.httpStatus == 409 && attempt < 2) continue
+                    if (publishing != null && e.httpStatus == 404) {
+                        throw ServerException.ThemePublicationUnsupported()
+                    }
+                }
+                throw e
+            }
+        }
+        throw ServerException.Api(409, "CONFLICT", "Theme settings conflict")
     }
 
     private fun readerSettings(): JSONObject =
@@ -2564,10 +2943,17 @@ class BookDockServer internal constructor(
         data?.getBoolean("remaining") ?: throw ServerException.InvalidResponse()
     }
 
-    suspend fun claimReadingTimer(userId: String, deviceId: String, activityAt: Long): Boolean =
+    suspend fun claimReadingTimer(
+        userId: String,
+        deviceId: String,
+        activityAt: Long,
+        manual: Boolean = false,
+    ): Boolean =
         withContext(Dispatchers.IO) {
             val body = JSONObject().put("expectedUserId", userId).put("deviceId", deviceId)
-                .put("activityAt", activityAt).put("mode", "auto").put("explicit", false)
+                .put("activityAt", activityAt)
+                .put("mode", if (manual) "manual" else "auto")
+                .put("explicit", manual)
             val data = postJson(apiUrl("reading-records", "claim"), body.toString()).optJSONObject("data")
             data?.opt("granted") as? Boolean ?: throw ServerException.InvalidResponse()
         }

@@ -47,15 +47,23 @@ internal class ReadingReplacementStore(private val filesDir: File) {
         account: ServerAccount?,
         offline: Boolean,
         opening: OpeningReplacementRules,
+        rulesStore: ReadingRulesStore? = null,
+        orderSync: app.bookdock.android.data.ReadingOrderSync? = null,
     ) = withContext(Dispatchers.IO) {
         val bookId = (content as? ReadingContent.Server)?.bookId
         val cache = account?.let { cacheFile(it, content) }
-        val cached = cache?.let { readJson { JSONArray(it.readText()) } }
+        val cached = when {
+            content is ReadingContent.Device && account != null && rulesStore != null ->
+                rulesStore.loadCatalogJson(RuleResource.REPLACEMENTS, account)
+                    ?: cache?.let { readJson { JSONArray(it.readText()) } }
+            else -> cache?.let { readJson { JSONArray(it.readText()) } }
+        }
         val device = if (content is ReadingContent.Device) {
             readJson { JSONObject(File(filesDir, "reading-rules.json").readText()) }
         } else null
 
-        fun snapshot(rules: JSONArray?): String = effectiveRules(content, rules, device).toString()
+        fun snapshot(rules: JSONArray?): String =
+            effectiveRules(content, rules, device, account, rulesStore, orderSync).toString()
 
         opening.publishCached(snapshot(cached))
         if (server == null || account == null || cache == null || offline) return@withContext
@@ -64,7 +72,12 @@ internal class ReadingReplacementStore(private val filesDir: File) {
             currentCoroutineContext().ensureActive()
             if (server.account != account) return@withContext
             // Device books keep the cached globals for this opening, as on iOS.
-            if (content is ReadingContent.Server) opening.publishRefresh(snapshot(rules))
+            if (content is ReadingContent.Server) {
+                opening.publishRefresh(snapshot(rules))
+            } else if (content is ReadingContent.Device && rulesStore != null) {
+                rulesStore.saveCatalogJson(RuleResource.REPLACEMENTS, account, rules)
+                return@withContext
+            }
             writeCache(cache, rules)
         } catch (error: ServerException) {
             if (server.account != account || error.isUnauthorized) {
@@ -72,15 +85,73 @@ internal class ReadingReplacementStore(private val filesDir: File) {
             } else if (error.isPermissionOrMissing) {
                 opening.publishRefresh(snapshot(null))
                 cache.delete()
+                if (content is ReadingContent.Device) rulesStore?.clearCatalogCache(RuleResource.REPLACEMENTS, account)
             }
         }
     }
 
-    suspend fun exportRules(content: ReadingContent.Device, server: BookDockServer?, account: ServerAccount?): String {
+    suspend fun exportRules(
+        content: ReadingContent.Device,
+        server: BookDockServer?,
+        account: ServerAccount?,
+        rulesStore: ReadingRulesStore? = null,
+        orderSync: app.bookdock.android.data.ReadingOrderSync? = null,
+    ): String {
         val globals = server?.replacementRules(null)
         check(server?.account == account)
         val file = File(filesDir, "reading-rules.json")
-        return effectiveRules(content, globals, if (file.exists()) JSONObject(file.readText()) else null).toString()
+        return effectiveRules(
+            content,
+            globals,
+            if (file.exists()) JSONObject(file.readText()) else null,
+            account,
+            rulesStore,
+            orderSync,
+        ).toString()
+    }
+
+    fun deviceManagementRules(
+        content: ReadingContent.Device,
+        rulesStore: ReadingRulesStore,
+        account: ServerAccount?,
+        orderSync: app.bookdock.android.data.ReadingOrderSync?,
+        accountGlobals: List<ReaderReplacementRule>,
+    ): List<ReaderReplacementRule> {
+        val device = rulesStore.deviceRules()
+        val overrides = device.overrides[content.bookKey].orEmpty()
+        val local = device.replacements.filter { rule ->
+            (rule.matchType == "pattern" && rule.bookId.isNullOrEmpty()) ||
+                rule.bookId.equals(content.bookId, ignoreCase = true)
+        }
+        val globals = accountGlobals.filter { it.matchType == "pattern" && it.bookId.isNullOrEmpty() }
+        val merged = ReadingRulesStore.mergedRules(
+            device = local,
+            accountRules = globals,
+            uploads = device.uploadedReplacements,
+            account = account,
+            idOf = { it.id },
+        )
+        val ordered = rulesStore.orderedRules(merged, RuleResource.REPLACEMENTS, account, orderSync) { it.id }
+        return ordered.map { rule ->
+            val isGlobal = rule.matchType == "pattern" && rule.bookId.isNullOrEmpty()
+            val overrideValue = if (isGlobal) overrides[rule.id] else null
+            rule.copy(
+                effectiveEnabled = if (isGlobal) overrideValue else null,
+                hasOverride = isGlobal && overrideValue != null,
+                locationAvailable = if (rule.matchType == "point" && rule.revisionId != content.revisionId) false else rule.locationAvailable,
+            )
+        }
+    }
+
+    internal fun editedServerRules(
+        content: ReadingContent.Server,
+        rules: List<ReaderReplacementRule>,
+        rulesStore: ReadingRulesStore? = null,
+        orderSync: app.bookdock.android.data.ReadingOrderSync? = null,
+    ): String {
+        val raw = JSONArray().apply { rules.forEach { put(it.toJson()) } }
+        writeCache(cacheFile(content.account, content), raw)
+        return effectiveRules(content, raw, null, content.account, rulesStore, orderSync).toString()
     }
 
     internal fun cacheFile(account: ServerAccount, content: ReadingContent): File {
@@ -118,17 +189,27 @@ internal class ReadingReplacementStore(private val filesDir: File) {
             content: ReadingContent,
             accountRules: JSONArray?,
             deviceRules: JSONObject?,
+            account: ServerAccount? = null,
+            rulesStore: ReadingRulesStore? = null,
+            orderSync: app.bookdock.android.data.ReadingOrderSync? = null,
         ): JSONArray {
-            val result = JSONArray()
-            fun add(rules: JSONArray?, bookId: String?, globalOnly: Boolean, overrides: JSONObject? = null) {
+            val collected = mutableListOf<JSONObject>()
+            fun collect(
+                rules: JSONArray?,
+                bookId: String?,
+                globalOnly: Boolean,
+                overrides: JSONObject? = null,
+                skipIds: Set<String> = emptySet(),
+            ) {
                 if (rules == null) return
                 for (index in 0 until rules.length()) {
                     val original = rules.optJSONObject(index) ?: continue
                     val id = original.optString("id")
+                    if (id.isEmpty() || id in skipIds) continue
                     val scope = (original.opt("bookId") as? String).orEmpty()
                     val pattern = original.optString("matchType") == "pattern"
                     val global = pattern && scope.isEmpty()
-                    if (id.isEmpty() || (!global && (globalOnly || scope.isEmpty() || scope != bookId))) continue
+                    if (!global && (globalOnly || scope.isEmpty() || !scope.equals(bookId, ignoreCase = true))) continue
                     val enabled = if (content is ReadingContent.Device) {
                         (if (global) overrides?.opt(id) as? Boolean else null) ?: original.optBoolean("enabled")
                     } else {
@@ -145,19 +226,38 @@ internal class ReadingReplacementStore(private val filesDir: File) {
                         }
                         else -> continue
                     }
-                    result.put(JSONObject(original.toString()).put("effectiveEnabled", true))
+                    collected.add(JSONObject(original.toString()).put("effectiveEnabled", true))
                 }
             }
             when (content) {
                 is ReadingContent.Device -> {
                     val overrides = deviceRules?.optJSONObject("overrides")?.optJSONObject(content.bookKey)
-                    add(accountRules, null, globalOnly = true, overrides = overrides)
-                    add(deviceRules?.optJSONArray("replacements"), content.bookId, globalOnly = false, overrides = overrides)
+                    val uploadedIds = buildSet {
+                        if (account != null && deviceRules != null) {
+                            val parsed = DeviceRules.fromJson(deviceRules)
+                            parsed.uploadedReplacements.forEach { (localId, ref) ->
+                                if (ref.matches(account)) add(localId)
+                            }
+                        }
+                    }
+                    collect(accountRules, null, globalOnly = true, overrides = overrides)
+                    collect(
+                        deviceRules?.optJSONArray("replacements"),
+                        content.bookId,
+                        globalOnly = false,
+                        overrides = overrides,
+                        skipIds = uploadedIds,
+                    )
                 }
-                is ReadingContent.Server -> add(accountRules, content.bookId, globalOnly = false)
+                is ReadingContent.Server -> collect(accountRules, content.bookId, globalOnly = false)
                 ReadingContent.BundledSample -> Unit
             }
-            return result
+            val ordered = if (rulesStore != null) {
+                rulesStore.orderedRules(collected, RuleResource.REPLACEMENTS, account, orderSync) { it.optString("id") }
+            } else {
+                collected
+            }
+            return JSONArray().apply { ordered.forEach { put(it) } }
         }
     }
 }

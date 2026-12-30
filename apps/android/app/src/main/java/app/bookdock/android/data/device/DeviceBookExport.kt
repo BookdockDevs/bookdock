@@ -131,9 +131,9 @@ internal suspend fun exportDeviceBook(
     rules: String?,
     destination: File,
 ) {
-    val source = vault.epubFile(book.id)
+    val source = vault.epubFile(book)
     if (format == book.format && (format == "epub" || rules == null)) {
-        val file = if (format == "epub") source else File(vault.bookDirectory(book.id), "normalized.txt")
+        val file = if (format == "epub") source else vault.normalizedTxtFile(book)
             .takeIf { it.isFile } ?: vault.originalTxtFile(book.id)
         file.inputStream().use { input -> destination.outputStream().use { input.copyChecked(it) } }
         return

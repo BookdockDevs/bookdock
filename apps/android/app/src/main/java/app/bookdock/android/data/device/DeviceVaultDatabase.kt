@@ -99,7 +99,22 @@ class DeviceVaultDatabase private constructor(
 
     fun bookDirectory(bookId: String): File = File(booksRootDir, bookId)
 
-    fun epubFile(bookId: String): File = File(bookDirectory(bookId), "book.epub")
+    fun editionDirectory(bookId: String, revisionId: String): File =
+        File(File(bookDirectory(bookId), "editions"), revisionId)
+
+    fun activePublicationDirectory(book: DeviceBook): File {
+        val edition = editionDirectory(book.id, book.contentRevision)
+        return if (edition.isDirectory) edition else bookDirectory(book.id)
+    }
+
+    fun epubFile(book: DeviceBook): File = File(activePublicationDirectory(book), "book.epub")
+
+    fun normalizedTxtFile(book: DeviceBook): File = File(activePublicationDirectory(book), "normalized.txt")
+
+    fun txtFactsFile(book: DeviceBook): File = File(activePublicationDirectory(book), "txt.json")
+
+    fun epubFile(bookId: String): File =
+        getBook(bookId, includeTrashed = true)?.let(::epubFile) ?: File(bookDirectory(bookId), "book.epub")
 
     fun coverFile(bookId: String): File = File(bookDirectory(bookId), "cover.jpg")
 
@@ -415,6 +430,8 @@ class DeviceVaultDatabase private constructor(
                 db.delete("device_progress", "book_id = ?", arrayOf(bookId))
                 db.delete("device_marks", "book_id = ?", arrayOf(bookId))
                 db.delete("device_deleted_marks", "book_id = ?", arrayOf(bookId))
+                db.delete("device_reading_sessions", "book_id = ?", arrayOf(bookId))
+                db.delete("device_reading_completions", "book_id = ?", arrayOf(bookId))
             }
             db.setTransactionSuccessful()
         } finally {

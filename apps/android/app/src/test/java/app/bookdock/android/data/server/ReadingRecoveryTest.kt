@@ -552,6 +552,16 @@ class ReadingRecoveryTest {
             assertEquals(expected, open(offline = true))
             assertEquals(emptyList<String>(), open(content.copy(revisionId = "new"), offline = true))
             assertEquals(emptyList<String>(), open(content.copy(account = account.copy(userId = "other")), offline = true))
+            val edited = listOf(true, false).map { enabled ->
+                app.bookdock.android.data.device.ReaderReplacementRule.fromJson(
+                    JSONObject().put("id", "edited-$enabled").put("matchType", "pattern")
+                        .put("pattern", "text").put("enabled", !enabled).put("effectiveEnabled", enabled),
+                )!!
+            }
+            val snapshot = JSONArray(store.editedServerRules(content, edited))
+            assertEquals(1, snapshot.length())
+            assertEquals("edited-true", snapshot.getJSONObject(0).getString("id"))
+            assertEquals(listOf("edited-true"), open(offline = true))
             deny = true
             assertEquals(emptyList<String>(), open())
             assertEquals(emptyList<String>(), open(offline = true))

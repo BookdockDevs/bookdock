@@ -83,6 +83,8 @@ internal enum class AppearanceSubpage {
 internal fun ReaderMoreSettingsSubpage(
     automaticTimerEnabled: Boolean,
     onAutomaticTimerChange: (Boolean) -> Unit,
+    showTimerPill: Boolean = true,
+    onShowTimerPillChange: (Boolean) -> Unit = {},
     singleHandMode: Boolean,
     onSingleHandModeChange: (Boolean) -> Unit,
     portraitLock: Boolean,
@@ -99,6 +101,21 @@ internal fun ReaderMoreSettingsSubpage(
                 title = stringResource(R.string.reader_auto_reading_timer),
                 checked = automaticTimerEnabled,
                 onCheckedChange = onAutomaticTimerChange,
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            BookdockGroupedCard(shape = BookdockShapeTokens.card) {
+                ToggleSettingRow(
+                    title = stringResource(R.string.reader_show_timer_pill),
+                    checked = showTimerPill,
+                    onCheckedChange = onShowTimerPillChange,
+                )
+            }
+            Text(
+                text = stringResource(R.string.reader_show_timer_pill_footer),
+                fontSize = 12.sp,
+                color = colors.inkSecondary,
+                modifier = Modifier.padding(horizontal = 10.dp),
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -743,93 +760,6 @@ internal fun ReaderDisplaySubpage(
             BookdockGroupedCard {
                 ToggleSettingRow(
                     title = stringResource(R.string.reader_book_override_display),
-                    checked = isBookOverride,
-                    onCheckedChange = onToggleBookOverride,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ReaderThemeSubpage(
-    themeState: ResolvedReaderThemeState,
-    isBookOverride: Boolean,
-    hasThemeSource: Boolean,
-    onSelectTheme: (String) -> Unit,
-    onSelectPalette: (String) -> Unit,
-    onToggleBookOverride: (Boolean) -> Unit,
-    onBack: () -> Unit,
-) {
-    val colors = BookdockTheme.colors
-    SubpageScaffold(
-        title = stringResource(R.string.reader_override_theme),
-        onBack = onBack,
-    ) {
-        // All available themes
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = stringResource(R.string.reader_theme_combinations),
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = colors.inkSecondary,
-                modifier = Modifier.padding(start = 4.dp),
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                themeState.themes.chunked(4).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { option ->
-                            val builtInLabel = ReaderThemePalette.fromId(option.id)?.labelRes
-                            val label = if (builtInLabel != null) stringResource(builtInLabel) else option.name
-                            ThemeGalleryTile(
-                                option = option,
-                                label = label,
-                                selected = themeState.selectedThemeId == option.id,
-                                onClick = { onSelectTheme(option.id) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-                    }
-                }
-            }
-        }
-
-        // All available palettes
-        if (themeState.palettes.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = stringResource(R.string.reader_theme_palettes),
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.inkSecondary,
-                    modifier = Modifier.padding(start = 4.dp),
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    themeState.palettes.chunked(4).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            row.forEach { option ->
-                                val builtInLabel = ReaderThemePalette.fromId(option.id)?.labelRes
-                                val label = if (builtInLabel != null) stringResource(builtInLabel) else option.name
-                                ThemeGalleryTile(
-                                    option = option,
-                                    label = label,
-                                    selected = themeState.effectivePaletteId == option.id,
-                                    onClick = { onSelectPalette(option.id) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (hasThemeSource) {
-            BookdockGroupedCard {
-                ToggleSettingRow(
-                    title = stringResource(R.string.reader_book_override_theme),
                     checked = isBookOverride,
                     onCheckedChange = onToggleBookOverride,
                 )

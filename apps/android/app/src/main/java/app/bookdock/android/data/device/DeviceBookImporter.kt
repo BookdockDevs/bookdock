@@ -26,7 +26,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -204,6 +206,76 @@ class DeviceBookImporter(
         return book
     }
 
+    suspend fun convertTxt(
+        bookId: String,
+        selection: DeviceTocSelection?,
+        apply: Boolean,
+    ): List<DeviceTxtChapter> = withContext(Dispatchers.IO) {
+        val book = vault.getBook(bookId, includeTrashed = false)
+            ?: throw ReadingRuleValidationException.Unavailable("Book not found")
+        if (!book.format.equals("txt", ignoreCase = true)) {
+            throw ReadingRuleValidationException.InvalidInput("Not a TXT book")
+        }
+        val baseRevision = book.contentRevision
+        val newRevision = UUID.randomUUID().toString()
+        val input = vault.originalTxtFile(bookId)
+        if (!input.isFile) {
+            throw ReadingRuleValidationException.Unavailable("Original TXT missing")
+        }
+        val stageDir = File(appContext.cacheDir, "retoc-$newRevision")
+        stageDir.mkdirs()
+        try {
+            withTimeout(VALIDATION_TIMEOUT_MS) {
+                runHeadlessValidation(
+                    stageDir = stageDir,
+                    stagedSource = input,
+                    format = "txt",
+                    fileName = book.fileName,
+                    normalizeTitle = false,
+                    tocRule = selection,
+                    conversionOnly = true,
+                    contentRevision = newRevision,
+                )
+            }
+            val factsFile = File(stageDir, "txt.json")
+            if (!factsFile.isFile) {
+                throw ImportException.ValidationFailed("missing_txt_facts")
+            }
+            val factsJson = JSONObject(factsFile.readText(Charsets.UTF_8))
+            val arr = factsJson.optJSONArray("chapters") ?: JSONArray()
+            val chapters = buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val title = obj.optString("title")
+                    val level = obj.optInt("level", 1).coerceAtLeast(1)
+                    val wordCount = if (obj.has("wordCount") && !obj.isNull("wordCount")) obj.optInt("wordCount") else null
+                    add(DeviceTxtChapter(title = title, level = level, wordCount = wordCount))
+                }
+            }
+            if (!apply) return@withContext chapters
+            currentCoroutineContext().ensureActive()
+            val latest = vault.getBook(bookId, includeTrashed = false)
+                ?: throw ReadingRuleValidationException.Unavailable("Book removed")
+            if (latest.contentRevision != baseRevision) {
+                throw ReadingRuleValidationException.Unavailable("Book revision changed")
+            }
+            val destination = vault.editionDirectory(bookId, newRevision)
+            destination.parentFile?.mkdirs()
+            if (!stageDir.renameTo(destination)) {
+                stageDir.copyRecursively(destination, overwrite = true)
+            }
+            try {
+                vault.updateBook(latest.copy(contentRevision = newRevision))
+            } catch (e: Exception) {
+                destination.deleteRecursively()
+                throw e
+            }
+            chapters
+        } finally {
+            stageDir.deleteRecursively()
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun runHeadlessValidation(
         stageDir: File,
@@ -211,6 +283,9 @@ class DeviceBookImporter(
         format: String,
         fileName: String,
         normalizeTitle: Boolean,
+        tocRule: DeviceTocSelection? = null,
+        conversionOnly: Boolean = false,
+        contentRevision: String? = null,
     ): DeviceBookMetadata {
         val deferred = CompletableDeferred<DeviceBookMetadata>()
         var webView: WebView? = null
@@ -317,6 +392,9 @@ class DeviceBookImporter(
                                 put("fileName", fileName)
                                 put("normalizeTitle", normalizeTitle)
                                 put("localArchiveSize", stagedSource.length())
+                                if (tocRule != null) put("tocRule", tocRule.toJson())
+                                if (conversionOnly) put("conversionOnly", true)
+                                if (contentRevision != null) put("contentRevision", contentRevision)
                             }
                             reply.postMessage(initPayload.toString())
                         }

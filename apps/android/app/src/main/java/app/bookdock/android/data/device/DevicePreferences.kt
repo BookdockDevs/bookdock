@@ -58,12 +58,25 @@ class DevicePreferences(context: Context) {
         bookKey: String,
         account: ServerAccount?,
         accountTheme: ReaderThemeSource?,
+        deviceThemesOverride: String? = null,
     ): ReaderThemeSource = (accountTheme ?: ReaderThemeSource()).copy(
         deviceConfig = config.toCanonicalDeviceConfigJson(prefs.getString(KEY_DEVICE_CONFIG, null)),
         bookSettings = prefs.getString("$bookKey.deviceSettings", null),
         activePresetId = prefs.getString("reader.activePreset.${account?.scopeKey ?: "device"}", null),
-        deviceThemes = prefs.getString("reader.deviceThemes", null),
+        deviceThemes = deviceThemesOverride ?: prefs.getString("reader.deviceThemes", null),
     )
+
+    fun loadThemeOrder(scope: String, kind: String): List<String> {
+        val raw = prefs.getString("reader.order.$scope.$kind", null) ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveThemeOrder(scope: String, kind: String, ids: List<String>) {
+        prefs.edit { putString("reader.order.$scope.$kind", org.json.JSONArray(ids).toString()) }
+    }
 
     fun saveActivePreset(account: ServerAccount?, id: String?) {
         prefs.edit { putString("reader.activePreset.${account?.scopeKey ?: "device"}", id) }
@@ -361,6 +374,33 @@ class DevicePreferences(context: Context) {
         prefs.edit { putBoolean(KEY_READER_PORTRAIT_LOCK, enabled) }
     }
 
+    fun loadReaderShowTimerPill(): Boolean = prefs.getBoolean(KEY_READER_SHOW_TIMER_PILL, true)
+
+    fun saveReaderShowTimerPill(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_READER_SHOW_TIMER_PILL, enabled) }
+    }
+
+    fun loadAutoReadingPreferences(): app.bookdock.android.reader.AutoReadingPreferences {
+        val raw = prefs.getString(KEY_AUTO_READING_PREFS, null)
+            ?: return app.bookdock.android.reader.AutoReadingPreferences()
+        return runCatching {
+            val obj = JSONObject(raw)
+            app.bookdock.android.reader.AutoReadingPreferences(
+                mode = app.bookdock.android.reader.AutoReadingMode.fromWire(obj.optString("mode")),
+                speed = obj.optInt("speed", 50).coerceIn(1, 100),
+                showProgressBar = obj.optBoolean("showProgressBar", true),
+            )
+        }.getOrDefault(app.bookdock.android.reader.AutoReadingPreferences())
+    }
+
+    fun saveAutoReadingPreferences(value: app.bookdock.android.reader.AutoReadingPreferences) {
+        val obj = JSONObject()
+            .put("mode", value.mode.wire)
+            .put("speed", value.speed.coerceIn(1, 100))
+            .put("showProgressBar", value.showProgressBar)
+        prefs.edit { putString(KEY_AUTO_READING_PREFS, obj.toString()) }
+    }
+
     // Device-local runtime state (checkpoints & retry queue), separate from SQLite domain tables.
     fun loadTimerDraftsJson(): String? = prefs.getString(KEY_TIMER_DRAFTS_JSON, null)
 
@@ -504,6 +544,8 @@ class DevicePreferences(context: Context) {
         const val KEY_AUTOMATIC_READING_TIMER = "automatic_reading_timer"
         const val KEY_READER_SINGLE_HAND_MODE = "reader_single_hand_mode"
         const val KEY_READER_PORTRAIT_LOCK = "reader_portrait_lock"
+        const val KEY_READER_SHOW_TIMER_PILL = "reader_show_timer_pill"
+        const val KEY_AUTO_READING_PREFS = "bookdock.reader.autoReadingPreferences"
         const val KEY_TIMER_DRAFTS_JSON = "reading_timer_drafts_json"
         const val KEY_PENDING_SESSION_UPLOADS_JSON = "reading_pending_session_uploads_json"
         const val KEY_DEVICE_READING_GOALS = "reading_goals"

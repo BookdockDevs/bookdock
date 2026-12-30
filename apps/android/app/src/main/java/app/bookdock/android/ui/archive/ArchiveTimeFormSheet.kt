@@ -91,7 +91,7 @@ sealed interface ArchiveTimeFormMode {
 
     data class ManualConfirm(
         val session: ReadingSession,
-        val onSave: (ReadingSession) -> Unit,
+        val onSave: suspend (ReadingSession) -> Result<Unit>,
         val onDiscard: () -> Unit,
     ) : ArchiveTimeFormMode
 }
@@ -250,36 +250,38 @@ internal fun ArchiveTimeFormSheet(
 
         when (mode) {
             is ArchiveTimeFormMode.ManualConfirm -> {
-                if (isUntouchedManual) {
-                    mode.onSave(mode.session)
+                val target = if (isUntouchedManual) {
+                    mode.session
                 } else {
-                    val updated = mode.session.copy(
+                    mode.session.copy(
                         startedAt = startedAtMs,
                         endedAt = startedAtMs?.plus(totalSeconds * 1000L),
                         durationSeconds = totalSeconds,
                         date = dateStr,
                         timezone = zone.id,
+                        startCfi = null,
+                        endCfi = null,
                         startFraction = progressRange.first,
                         endFraction = progressRange.second,
-                        fragments = if (startedAtMs != null) {
-                            listOf(
-                                app.bookdock.android.model.ReadingTimeFragment(
-                                    startedAtMs,
-                                    startedAtMs + totalSeconds * 1000L,
-                                ),
-                            )
-                        } else {
-                            emptyList()
-                        },
-                        coverage = if (progressRange.first != null && progressRange.second != null) {
-                            listOf(progressRange.first!! to progressRange.second!!)
-                        } else {
-                            emptyList()
-                        },
+                        fragments = emptyList(),
+                        coverage = emptyList(),
                     )
-                    mode.onSave(updated)
                 }
-                onDismiss()
+                saving = true
+                scope.launch {
+                    val result = mode.onSave(target)
+                    saving = false
+                    if (result.isSuccess) {
+                        onDismiss()
+                    } else {
+                        val err = result.exceptionOrNull()
+                        errorMessage = if (extractReadingConflictDetails(err) != null) {
+                            errOverlapEdit
+                        } else {
+                            err?.message?.takeIf { it.isNotBlank() } ?: fallbackError
+                        }
+                    }
+                }
             }
 
             is ArchiveTimeFormMode.ArchiveEdit -> {

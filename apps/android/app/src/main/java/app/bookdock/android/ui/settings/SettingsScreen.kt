@@ -70,6 +70,8 @@ fun SettingsScreen(
     onSetThemeMode: (ThemeMode) -> Unit,
     onOpenSampleBook: () -> Unit,
     onOpenStorageManagement: () -> Unit = {},
+    onOpenTocRules: () -> Unit = {},
+    onOpenReplacements: () -> Unit = {},
     onRefreshStorage: () -> Unit = {},
     peekAvatar: () -> ByteArray? = { null },
     loadAvatar: suspend () -> ByteArray? = { null },
@@ -308,6 +310,53 @@ fun SettingsScreen(
                         modifier = Modifier.size(16.dp),
                     )
                 }
+            }
+        }
+
+        // Section 2.5: Reading Rules (mirrors iOS SettingsView reading section order: Replacements then Chapter Rules)
+        SettingsSection(title = stringResource(R.string.section_reading)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clickable(role = Role.Button, onClick = onOpenReplacements)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.replacements_title),
+                    fontSize = 14.5.sp,
+                    color = colors.ink,
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.inkTertiary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            BookdockInsetDivider(startIndent = 14.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clickable(role = Role.Button, onClick = onOpenTocRules)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.toc_rules_title),
+                    fontSize = 14.5.sp,
+                    color = colors.ink,
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.inkTertiary,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
 

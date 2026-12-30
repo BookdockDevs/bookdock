@@ -3,6 +3,25 @@ package app.bookdock.android.model
 import org.json.JSONArray
 import org.json.JSONObject
 
+enum class ReaderCssMode(val rawValue: String) {
+    FOLLOW("follow"),
+    OFF("off"),
+    CARD("card");
+
+    companion object {
+        fun fromRaw(raw: String?): ReaderCssMode = when (raw) {
+            "off" -> OFF
+            "card" -> CARD
+            else -> FOLLOW
+        }
+    }
+}
+
+data class ReaderThemeCardItem(
+    val id: String,
+    val name: String,
+)
+
 data class ReaderThemeOption(
     val id: String,
     val name: String,
@@ -10,6 +29,11 @@ data class ReaderThemeOption(
     val foregroundHex: String,
     val accentHex: String,
     val isBuiltIn: Boolean = false,
+    val wallpaperId: String? = null,
+    val wallpaperOpacity: Double = 1.0,
+    val wallpaperBlur: Double = 0.0,
+    val hasCss: Boolean = false,
+    val highlightCount: Int = 0,
 ) {
     companion object {
         val builtInDefaults: List<ReaderThemeOption> = ReaderThemePalette.entries.map { palette ->
@@ -35,9 +59,24 @@ data class ReaderThemeOption(
             val fg = colors?.optString("fg")?.takeIf(::isHexColor)
                 ?: builtIn?.foregroundHex
                 ?: ReaderThemePalette.PAPER.foregroundHex
-            val accent = colors?.optString("accent")?.takeIf(::isHexColor)
+            // Match iOS ReaderAppearanceSnapshot.parseThemeOptions: prefer `primary` over legacy `accent`.
+            val accent = colors?.optString("primary")?.takeIf(::isHexColor)
+                ?: colors?.optString("accent")?.takeIf(::isHexColor)
                 ?: builtIn?.accentHex
                 ?: fg
+            val wallpaper = obj.optJSONObject("wallpaper")
+            val wallpaperId = wallpaper?.optString("wallpaperAssetId")
+                ?.takeIf { !wallpaper.isNull("wallpaperAssetId") && it.isNotBlank() }
+            val opacity = if (wallpaper != null && wallpaper.has("wallpaperOpacity") && !wallpaper.isNull("wallpaperOpacity")) {
+                wallpaper.optDouble("wallpaperOpacity", 1.0).takeIf { it.isFinite() } ?: 1.0
+            } else {
+                1.0
+            }
+            val blur = if (wallpaper != null && wallpaper.has("wallpaperBlur") && !wallpaper.isNull("wallpaperBlur")) {
+                wallpaper.optDouble("wallpaperBlur", 0.0).takeIf { it.isFinite() } ?: 0.0
+            } else {
+                0.0
+            }
             return ReaderThemeOption(
                 id = id,
                 name = name,
@@ -45,6 +84,11 @@ data class ReaderThemeOption(
                 foregroundHex = fg,
                 accentHex = accent,
                 isBuiltIn = builtIn != null,
+                wallpaperId = wallpaperId,
+                wallpaperOpacity = opacity,
+                wallpaperBlur = blur,
+                hasCss = obj.optBoolean("hasCss", false),
+                highlightCount = obj.optInt("highlightCount", 0),
             )
         }
 
@@ -65,10 +109,15 @@ sealed interface ThemeGallerySlot {
 data class ResolvedReaderThemeState(
     val themes: List<ReaderThemeOption> = ReaderThemeOption.builtInDefaults,
     val palettes: List<ReaderThemeOption> = ReaderThemeOption.builtInDefaults,
+    val cssCards: List<ReaderThemeCardItem> = emptyList(),
+    val highlightCards: List<ReaderThemeCardItem> = emptyList(),
     val selectedThemeId: String? = null,
     val lightThemeId: String? = ReaderThemePalette.PAPER.id,
     val darkThemeId: String? = ReaderThemePalette.NIGHT.id,
     val effectivePaletteId: String? = null,
+    val effectiveCssId: String? = null,
+    val cssMode: ReaderCssMode = ReaderCssMode.FOLLOW,
+    val effectiveHighlightIds: List<String> = emptyList(),
     val slot: String = "light",
     val pageBackgroundHex: String? = null,
 ) {
@@ -165,13 +214,34 @@ data class ResolvedReaderThemeState(
                     ReaderThemeOption.fromJson(obj)?.let(::add)
                 }
             }
+            fun parseCards(array: JSONArray?): List<ReaderThemeCardItem> = buildList {
+                if (array == null) return@buildList
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val name = obj.optString("name").takeIf { it.isNotBlank() } ?: continue
+                    add(ReaderThemeCardItem(id = id, name = name))
+                }
+            }
+            fun parseStrings(array: JSONArray?): List<String> = buildList {
+                if (array == null) return@buildList
+                for (i in 0 until array.length()) {
+                    val value = array.optString(i)
+                    if (value.isNotBlank()) add(value)
+                }
+            }
             return ResolvedReaderThemeState(
                 themes = parseOptions(json.optJSONArray("themes")).ifEmpty { ReaderThemeOption.builtInDefaults },
                 palettes = parseOptions(json.optJSONArray("palettes")).ifEmpty { ReaderThemeOption.builtInDefaults },
+                cssCards = parseCards(json.optJSONArray("cssCards")),
+                highlightCards = parseCards(json.optJSONArray("highlightCards")),
                 selectedThemeId = optStringOrNull("selectedThemeId"),
                 lightThemeId = optStringOrNull("lightThemeId"),
                 darkThemeId = optStringOrNull("darkThemeId"),
                 effectivePaletteId = optStringOrNull("effectivePaletteId"),
+                effectiveCssId = optStringOrNull("effectiveCssId"),
+                cssMode = ReaderCssMode.fromRaw(optStringOrNull("cssMode")),
+                effectiveHighlightIds = parseStrings(json.optJSONArray("effectiveHighlightIds")),
                 slot = optStringOrNull("slot") ?: "light",
                 pageBackgroundHex = optStringOrNull("pageBackground"),
             )
