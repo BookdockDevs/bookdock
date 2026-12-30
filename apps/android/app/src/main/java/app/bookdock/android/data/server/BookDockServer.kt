@@ -1746,8 +1746,12 @@ class BookDockServer internal constructor(
 
     suspend fun uploadIdeaImage(
         bookId: String, target: String?, draft: String, image: ReaderContentImage, file: java.io.File,
+    ): ReaderContentImage = uploadContentImage("idea", bookId, target, draft, image, file)
+
+    suspend fun uploadContentImage(
+        domain: String, bookId: String, target: String?, draft: String, image: ReaderContentImage, file: java.io.File,
     ): ReaderContentImage = withContext(Dispatchers.IO) {
-        val url = apiUrl("content-files").newBuilder().addQueryParameter("domain", "idea")
+        val url = apiUrl("content-files").newBuilder().addQueryParameter("domain", domain)
             .addQueryParameter("kind", "image").addQueryParameter("draftId", draft)
             .addQueryParameter("bookVersionId", bookId)
             .apply { if (target != null) addQueryParameter("targetId", target) }.build()
@@ -2766,6 +2770,385 @@ class BookDockServer internal constructor(
 
     suspend fun deleteReview(reviewId: String) {
         withContext(Dispatchers.IO) { deleteJson(apiUrl("reviews", reviewId)) }
+        invalidateReviewCaches()
+        invalidateProfileCaches()
+    }
+
+    // --- Social: Reviews, Discussions, Profile, Activity & Notifications ---
+
+    private val reviewContextCache = java.util.concurrent.ConcurrentHashMap<String, app.bookdock.android.model.InstanceReviewContext>()
+    private val profileCache = java.util.concurrent.ConcurrentHashMap<String, app.bookdock.android.model.ReaderProfile>()
+    private val personalActivityCache = java.util.concurrent.ConcurrentHashMap<String, app.bookdock.android.model.ActivityPage>()
+    private val libraryActivityCache = java.util.concurrent.ConcurrentHashMap<String, app.bookdock.android.model.ActivityPage>()
+    private val notificationInboxCache = java.util.concurrent.ConcurrentHashMap<Boolean, app.bookdock.android.model.InteractionPage<app.bookdock.android.model.ReaderNotification>>()
+    @Volatile private var lastUnreadNotificationCount: Int? = null
+
+    fun invalidateReviewCaches() { reviewContextCache.clear() }
+    fun invalidateProfileCaches() { profileCache.clear(); personalActivityCache.clear() }
+    fun invalidateLibraryActivityCaches() { libraryActivityCache.clear() }
+    fun invalidateNotificationInbox() { notificationInboxCache.clear() }
+    fun clearSocialCaches() {
+        invalidateReviewCaches()
+        invalidateProfileCaches()
+        invalidateLibraryActivityCaches()
+        invalidateNotificationInbox()
+        lastUnreadNotificationCount = null
+    }
+
+    fun cachedReviewContext(bookVersionId: String): app.bookdock.android.model.InstanceReviewContext? =
+        reviewContextCache[bookVersionId]
+
+    fun cachedReviewWorkContext(libraryId: String, libraryBookId: String): app.bookdock.android.model.InstanceReviewContext? =
+        reviewContextCache["work:$libraryId:$libraryBookId"]
+
+    fun cachedReaderProfile(userId: String): app.bookdock.android.model.ReaderProfile? =
+        profileCache[userId]
+
+    fun cachedPersonalActivity(userId: String, type: app.bookdock.android.model.PersonalActivityFilter): app.bookdock.android.model.ActivityPage? =
+        personalActivityCache["$userId:${type.rawValue}"]
+
+    fun cachedLibraryActivity(libraryId: String, type: app.bookdock.android.model.LibraryActivityFilter): app.bookdock.android.model.ActivityPage? =
+        libraryActivityCache["$libraryId:${type.rawValue}"]
+
+    fun cachedNotifications(unreadOnly: Boolean): app.bookdock.android.model.InteractionPage<app.bookdock.android.model.ReaderNotification>? =
+        notificationInboxCache[unreadOnly]
+
+    suspend fun reviewContext(bookVersionId: String, force: Boolean = false): app.bookdock.android.model.InstanceReviewContext =
+        withContext(Dispatchers.IO) {
+            if (!force) reviewContextCache[bookVersionId]?.let { return@withContext it }
+            val data = getJson(apiUrl("reviews", "by-book", bookVersionId)).optJSONObject("data")
+                ?: throw ServerException.InvalidResponse()
+            app.bookdock.android.model.InstanceReviewContext.fromJson(data).also {
+                reviewContextCache[bookVersionId] = it
+            }
+        }
+
+    suspend fun reviewWorkContext(
+        libraryId: String,
+        libraryBookId: String,
+        force: Boolean = false,
+    ): app.bookdock.android.model.InstanceReviewContext = withContext(Dispatchers.IO) {
+        val cacheKey = "work:$libraryId:$libraryBookId"
+        if (!force) reviewContextCache[cacheKey]?.let { return@withContext it }
+        val url = apiUrl("reviews", "work").newBuilder()
+            .addQueryParameter("libraryId", libraryId)
+            .addQueryParameter("libraryBookId", libraryBookId)
+            .build()
+        val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.model.InstanceReviewContext.fromJson(data).also {
+            reviewContextCache[cacheKey] = it
+        }
+    }
+
+    suspend fun reviewDiscussion(reviewId: String): app.bookdock.android.model.ReviewDiscussion =
+        withContext(Dispatchers.IO) {
+            val data = getJson(apiUrl("reviews", reviewId)).optJSONObject("data")
+                ?: throw ServerException.InvalidResponse()
+            val review = app.bookdock.android.model.InstanceReview.fromJson(data.getJSONObject("review"))
+            val comments = data.getJSONArray("comments").objects()
+            val likers = data.getJSONArray("likers").objects().map(app.bookdock.android.model.InteractionAuthor::fromJson)
+            app.bookdock.android.model.ReviewDiscussion(review, comments, likers)
+        }
+
+    suspend fun createReview(
+        draft: app.bookdock.android.model.ReviewDraft,
+        bookVersionId: String,
+    ): app.bookdock.android.model.InstanceReview = withContext(Dispatchers.IO) {
+        val fields = prepareReviewFields(draft, original = null).apply {
+            put("bookVersionId", bookVersionId)
+        }
+        val data = postJson(apiUrl("reviews"), fields.toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        invalidateReviewCaches()
+        invalidateProfileCaches()
+        app.bookdock.android.model.InstanceReview.fromJson(data)
+    }
+
+    suspend fun editReview(
+        reviewId: String,
+        draft: app.bookdock.android.model.ReviewDraft,
+        original: app.bookdock.android.model.InstanceReview? = null,
+    ): app.bookdock.android.model.InstanceReview = withContext(Dispatchers.IO) {
+        val previous = original ?: reviewDiscussion(reviewId).review
+        val fields = prepareReviewFields(draft, original = previous)
+        val data = putJson(apiUrl("reviews", reviewId), fields.toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        invalidateReviewCaches()
+        invalidateProfileCaches()
+        app.bookdock.android.model.InstanceReview.fromJson(data)
+    }
+
+    private fun prepareReviewFields(
+        draft: app.bookdock.android.model.ReviewDraft,
+        original: app.bookdock.android.model.InstanceReview?,
+    ): JSONObject {
+        val fields = draft.validatedFields()
+        fields.remove("imageIds")
+        val oldIds = original?.files?.map { it.id }.orEmpty()
+        val imageRegex = Regex("""!\[(?:\\.|[^\]\n])*\]\(<?/api/v1/content-files/(cfile_[A-Za-z0-9_-]{21})>?(?:[ \t]+["'][^\n]*?["'])?\)""")
+        var body = draft.body.orEmpty()
+        val currentIds = imageRegex.findAll(body).map { it.groupValues[1] }.toList()
+        val desired = draft.imageIds ?: (currentIds + oldIds).distinct()
+        require(desired.size <= 100 && desired.all { it.matches(Regex("""^cfile_[A-Za-z0-9_-]{21}$""")) })
+        if (desired.isEmpty() && draft.imageIds == null) return fields
+        val wanted = desired.toSet()
+        body = imageRegex.replace(body) { match ->
+            if (match.groupValues[1] in wanted) match.value else ""
+        }
+        val present = currentIds.toMutableSet()
+        for (id in desired) {
+            if (present.add(id)) {
+                body += (if (body.isEmpty()) "" else "\n\n") + "![](/api/v1/content-files/$id)"
+            }
+        }
+        require(body.length <= app.bookdock.android.model.ReviewDraft.MAX_BODY_UTF16)
+        require(draft.rating != null || body.isNotBlank())
+        fields.put("body", body)
+        if (desired.isNotEmpty()) fields.put("bodyFormat", app.bookdock.android.model.ReviewBodyFormat.MARKDOWN.rawValue)
+        return fields
+    }
+
+    suspend fun reviewAction(reviewId: String, action: IdeaAction) = withContext(Dispatchers.IO) {
+        val route = if (action.comment != null) arrayOf("reviews", reviewId, "comments", action.comment) else arrayOf("reviews", reviewId)
+        when (action) {
+            is IdeaAction.Like -> putJson(apiUrl(*route, "like"), JSONObject().put("liked", action.liked).toString())
+            is IdeaAction.Send -> if (action.comment != null) {
+                putJson(apiUrl(*route), JSONObject().put("body", action.text).toString())
+            } else {
+                val payload = JSONObject()
+                    .put("requestId", action.requestId)
+                    .put("body", action.text)
+                    .apply { if (action.reply != null) put("replyToId", action.reply) }
+                postJson(apiUrl(*route, "comments"), payload.toString())
+            }
+            is IdeaAction.Delete -> deleteJson(apiUrl(*route))
+        }
+        invalidateReviewCaches()
+        Unit
+    }
+
+    suspend fun ideaDiscussion(ideaId: String, revisionId: String? = null): IdeaDiscussion =
+        withContext(Dispatchers.IO) {
+            val activeAccount = account ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+            val url = apiUrl("ideas", ideaId).newBuilder().apply {
+                if (!revisionId.isNullOrBlank()) addQueryParameter("revisionId", revisionId)
+            }.build()
+            val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+            IdeaDiscussion(
+                ReaderIdea.parse(data.getJSONObject("idea"), activeAccount.userId),
+                data.getJSONArray("comments").objects(),
+                data.getJSONArray("likers").likers(),
+            )
+        }
+
+    suspend fun ideaAction(ideaId: String, action: IdeaAction) = withContext(Dispatchers.IO) {
+        val route = if (action.comment != null) arrayOf("ideas", ideaId, "comments", action.comment) else arrayOf("ideas", ideaId)
+        when (action) {
+            is IdeaAction.Like -> putJson(apiUrl(*route, "like"), JSONObject().put("liked", action.liked).toString())
+            is IdeaAction.Send -> if (action.comment != null) {
+                putJson(apiUrl(*route), JSONObject().put("body", action.text).toString())
+            } else {
+                val payload = JSONObject()
+                    .put("requestId", action.requestId)
+                    .put("body", action.text)
+                    .apply { if (action.reply != null) put("replyToId", action.reply) }
+                postJson(apiUrl(*route, "comments"), payload.toString())
+            }
+            is IdeaAction.Delete -> deleteJson(apiUrl(*route))
+        }
+        Unit
+    }
+
+    suspend fun reviewCommentLikers(reviewId: String, commentId: String): List<IdeaLiker> = withContext(Dispatchers.IO) {
+        getJson(apiUrl("reviews", reviewId, "comments", commentId, "likers"))
+            .optJSONArray("data")?.likers() ?: emptyList()
+    }
+
+    suspend fun readerProfile(userId: String, page: Int = 1, pageSize: Int = 20, force: Boolean = false): app.bookdock.android.model.ReaderProfile =
+        withContext(Dispatchers.IO) {
+            if (!force && page == 1) profileCache[userId]?.let { return@withContext it }
+            val today = java.time.LocalDate.now().toString()
+            val url = apiUrl("reviews", "author", userId).newBuilder()
+                .addQueryParameter("profile", "1")
+                .addQueryParameter("page", page.toString())
+                .addQueryParameter("pageSize", pageSize.toString())
+                .addQueryParameter("today", today)
+                .build()
+            val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+            app.bookdock.android.model.ReaderProfile.fromJson(data).also {
+                if (page == 1) profileCache[userId] = it
+            }
+        }
+
+    suspend fun updateAccountProfile(username: String?, bio: String?): AccountProfile = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            if (username != null) put("username", username)
+            if (bio != null) put("bio", bio)
+        }
+        require(body.length() > 0) { "At least one profile field is required" }
+        val data = patchJson(apiUrl("auth", "me"), body.toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        invalidateProfileCaches()
+        parseAccountProfile(data)
+    }
+
+    suspend fun uploadAvatar(bytes: ByteArray, mimeType: String = "image/jpeg", fileName: String = "avatar.jpg"): AccountProfile =
+        withContext(Dispatchers.IO) {
+            val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("file", fileName, bytes.toRequestBody(mimeType.toMediaType()))
+                .build()
+            val data = executeJson(Request.Builder().url(apiUrl("avatars")).post(body).build()).optJSONObject("data")
+                ?: throw ServerException.InvalidResponse()
+            invalidateProfileCaches()
+            parseAccountProfile(data)
+        }
+
+    suspend fun deleteAvatar(): AccountProfile = withContext(Dispatchers.IO) {
+        deleteJson(apiUrl("avatars"))
+        invalidateProfileCaches()
+        me()
+    }
+
+    suspend fun fetchProfilePreferences(): app.bookdock.android.model.ProfilePreferences = withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("settings")).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.model.ProfilePreferences.fromJson(data.optJSONObject("profile"))
+    }
+
+    suspend fun updateProfilePreferences(
+        isPublic: Boolean? = null,
+        showPublicStats: Boolean? = null,
+        showPublicShowcase: Boolean? = null,
+        showPublicActivity: Boolean? = null,
+    ): app.bookdock.android.model.ProfilePreferences = withContext(Dispatchers.IO) {
+        val patch = JSONObject().apply {
+            isPublic?.let { put("isPublic", it) }
+            showPublicStats?.let { put("showPublicStats", it) }
+            showPublicShowcase?.let { put("showPublicShowcase", it) }
+            showPublicActivity?.let { put("showPublicActivity", it) }
+        }
+        val data = putJson(apiUrl("settings"), JSONObject().put("profile", patch).toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        invalidateProfileCaches()
+        app.bookdock.android.model.ProfilePreferences.fromJson(data.optJSONObject("profile"))
+    }
+
+    suspend fun changePassword(oldPassword: String, newPassword: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("oldPassword", oldPassword).put("newPassword", newPassword)
+        postJson(apiUrl("auth", "password"), body.toString())
+        Unit
+    }
+
+    suspend fun personalActivity(
+        userId: String?,
+        type: app.bookdock.android.model.PersonalActivityFilter = app.bookdock.android.model.PersonalActivityFilter.ALL,
+        cursor: String? = null,
+        limit: Int = 20,
+        force: Boolean = false,
+    ): app.bookdock.android.model.ActivityPage = withContext(Dispatchers.IO) {
+        val cacheKey = if (cursor == null && userId != null) "$userId:${type.rawValue}" else null
+        if (!force && cacheKey != null) personalActivityCache[cacheKey]?.let { return@withContext it }
+        val url = apiUrl("activity").newBuilder()
+            .addQueryParameter("scope", "personal")
+            .addQueryParameter("type", type.rawValue)
+            .addQueryParameter("limit", limit.toString())
+            .apply {
+                if (!userId.isNullOrBlank()) addQueryParameter("userId", userId)
+                if (!cursor.isNullOrBlank()) addQueryParameter("cursor", cursor)
+            }
+            .build()
+        val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.model.ActivityPage.fromJson(data).also {
+            if (cacheKey != null) personalActivityCache[cacheKey] = it
+        }
+    }
+
+    suspend fun libraryActivity(
+        libraryId: String,
+        type: app.bookdock.android.model.LibraryActivityFilter = app.bookdock.android.model.LibraryActivityFilter.ALL,
+        cursor: String? = null,
+        groupEventId: String? = null,
+        limit: Int = 20,
+        force: Boolean = false,
+    ): app.bookdock.android.model.ActivityPage = withContext(Dispatchers.IO) {
+        val cacheKey = if (cursor == null && groupEventId == null) "$libraryId:${type.rawValue}" else null
+        if (!force && cacheKey != null) libraryActivityCache[cacheKey]?.let { return@withContext it }
+        val url = apiUrl("activity").newBuilder()
+            .addQueryParameter("scope", "library")
+            .addQueryParameter("libraryId", libraryId)
+            .addQueryParameter("type", type.rawValue)
+            .addQueryParameter("limit", limit.toString())
+            .apply {
+                if (!cursor.isNullOrBlank()) addQueryParameter("cursor", cursor)
+                if (!groupEventId.isNullOrBlank()) addQueryParameter("groupEventId", groupEventId)
+            }
+            .build()
+        val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.model.ActivityPage.fromJson(data).also {
+            if (cacheKey != null) libraryActivityCache[cacheKey] = it
+        }
+    }
+
+    suspend fun notifications(
+        page: Int = 1,
+        unreadOnly: Boolean = false,
+        force: Boolean = false,
+    ): app.bookdock.android.model.InteractionPage<app.bookdock.android.model.ReaderNotification> = withContext(Dispatchers.IO) {
+        if (!force && page == 1) notificationInboxCache[unreadOnly]?.let { return@withContext it }
+        val url = apiUrl("notifications").newBuilder()
+            .addQueryParameter("page", page.toString())
+            .addQueryParameter("unread", unreadOnly.toString())
+            .build()
+        val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        val entries = data.optJSONArray("entries")?.let { arr ->
+            List(arr.length()) { app.bookdock.android.model.ReaderNotification.fromJson(arr.getJSONObject(it)) }
+        }.orEmpty()
+        app.bookdock.android.model.InteractionPage(
+            entries = entries,
+            page = data.optInt("page", page),
+            hasMore = data.optBoolean("hasMore", false),
+        ).also {
+            if (page == 1) notificationInboxCache[unreadOnly] = it
+        }
+    }
+
+    suspend fun unreadNotifications(): app.bookdock.android.model.UnreadNotifications = withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("notifications", "unread")).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        val count = data.optInt("count", 0)
+        val prev = lastUnreadNotificationCount
+        if (prev != null && prev != count) {
+            invalidateNotificationInbox()
+        }
+        lastUnreadNotificationCount = count
+        app.bookdock.android.model.UnreadNotifications(
+            count = count,
+            hasAny = data.optBoolean("hasAny", false),
+        )
+    }
+
+    suspend fun notificationTarget(id: String): app.bookdock.android.model.ReaderNotificationTarget = withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("notifications", id, "target")).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.model.ReaderNotificationTarget(
+            available = data.optBoolean("available", false),
+            notification = data.optJSONObject("notification")?.let(app.bookdock.android.model.ReaderNotification::fromJson),
+        )
+    }
+
+    suspend fun setNotificationRead(id: String, read: Boolean) = withContext(Dispatchers.IO) {
+        putJson(apiUrl("notifications", id, "read"), JSONObject().put("read", read).toString())
+        invalidateNotificationInbox()
+        Unit
+    }
+
+    suspend fun markAllNotificationsRead() = withContext(Dispatchers.IO) {
+        putJson(apiUrl("notifications", "read-all"), "{}")
+        invalidateNotificationInbox()
+        Unit
+    }
+
+    suspend fun deleteNotification(id: String) = withContext(Dispatchers.IO) {
+        deleteJson(apiUrl("notifications", id))
+        invalidateNotificationInbox()
+        Unit
     }
 
     suspend fun fetchReadingGoals(): Pair<app.bookdock.android.model.ReadingGoals, Boolean> =
@@ -2853,6 +3236,18 @@ class BookDockServer internal constructor(
             }
         }
         val coverage = ledger.optDouble("coverage", Double.NaN).takeIf { it.isFinite() }?.let { it * 100.0 }
+        val coverageIntervals = ledger.optJSONArray("coverageIntervals")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val pair = arr.optJSONArray(i) ?: continue
+                    if (pair.length() < 2) continue
+                    val start = pair.optDouble(0, Double.NaN).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: continue
+                    val end = pair.optDouble(1, Double.NaN).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: continue
+                    if (end > start) add(start to end)
+                }
+            }
+        }.orEmpty()
+        val readStatus = ledger.stringOrNull("readStatus")
         val nextCursor = if (sessionsObj.has("nextCursor") && !sessionsObj.isNull("nextCursor")) {
             sessionsObj.optString("nextCursor").takeIf { it.isNotBlank() }
         } else {
@@ -2866,6 +3261,8 @@ class BookDockServer internal constructor(
             totalSeconds = stats.optInt("totalSeconds", 0),
             readingDays = stats.optInt("readingDays", 0),
             coveragePercent = coverage,
+            coverageIntervals = coverageIntervals,
+            readStatus = readStatus,
             sessions = sessions,
             completions = completions,
             daily = daily,

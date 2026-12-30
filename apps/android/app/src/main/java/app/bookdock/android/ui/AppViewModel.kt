@@ -277,8 +277,15 @@ data class AppUiState(
     val archivePeriodOffset: Int = 0,
     val automaticReadingTimer: Boolean = true,
     val readerShowTimerPill: Boolean = true,
+    val readerChromePrefs: app.bookdock.android.model.ReaderChromePreferences = app.bookdock.android.model.ReaderChromePreferences(),
+    val readerSelectionPrefs: app.bookdock.android.model.ReaderSelectionToolbarPreferences = app.bookdock.android.model.ReaderSelectionToolbarPreferences(),
     val readerSingleHandMode: Boolean = false,
     val readerPortraitLock: Boolean = false,
+    // Social, profile & notifications
+    val localProfile: app.bookdock.android.data.device.LocalProfile = app.bookdock.android.data.device.LocalProfile(),
+    val localAvatarBytes: ByteArray? = null,
+    val profilePreferences: app.bookdock.android.model.ProfilePreferences = app.bookdock.android.model.ProfilePreferences(),
+    val unreadNotificationCount: Int = 0,
     val readingGoals: app.bookdock.android.model.ReadingGoals = app.bookdock.android.model.ReadingGoals(),
     val archiveModuleOrder: List<app.bookdock.android.model.ArchiveModule> = app.bookdock.android.model.ArchiveModule.defaultOrder,
     val hiddenArchiveModules: Set<app.bookdock.android.model.ArchiveModule> = emptySet(),
@@ -908,6 +915,7 @@ class AppViewModel(context: Context) {
 
     val vault = DeviceVaultDatabase(appContext)
     val prefs = DevicePreferences(appContext)
+    val localProfileStore = app.bookdock.android.data.device.LocalProfileStore(appContext)
     val readingResources = app.bookdock.android.data.device.ReadingResourcesStore(appContext)
     val readingRules = app.bookdock.android.data.device.ReadingRulesStore(appContext)
     val readingOrderSync = app.bookdock.android.data.ReadingOrderSync(appContext)
@@ -1004,8 +1012,12 @@ class AppViewModel(context: Context) {
             archiveStatsRange = prefs.loadArchiveStatsRange(),
             automaticReadingTimer = prefs.loadAutomaticReadingTimer(),
             readerShowTimerPill = prefs.loadReaderShowTimerPill(),
+            readerChromePrefs = prefs.loadReaderChromePreferences(),
+            readerSelectionPrefs = prefs.loadSelectionToolbarPreferences(),
             readerSingleHandMode = prefs.loadReaderSingleHandMode(),
             readerPortraitLock = prefs.loadReaderPortraitLock(),
+            localProfile = localProfileStore.load(),
+            localAvatarBytes = localProfileStore.loadAvatarBytes(),
             readingGoals = prefs.loadReadingGoals(),
             archiveModuleOrder = prefs.loadArchiveModuleOrder(),
             hiddenArchiveModules = prefs.loadHiddenArchiveModules(),
@@ -1068,9 +1080,13 @@ class AppViewModel(context: Context) {
     private var lastThemeDeletion: app.bookdock.android.model.ReaderThemeDeletion? = null
     private val missingCovers = LruCache<String, Long>(256)
     private val coverCache = LruCache<String, ByteArray>(96)
-    private val avatarCache = LruCache<String, ByteArray>(16)
+    private val avatarCache = LruCache<String, ByteArray>(64)
+    private val contentImageCache = LruCache<String, ByteArray>(32)
+    private val avatarInFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<ByteArray?>>()
+    private val contentImageInFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<ByteArray?>>()
     private val coverDiskCacheRoot = File(appContext.cacheDir, "Covers").apply { mkdirs() }
     private val avatarDiskCacheRoot = File(appContext.cacheDir, "Avatars").apply { mkdirs() }
+    private val contentImageDiskCacheRoot = File(appContext.cacheDir, "ContentImages").apply { mkdirs() }
 
     init {
         registerConnectivityMonitor()
@@ -3229,6 +3245,8 @@ class AppViewModel(context: Context) {
         missingCovers.evictAll()
         coverCache.evictAll()
         avatarCache.evictAll()
+        contentImageCache.evictAll()
+        activeServer?.clearSocialCaches()
         prefs.saveRestoringPersonalLibraryName(null)
         _state.update {
             it.copy(
@@ -3237,6 +3255,10 @@ class AppViewModel(context: Context) {
                 readingGoals = prefs.loadReadingGoals(null),
                 accountReaderTheme = null,
                 accountProfile = null,
+                profilePreferences = app.bookdock.android.model.ProfilePreferences(),
+                unreadNotificationCount = 0,
+                localProfile = localProfileStore.load(),
+                localAvatarBytes = localProfileStore.loadAvatarBytes(),
                 instanceInfo = null,
                 duplicateUploadPrompt = null,
                 serverSearchBooks = null,
@@ -3343,6 +3365,8 @@ class AppViewModel(context: Context) {
         val localProgress = remoteStore.localCatalogProgress(account)
         // Cold-start fast-path: restore cached libraries & personal catalog snapshot before network revalidation.
         val cachedMeta = catalogSync.loadAccountMetadata(account)
+        // Strictly match iOS LocalProfile.swift: signing in clears standalone local profile.
+        localProfileStore.reset()
         val cachedLibs = cachedMeta?.libraries.orEmpty()
         val cachedPersonalLib = cachedLibs.firstOrNull { it.isPrivate }
         val cachedPersonalId = cachedPersonalLib?.id
@@ -3356,6 +3380,10 @@ class AppViewModel(context: Context) {
             it.copy(
                 directorySession = it.directorySession + 1,
                 connectedAccount = account,
+                localProfile = app.bookdock.android.data.device.LocalProfile(),
+                localAvatarBytes = null,
+                unreadNotificationCount = if (switchingAccount) 0 else it.unreadNotificationCount,
+                profilePreferences = if (switchingAccount) app.bookdock.android.model.ProfilePreferences() else it.profilePreferences,
                 readingGoals = prefs.loadReadingGoals(account.scopeKey),
                 accountReaderTheme = prefs.loadAccountTheme(account),
                 accountProfile = profile ?: cachedMeta?.profile ?: it.accountProfile.takeUnless { switchingAccount },
@@ -5189,8 +5217,21 @@ class AppViewModel(context: Context) {
     }
 
     fun setReaderShowTimerPill(enabled: Boolean) {
-        prefs.saveReaderShowTimerPill(enabled)
-        _state.update { it.copy(readerShowTimerPill = enabled) }
+        val next = _state.value.readerChromePrefs.copy(showTimerPill = enabled).normalized()
+        prefs.saveReaderChromePreferences(next)
+        _state.update { it.copy(readerShowTimerPill = next.showTimerPill, readerChromePrefs = next) }
+    }
+
+    fun setReaderChromePreferences(next: app.bookdock.android.model.ReaderChromePreferences) {
+        val normalized = next.normalized()
+        prefs.saveReaderChromePreferences(normalized)
+        _state.update { it.copy(readerShowTimerPill = normalized.showTimerPill, readerChromePrefs = normalized) }
+    }
+
+    fun setReaderSelectionPreferences(next: app.bookdock.android.model.ReaderSelectionToolbarPreferences) {
+        val normalized = next.normalized()
+        prefs.saveSelectionToolbarPreferences(normalized)
+        _state.update { it.copy(readerSelectionPrefs = normalized) }
     }
 
     fun setReaderSingleHandMode(enabled: Boolean) {
@@ -5585,6 +5626,7 @@ class AppViewModel(context: Context) {
                                 totalSeconds = snap.summary.totalSeconds,
                                 readingDays = snap.summary.totalReadingDays,
                                 coveragePercent = deviceBook.progressPercent.takeIf { it > 0.0 },
+                                readStatus = deviceBook.readStatus,
                                 sessions = sessions,
                                 completions = completions,
                                 daily = snap.daily,
@@ -7247,35 +7289,63 @@ class AppViewModel(context: Context) {
         return "av:${account.scopeKey}:${sha256Hex(token).take(20)}"
     }
 
+    private fun avatarDiskFile(account: ServerAccount, cacheKey: String): File =
+        File(File(avatarDiskCacheRoot, account.scopeKey), "${cacheKey.substringAfterLast(':')}.bin")
+
     fun peekAvatarBytes(account: ServerAccount?, profile: AccountProfile?): ByteArray? {
         if (account == null || profile == null) return null
         val key = avatarCacheKey(account, profile.avatarKey, profile.avatarUrl) ?: return null
         return avatarCache.get(key)
     }
 
-    suspend fun loadAvatarBytes(account: ServerAccount?, profile: AccountProfile?): ByteArray? = withContext(Dispatchers.IO) {
-        if (account == null || profile == null) return@withContext null
-        val key = avatarCacheKey(account, profile.avatarKey, profile.avatarUrl) ?: return@withContext null
-        avatarCache.get(key)?.let { return@withContext it }
-        val diskFile = File(File(avatarDiskCacheRoot, account.scopeKey), "${key.substringAfterLast(':')}.bin")
-        val bytes = if (diskFile.exists() && diskFile.length() > 0L) {
-            diskFile.readBytes()
-        } else {
-            val server = activeServer ?: return@withContext null
-            if (server.account != account) return@withContext null
-            val fetched = server.fetchAvatarBytes(profile.avatarKey, profile.avatarUrl)
-            if (fetched != null && fetched.isNotEmpty()) {
-                runCatching {
-                    diskFile.parentFile?.mkdirs()
-                    diskFile.writeBytes(fetched)
+    fun peekAvatarByKey(avatarKey: String?): ByteArray? {
+        val account = _state.value.connectedAccount ?: return null
+        val key = avatarCacheKey(account, avatarKey, null) ?: return null
+        return avatarCache.get(key)
+    }
+
+    suspend fun loadAvatarBytes(account: ServerAccount?, profile: AccountProfile?): ByteArray? {
+        if (account == null || profile == null) return null
+        return loadAvatarCached(account, profile.avatarKey, profile.avatarUrl)
+    }
+
+    private suspend fun loadAvatarCached(account: ServerAccount, avatarKey: String?, avatarUrl: String?): ByteArray? {
+        val key = avatarCacheKey(account, avatarKey, avatarUrl) ?: return null
+        avatarCache.get(key)?.let { return it }
+        val deferred = avatarInFlight.computeIfAbsent(key) {
+            scope.async(Dispatchers.IO) {
+                try {
+                    val diskFile = avatarDiskFile(account, key)
+                    val bytes = if (diskFile.exists() && diskFile.length() > 0L) {
+                        runCatching { diskFile.readBytes() }.getOrNull()
+                    } else {
+                        val server = activeServer
+                        if (server == null || server.account != account) return@async null
+                        val fetched = server.fetchAvatarBytes(avatarKey, avatarUrl)
+                        if (fetched != null && fetched.isNotEmpty()) {
+                            runCatching {
+                                diskFile.parentFile?.mkdirs()
+                                val tmp = File(diskFile.parentFile, "${diskFile.name}.tmp")
+                                tmp.writeBytes(fetched)
+                                if (diskFile.exists()) diskFile.delete()
+                                if (!tmp.renameTo(diskFile)) {
+                                    diskFile.writeBytes(fetched)
+                                    tmp.delete()
+                                }
+                            }
+                        }
+                        fetched
+                    }
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        avatarCache.put(key, bytes)
+                    }
+                    bytes
+                } finally {
+                    avatarInFlight.remove(key)
                 }
             }
-            fetched
         }
-        if (bytes != null && bytes.isNotEmpty()) {
-            avatarCache.put(key, bytes)
-        }
-        bytes
+        return deferred.await()
     }
 
     // --- Device Book Upload & Migration ---
@@ -7578,6 +7648,410 @@ class AppViewModel(context: Context) {
             !error.serverMessage.isNullOrBlank() -> error.serverMessage
             else -> localizedContext.getString(R.string.error_server_status_fmt, error.httpStatus)
         }
+    }
+
+    // --- Social: Reviews, Profile, Activity & Notifications ---
+
+    fun getDeviceReview(bookId: String): app.bookdock.android.model.DeviceBookReview? =
+        vault.getBookReview(bookId)
+
+    fun saveDeviceReview(
+        bookId: String,
+        draft: app.bookdock.android.model.ReviewDraft?,
+        expected: app.bookdock.android.model.DeviceBookReview?,
+    ): Result<app.bookdock.android.model.DeviceBookReview?> = runCatching {
+        val review = if (draft != null) {
+            draft.validatedFields()
+            val now = maxOf(System.currentTimeMillis(), (expected?.updatedAt ?: 0L) + 1L)
+            app.bookdock.android.model.DeviceBookReview(
+                ratingHalves = draft.rating?.let { kotlin.math.round(it * 2.0).toInt() },
+                title = draft.title?.trim().orEmpty(),
+                body = draft.body.orEmpty(),
+                bodyFormat = draft.bodyFormat,
+                createdAt = expected?.createdAt ?: now,
+                updatedAt = now,
+            )
+        } else {
+            null
+        }
+        vault.saveBookReview(bookId, review, expected)
+    }
+
+    suspend fun loadLocalProfileSummary(): app.bookdock.android.model.ProfileReadingSummary = withContext(Dispatchers.IO) {
+        val state = _state.value
+        val books = state.deviceBooks.filter { it.deletedAtMs == null && (state.showsHiddenBooks || !it.hidden) }
+        val summary = app.bookdock.android.data.device.DeviceReadingStatistics.compute(
+            books = books,
+            memberships = state.deviceCatalogSnapshot.membership,
+            sessions = vault.listReadingSessions(),
+            completions = vault.listReadingCompletions(),
+            range = ArchiveStatsRange.ALL,
+        ).summary
+        app.bookdock.android.model.ProfileReadingSummary(
+            totalSeconds = summary.totalSeconds,
+            totalWordsRead = summary.totalWordsRead ?: 0,
+            totalBooks = maxOf(summary.booksRead, books.size),
+            finishedBooks = maxOf(summary.finishedBooks, books.count { it.readStatus == "finished" }),
+            totalDays = summary.totalReadingDays,
+            currentStreak = summary.currentStreak,
+            longestStreak = summary.longestStreak,
+        )
+    }
+
+    fun loadAllLocalReviews(): List<Pair<LibraryBookItem, app.bookdock.android.model.DeviceBookReview>> =
+        _state.value.deviceBooks
+            .filter { it.deletedAtMs == null }
+            .mapNotNull { book ->
+                vault.getBookReview(book.id)?.let { review -> LibraryBookItem.Device(book) to review }
+            }
+            .sortedByDescending { it.second.updatedAt }
+
+    fun peekReviewContext(bookVersionId: String): app.bookdock.android.model.InstanceReviewContext? =
+        activeServer?.cachedReviewContext(bookVersionId)
+
+    fun peekReviewWorkContext(libraryId: String, libraryBookId: String): app.bookdock.android.model.InstanceReviewContext? =
+        activeServer?.cachedReviewWorkContext(libraryId, libraryBookId)
+
+    suspend fun loadReviewContext(bookVersionId: String, force: Boolean): Result<app.bookdock.android.model.InstanceReviewContext> =
+        runCatching {
+            val server = activeServer ?: throw IllegalStateException("Not connected")
+            server.reviewContext(bookVersionId, force = force)
+        }
+
+    suspend fun loadReviewWorkContext(
+        libraryId: String,
+        libraryBookId: String,
+        force: Boolean,
+    ): Result<app.bookdock.android.model.InstanceReviewContext> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.reviewWorkContext(libraryId, libraryBookId, force = force)
+    }
+
+    suspend fun uploadReviewImage(
+        bookVersionId: String,
+        draftId: String,
+        targetId: String?,
+        file: java.io.File,
+        fileName: String,
+        mimeType: String,
+    ): Result<String> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        val placeholder = app.bookdock.android.model.ReaderContentImage(
+            id = draftId,
+            name = fileName,
+            mimeType = mimeType,
+            size = file.length(),
+            url = null,
+        )
+        val uploaded = server.uploadContentImage(
+            domain = "review",
+            bookId = bookVersionId,
+            target = targetId,
+            draft = draftId,
+            image = placeholder,
+            file = file,
+        )
+        uploaded.url ?: "/api/v1/content-files/${uploaded.id}"
+    }
+
+    suspend fun saveServerReview(
+        bookVersionId: String,
+        existing: app.bookdock.android.model.InstanceReview?,
+        draft: app.bookdock.android.model.ReviewDraft,
+    ): Result<app.bookdock.android.model.InstanceReview> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        if (existing != null) server.editReview(existing.id, draft, original = existing)
+        else server.createReview(draft, bookVersionId)
+    }
+
+    suspend fun deleteServerReview(reviewId: String): Result<Unit> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.deleteReview(reviewId)
+    }
+
+    suspend fun toggleReviewLike(reviewId: String, liked: Boolean): Result<Unit> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.reviewAction(reviewId, app.bookdock.android.data.server.IdeaAction.Like(null, liked))
+    }
+
+    suspend fun loadReviewDiscussion(reviewId: String): Result<app.bookdock.android.model.ReviewDiscussion> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.reviewDiscussion(reviewId)
+    }
+
+    suspend fun loadIdeaDiscussion(ideaId: String, revisionId: String?): Result<app.bookdock.android.data.server.IdeaDiscussion> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.ideaDiscussion(ideaId, revisionId)
+    }
+
+    suspend fun performReviewAction(reviewId: String, action: app.bookdock.android.data.server.IdeaAction): Result<Unit> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.reviewAction(reviewId, action)
+    }
+
+    suspend fun performIdeaAction(ideaId: String, action: app.bookdock.android.data.server.IdeaAction): Result<Unit> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.ideaAction(ideaId, action)
+    }
+
+    suspend fun cancelReviewImageDraft(draftId: String) {
+        runCatching { activeServer?.cancelImageDraft(draftId) }
+    }
+
+    private fun contentImageCacheKey(account: ServerAccount, fileId: String): String =
+        "cf:${account.scopeKey}:${sha256Hex(fileId).take(24)}"
+
+    private fun contentImageDiskFile(account: ServerAccount, cacheKey: String): File =
+        File(File(contentImageDiskCacheRoot, account.scopeKey), "${cacheKey.substringAfterLast(':')}.bin")
+
+    fun peekContentImageBytes(fileId: String?): ByteArray? {
+        if (fileId.isNullOrBlank()) return null
+        val account = _state.value.connectedAccount ?: return null
+        return contentImageCache.get(contentImageCacheKey(account, fileId))
+    }
+
+    suspend fun loadContentImageBytes(fileId: String): ByteArray? {
+        val account = _state.value.connectedAccount ?: return null
+        if (fileId.isBlank()) return null
+        val key = contentImageCacheKey(account, fileId)
+        contentImageCache.get(key)?.let { return it }
+        val deferred = contentImageInFlight.computeIfAbsent(key) {
+            scope.async(Dispatchers.IO) {
+                try {
+                    val diskFile = contentImageDiskFile(account, key)
+                    val bytes = if (diskFile.exists() && diskFile.length() > 0L) {
+                        runCatching { diskFile.readBytes() }.getOrNull()
+                    } else {
+                        val server = activeServer
+                        if (server == null || server.account != account) return@async null
+                        val fetched = runCatching { server.ideaImage(fileId) }.getOrNull()
+                        if (fetched != null && fetched.isNotEmpty()) {
+                            runCatching {
+                                diskFile.parentFile?.mkdirs()
+                                val tmp = File(diskFile.parentFile, "${diskFile.name}.tmp")
+                                tmp.writeBytes(fetched)
+                                if (diskFile.exists()) diskFile.delete()
+                                if (!tmp.renameTo(diskFile)) {
+                                    diskFile.writeBytes(fetched)
+                                    tmp.delete()
+                                }
+                            }
+                        }
+                        fetched
+                    }
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        contentImageCache.put(key, bytes)
+                    }
+                    bytes
+                } finally {
+                    contentImageInFlight.remove(key)
+                }
+            }
+        }
+        return deferred.await()
+    }
+
+    suspend fun loadAvatarByKey(avatarKey: String): ByteArray? {
+        val account = _state.value.connectedAccount ?: return null
+        return loadAvatarCached(account, avatarKey, null)
+    }
+
+    fun peekReaderProfile(userId: String): app.bookdock.android.model.ReaderProfile? =
+        activeServer?.cachedReaderProfile(userId)
+
+    suspend fun loadReaderProfile(userId: String, force: Boolean): Result<app.bookdock.android.model.ReaderProfile> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.readerProfile(userId, force = force)
+    }
+
+    fun peekPersonalActivity(userId: String, filter: app.bookdock.android.model.PersonalActivityFilter): app.bookdock.android.model.ActivityPage? =
+        activeServer?.cachedPersonalActivity(userId, filter)
+
+    suspend fun loadPersonalActivity(
+        userId: String,
+        filter: app.bookdock.android.model.PersonalActivityFilter,
+        cursor: String?,
+        force: Boolean,
+    ): Result<app.bookdock.android.model.ActivityPage> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.personalActivity(userId, filter, cursor, force = force)
+    }
+
+    fun peekLibraryActivity(libraryId: String, filter: app.bookdock.android.model.LibraryActivityFilter): app.bookdock.android.model.ActivityPage? =
+        activeServer?.cachedLibraryActivity(libraryId, filter)
+
+    suspend fun loadLibraryActivity(
+        libraryId: String,
+        filter: app.bookdock.android.model.LibraryActivityFilter,
+        cursor: String?,
+        groupEventId: String?,
+        force: Boolean,
+    ): Result<app.bookdock.android.model.ActivityPage> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.libraryActivity(libraryId, filter, cursor, groupEventId, force = force)
+    }
+
+    fun peekNotifications(unreadOnly: Boolean): app.bookdock.android.model.InteractionPage<app.bookdock.android.model.ReaderNotification>? =
+        activeServer?.cachedNotifications(unreadOnly)
+
+    suspend fun loadNotifications(
+        page: Int,
+        unreadOnly: Boolean,
+        force: Boolean,
+    ): Result<app.bookdock.android.model.InteractionPage<app.bookdock.android.model.ReaderNotification>> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.notifications(page, unreadOnly, force = force).also {
+            refreshUnreadNotifications()
+        }
+    }
+
+    suspend fun resolveNotificationTarget(id: String): Result<app.bookdock.android.model.ReaderNotificationTarget> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.notificationTarget(id)
+    }
+
+    suspend fun setNotificationRead(id: String, read: Boolean): Result<Unit> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.setNotificationRead(id, read)
+        refreshUnreadNotifications()
+    }
+
+    suspend fun markAllNotificationsRead(): Result<Unit> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.markAllNotificationsRead()
+        refreshUnreadNotifications()
+    }
+
+    suspend fun deleteNotification(id: String): Result<Unit> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.deleteNotification(id)
+        refreshUnreadNotifications()
+    }
+
+    fun refreshUnreadNotifications() {
+        val server = activeServer ?: return
+        val account = _state.value.connectedAccount ?: return
+        scope.launch {
+            runCatching { server.unreadNotifications() }.onSuccess { res ->
+                if (activeServer === server && _state.value.connectedAccount == account) {
+                    _state.update { it.copy(unreadNotificationCount = res.count) }
+                }
+            }
+        }
+    }
+
+    suspend fun refreshProfilePreferences() {
+        val server = activeServer ?: return
+        val account = _state.value.connectedAccount ?: return
+        runCatching { server.fetchProfilePreferences() }.onSuccess { prefs ->
+            if (activeServer === server && _state.value.connectedAccount == account) {
+                _state.update { it.copy(profilePreferences = prefs) }
+            }
+        }
+    }
+
+    suspend fun saveProfile(name: String, bio: String): Result<Pair<String, String>> = runCatching {
+        val server = activeServer
+        if (server == null) {
+            val next = app.bookdock.android.data.device.LocalProfile(displayName = name, bio = bio)
+            localProfileStore.save(next)
+            _state.update { it.copy(localProfile = next) }
+            name to bio
+        } else {
+            val current = _state.value.accountProfile
+            val nextUsername = name.takeIf { current == null || it != current.username }
+            val nextBio = bio.takeIf { current == null || it != current.bio.orEmpty() }
+            if (nextUsername == null && nextBio == null) {
+                return@runCatching (current?.username ?: name) to current?.bio.orEmpty()
+            }
+            val updated = server.updateAccountProfile(nextUsername, nextBio)
+            val merged = updated.copy(
+                displayName = updated.displayName ?: current?.displayName,
+                bio = updated.bio ?: nextBio ?: current?.bio,
+            )
+            _state.update { it.copy(accountProfile = merged) }
+            (merged.username.ifBlank { name }) to merged.bio.orEmpty()
+        }
+    }
+
+    suspend fun uploadProfileAvatar(rawBytes: ByteArray): Result<Pair<String?, ByteArray?>> = runCatching {
+        val compressed = app.bookdock.android.data.device.LocalProfileStore.compressToMaxSide(rawBytes, 512)
+            ?: throw IllegalArgumentException("Invalid image")
+        val server = activeServer
+        if (server == null) {
+            val saved = localProfileStore.saveAvatarBytes(compressed)
+            _state.update { it.copy(localAvatarBytes = saved) }
+            null to saved
+        } else {
+            val account = _state.value.connectedAccount ?: throw IllegalStateException("Not connected")
+            val updated = server.uploadAvatar(compressed, "image/jpeg", "avatar.jpg")
+            avatarCacheKey(account, updated.avatarKey, updated.avatarUrl)?.let { key ->
+                avatarCache.put(key, compressed)
+                runCatching {
+                    val diskFile = avatarDiskFile(account, key)
+                    diskFile.parentFile?.mkdirs()
+                    diskFile.writeBytes(compressed)
+                }
+            }
+            _state.update { st ->
+                val prev = st.accountProfile
+                st.copy(
+                    accountProfile = updated.copy(
+                        displayName = updated.displayName ?: prev?.displayName,
+                        bio = updated.bio ?: prev?.bio,
+                    ),
+                )
+            }
+            updated.avatarKey to compressed
+        }
+    }
+
+    suspend fun removeProfileAvatar(): Result<Unit> = runCatching {
+        val server = activeServer
+        if (server == null) {
+            localProfileStore.removeAvatar()
+            _state.update { it.copy(localAvatarBytes = null) }
+        } else {
+            val prevKey = _state.value.accountProfile?.avatarKey
+            val prevUrl = _state.value.accountProfile?.avatarUrl
+            val account = _state.value.connectedAccount
+            val updated = server.deleteAvatar()
+            if (account != null) {
+                avatarCacheKey(account, prevKey, prevUrl)?.let { key ->
+                    avatarCache.remove(key)
+                    runCatching { avatarDiskFile(account, key).delete() }
+                }
+            }
+            _state.update { st ->
+                val prev = st.accountProfile
+                st.copy(
+                    accountProfile = updated.copy(
+                        displayName = updated.displayName ?: prev?.displayName,
+                        bio = updated.bio ?: prev?.bio,
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun updateAccountPrivacy(
+        isPublic: Boolean?,
+        showStats: Boolean?,
+        showShowcase: Boolean?,
+        showActivity: Boolean?,
+    ): Result<app.bookdock.android.model.ProfilePreferences> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        val updated = server.updateProfilePreferences(isPublic, showStats, showShowcase, showActivity)
+        _state.update { it.copy(profilePreferences = updated) }
+        updated
+    }
+
+    suspend fun changeAccountPassword(oldPassword: String, newPassword: String): Result<Unit> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.changePassword(oldPassword, newPassword)
+        // Per native architecture rule: confirmed password change invalidates session
+        // while preserving any pending on-device reading queue.
+        logout()
     }
 
     internal companion object {

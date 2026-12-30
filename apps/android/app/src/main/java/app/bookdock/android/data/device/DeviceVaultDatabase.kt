@@ -432,6 +432,7 @@ class DeviceVaultDatabase private constructor(
                 db.delete("device_deleted_marks", "book_id = ?", arrayOf(bookId))
                 db.delete("device_reading_sessions", "book_id = ?", arrayOf(bookId))
                 db.delete("device_reading_completions", "book_id = ?", arrayOf(bookId))
+                db.delete("device_book_records", "book_id = ?", arrayOf(bookId))
             }
             db.setTransactionSuccessful()
         } finally {
@@ -856,15 +857,79 @@ class DeviceVaultDatabase private constructor(
             if (scope != "time") {
                 db.delete("device_marks", "book_id = ?", arrayOf(bookId))
                 db.delete("device_deleted_marks", "book_id = ?", arrayOf(bookId))
+                if (scope == "notes") {
+                    val obj = readBookRecordsLocked(db, bookId)
+                    if (obj.has("review")) {
+                        obj.remove("review")
+                        writeBookRecordsLocked(db, bookId, obj)
+                    }
+                } else {
+                    db.delete("device_book_records", "book_id = ?", arrayOf(bookId))
+                }
             }
             val remaining = listOf("device_marks", "device_reading_sessions", "device_reading_completions").any { table ->
                 db.rawQuery("SELECT 1 FROM $table WHERE book_id = ? LIMIT 1", arrayOf(bookId)).use { it.moveToFirst() }
-            }
+            } || getBookReviewLocked(db, bookId) != null
             db.setTransactionSuccessful()
             remaining
         } finally {
             db.endTransaction()
         }
+    }
+
+    /**
+     * Extensible per-book record payload matching iOS `DeviceVault.sqlite` `reading_records.payload`.
+     * Houses optional per-book records (`review`, future `mountedArchiveDurations`, etc.) so future
+     * fields never require bumping [VaultSqliteHelper.DATABASE_VERSION].
+     */
+    fun getBookReview(bookId: String): app.bookdock.android.model.DeviceBookReview? = synchronized(lock) {
+        getBookReviewLocked(helper.readableDatabase, bookId)
+    }
+
+    fun saveBookReview(
+        bookId: String,
+        review: app.bookdock.android.model.DeviceBookReview?,
+        expected: app.bookdock.android.model.DeviceBookReview?,
+    ): app.bookdock.android.model.DeviceBookReview? = synchronized(lock) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val payload = readBookRecordsLocked(db, bookId)
+            val current = payload.optJSONObject("review")?.let(app.bookdock.android.model.DeviceBookReview::fromJson)
+            check(current == expected) { "Review changed concurrently" }
+            if (review == null) {
+                payload.remove("review")
+            } else {
+                payload.put("review", review.toJson())
+            }
+            writeBookRecordsLocked(db, bookId, payload)
+            db.setTransactionSuccessful()
+            review
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun getBookReviewLocked(db: SQLiteDatabase, bookId: String): app.bookdock.android.model.DeviceBookReview? =
+        readBookRecordsLocked(db, bookId).optJSONObject("review")?.let(app.bookdock.android.model.DeviceBookReview::fromJson)
+
+    private fun readBookRecordsLocked(db: SQLiteDatabase, bookId: String): JSONObject =
+        db.rawQuery("SELECT payload FROM device_book_records WHERE book_id = ?", arrayOf(bookId)).use { cursor ->
+            if (!cursor.moveToFirst()) JSONObject()
+            else runCatching { JSONObject(cursor.getString(0)) }.getOrElse { JSONObject() }
+        }
+
+    private fun writeBookRecordsLocked(db: SQLiteDatabase, bookId: String, payload: JSONObject) {
+        if (payload.length() == 0) {
+            db.delete("device_book_records", "book_id = ?", arrayOf(bookId))
+            return
+        }
+        val values = ContentValues().apply {
+            put("book_id", bookId)
+            put("payload", payload.toString())
+            put("updated_at", System.currentTimeMillis())
+        }
+        db.insertWithOnConflict("device_book_records", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     internal constructor(context: Context, databaseName: String) : this(context, VaultSqliteHelper(context.applicationContext, databaseName))
@@ -1027,6 +1092,7 @@ internal class VaultSqliteHelper(context: Context, databaseName: String = "Devic
         )
         createAnnotationTables(db)
         createArchiveTables(db)
+        createBookRecordsTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -1036,6 +1102,21 @@ internal class VaultSqliteHelper(context: Context, databaseName: String = "Devic
         if (oldVersion < 3) {
             createArchiveTables(db)
         }
+        if (oldVersion < 4) {
+            createBookRecordsTable(db)
+        }
+    }
+
+    private fun createBookRecordsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS device_book_records (
+                book_id TEXT PRIMARY KEY NOT NULL,
+                payload TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createArchiveTables(db: SQLiteDatabase) {
@@ -1108,6 +1189,6 @@ internal class VaultSqliteHelper(context: Context, databaseName: String = "Devic
     }
 
     companion object {
-        const val DATABASE_VERSION = 3
+        const val DATABASE_VERSION = 4
     }
 }

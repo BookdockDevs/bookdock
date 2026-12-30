@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -216,10 +217,14 @@ fun ReaderScreen(
     onClose: () -> Unit,
     automaticTimerEnabled: Boolean = true,
     showTimerPill: Boolean = true,
+    chromePrefs: app.bookdock.android.model.ReaderChromePreferences = app.bookdock.android.model.ReaderChromePreferences(showTimerPill = showTimerPill),
+    selectionPrefs: app.bookdock.android.model.ReaderSelectionToolbarPreferences = app.bookdock.android.model.ReaderSelectionToolbarPreferences(),
     singleHandMode: Boolean = false,
     portraitLock: Boolean = false,
     onAutomaticTimerChange: (Boolean) -> Unit = {},
     onShowTimerPillChange: (Boolean) -> Unit = {},
+    onChromePrefsChange: (app.bookdock.android.model.ReaderChromePreferences) -> Unit = {},
+    onSelectionPrefsChange: (app.bookdock.android.model.ReaderSelectionToolbarPreferences) -> Unit = {},
     onSingleHandModeChange: (Boolean) -> Unit = {},
     onPortraitLockChange: (Boolean) -> Unit = {},
     onTimerBodyVisibilityChange: (Long, Boolean, Boolean) -> Unit = { _, _, _ -> },
@@ -227,6 +232,19 @@ fun ReaderScreen(
     onRenewManualTimerClaim: (ReadingContent, Long, Boolean) -> Unit = { _, _, _ -> },
     onReleaseManualTimerClaim: () -> Unit = {},
     onCommitManualReadingTime: suspend (ReadingContent, ReadingSession, ReadingSession) -> Result<Unit> = { _, _, _ -> Result.success(Unit) },
+    readerDataDetail: app.bookdock.android.model.BookArchiveDetail? = null,
+    readerDataLoading: Boolean = false,
+    readerDataError: String? = null,
+    readerDataSessionsLoadingMore: Boolean = false,
+    readerDataCanMutate: Boolean = false,
+    readerDataInitialReadStatus: String? = null,
+    onLoadReaderData: (force: Boolean) -> Unit = {},
+    onLoadMoreReaderDataSessions: () -> Unit = {},
+    onAddReaderDataTime: suspend (app.bookdock.android.model.ArchiveTimeInput, String) -> Result<Unit> = { _, _ -> Result.success(Unit) },
+    onUpdateReaderDataSession: suspend (ReadingSession, app.bookdock.android.model.ArchiveTimeInput) -> Result<Unit> = { _, _ -> Result.success(Unit) },
+    onDeleteReaderDataSession: suspend (String) -> Result<Unit> = { Result.success(Unit) },
+    onUpdateReaderDataCompletion: suspend (app.bookdock.android.model.ReadingCompletion, Long) -> Result<Unit> = { _, _ -> Result.success(Unit) },
+    onDeleteReaderDataCompletion: suspend (String) -> Result<Unit> = { Result.success(Unit) },
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -682,6 +700,7 @@ fun ReaderScreen(
     }
 
     var showNotesSheet by remember(session.generation) { mutableStateOf(false) }
+    var showDataSheet by remember(session.generation) { mutableStateOf(false) }
     var contentsTab by remember(session.generation) { mutableStateOf(ReaderContentsTab.CONTENTS) }
     val coroutineScope = rememberCoroutineScope()
     val annotationCommands = remember(session.content, deviceVault, remoteStore) {
@@ -1053,7 +1072,7 @@ fun ReaderScreen(
         }
     }
 
-    fun timerPanelOpen() = showContentsSheet || showAppearanceSheet || showNotesSheet || showAutoReadingSheet ||
+    fun timerPanelOpen() = showContentsSheet || showAppearanceSheet || showNotesSheet || showDataSheet || showAutoReadingSheet ||
         showReplacementsSheet || selectionReplacementTarget != null || searchNavigatorVisible || manualTimer != null || pendingManualTime != null
     fun timerBodyVisible() = ready && session.openError == null && localFailure == null &&
         !timerPanelOpen() && noteDraft == null
@@ -1110,7 +1129,7 @@ fun ReaderScreen(
             latestManualTimerActive(false)
         }
     }
-    val hideSystemBars = ready && !chromeVisible && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showAutoReadingSheet && !showReplacementsSheet && failureMessage == null
+    val hideSystemBars = ready && !chromeVisible && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet && !showAutoReadingSheet && !showReplacementsSheet && failureMessage == null
     LaunchedEffect(hideSystemBars) {
         val win = activity?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(win, view)
@@ -1171,6 +1190,7 @@ fun ReaderScreen(
                 webViewRef?.setFocusedAnnotation(null)
             }
             showNotesSheet -> showNotesSheet = false
+            showDataSheet -> showDataSheet = false
             showContentsSheet -> showContentsSheet = false
             showAppearanceSheet -> showAppearanceSheet = false
             showAutoReadingSheet -> showAutoReadingSheet = false
@@ -1664,22 +1684,36 @@ fun ReaderScreen(
                     val timerActionLabel = stringResource(
                         if (manualTimer != null) R.string.reader_timer_stop else R.string.reader_timer_start,
                     )
+                    val orderedTopRight = chromePrefs.normalized().topRightOrder.filter { action ->
+                        when (action) {
+                            app.bookdock.android.model.ReaderTopRightAction.BOOKMARK -> annotationCommands.isSupported
+                            app.bookdock.android.model.ReaderTopRightAction.AUTO_READING -> true
+                            app.bookdock.android.model.ReaderTopRightAction.TIMER -> supportsTimer
+                            app.bookdock.android.model.ReaderTopRightAction.SPEECH -> false
+                        }
+                    }
+                    val primaryTopAction = orderedTopRight.firstOrNull()
+                    val overflowTopActions = orderedTopRight.drop(1)
+                    val toggleBookmarkAction: () -> Unit = {
+                        val nextReq = bookmarkRequestSeq + 1L
+                        bookmarkRequestSeq = nextReq
+                        webViewRef?.requestBookmarkAction(nextReq, defaultBookmarkLabel)
+                    }
+                    val toggleTimerAction: () -> Unit = {
+                        if (manualTimer != null) stopManualTimer() else startManualTimer()
+                    }
                     BookdockGlassSurface(shape = CircleShape) {
                         Row(
                             modifier = Modifier.padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            if (annotationCommands.isSupported) {
-                                Box(
+                            when (primaryTopAction) {
+                                app.bookdock.android.model.ReaderTopRightAction.BOOKMARK -> Box(
                                     modifier = Modifier
                                         .size(width = 42.dp, height = 44.dp)
                                         .clip(CircleShape)
-                                        .clickable(enabled = ready && bookmarkState.canToggle && !annotationBusy, role = Role.Button) {
-                                            val nextReq = bookmarkRequestSeq + 1L
-                                            bookmarkRequestSeq = nextReq
-                                            webViewRef?.requestBookmarkAction(nextReq, defaultBookmarkLabel)
-                                        }
+                                        .clickable(enabled = ready && bookmarkState.canToggle && !annotationBusy, role = Role.Button, onClick = toggleBookmarkAction)
                                         .semantics { contentDescription = bookmarkLabel },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -1690,63 +1724,111 @@ fun ReaderScreen(
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
-                            }
-                            Box {
-                                Box(
+                                app.bookdock.android.model.ReaderTopRightAction.AUTO_READING -> Box(
                                     modifier = Modifier
                                         .size(width = 42.dp, height = 44.dp)
                                         .clip(CircleShape)
-                                        .clickable(role = Role.Button) { topMenuExpanded = true }
-                                        .semantics { contentDescription = moreLabel },
+                                        .clickable(enabled = autoReadingActive || canAutoRead, role = Role.Button, onClick = { toggleAutoReadingFromMenu() })
+                                        .semantics { contentDescription = autoReadingLabel },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.MoreHoriz,
+                                        imageVector = if (autoReadingActive) Icons.Outlined.StopCircle else Icons.Outlined.PlayCircle,
                                         contentDescription = null,
-                                        tint = colors.ink,
+                                        tint = if (autoReadingActive || canAutoRead) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
-                                BookdockPopupMenu(
-                                    expanded = topMenuExpanded,
-                                    onDismissRequest = { topMenuExpanded = false },
+                                app.bookdock.android.model.ReaderTopRightAction.TIMER -> Box(
+                                    modifier = Modifier
+                                        .size(width = 42.dp, height = 44.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button, onClick = toggleTimerAction)
+                                        .semantics { contentDescription = timerActionLabel },
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    BookdockMenuItem(
-                                        text = autoReadingLabel,
-                                        enabled = autoReadingActive || canAutoRead,
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = if (autoReadingActive) Icons.Outlined.StopCircle else Icons.Outlined.PlayCircle,
-                                                contentDescription = null,
-                                                tint = if (autoReadingActive || canAutoRead) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        },
-                                        onClick = {
-                                            topMenuExpanded = false
-                                            toggleAutoReadingFromMenu()
-                                        },
+                                    Icon(
+                                        imageVector = Icons.Outlined.Timer,
+                                        contentDescription = null,
+                                        tint = if (manualTimer != null) ArchiveTheme.chartAccent(colors.isDark) else colors.ink,
+                                        modifier = Modifier.size(20.dp),
                                     )
-                                    if (supportsTimer) {
-                                        BookdockMenuItem(
-                                            text = timerActionLabel,
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Timer,
-                                                    contentDescription = null,
-                                                    tint = if (manualTimer != null) {
-                                                        ArchiveTheme.chartAccent(colors.isDark)
-                                                    } else {
-                                                        colors.ink
-                                                    },
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            },
-                                            onClick = {
-                                                topMenuExpanded = false
-                                                if (manualTimer != null) stopManualTimer() else startManualTimer()
-                                            },
+                                }
+                                else -> Unit
+                            }
+                            if (overflowTopActions.isNotEmpty()) {
+                                Box {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 42.dp, height = 44.dp)
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button) { topMenuExpanded = true }
+                                            .semantics { contentDescription = moreLabel },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.MoreHoriz,
+                                            contentDescription = null,
+                                            tint = colors.ink,
+                                            modifier = Modifier.size(20.dp),
                                         )
+                                    }
+                                    BookdockPopupMenu(
+                                        expanded = topMenuExpanded,
+                                        onDismissRequest = { topMenuExpanded = false },
+                                    ) {
+                                        for (action in overflowTopActions) {
+                                            when (action) {
+                                                app.bookdock.android.model.ReaderTopRightAction.BOOKMARK -> BookdockMenuItem(
+                                                    text = bookmarkLabel,
+                                                    enabled = ready && bookmarkState.canToggle && !annotationBusy,
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                                            contentDescription = null,
+                                                            tint = if (ready && bookmarkState.canToggle) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        topMenuExpanded = false
+                                                        toggleBookmarkAction()
+                                                    },
+                                                )
+                                                app.bookdock.android.model.ReaderTopRightAction.AUTO_READING -> BookdockMenuItem(
+                                                    text = autoReadingLabel,
+                                                    enabled = autoReadingActive || canAutoRead,
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = if (autoReadingActive) Icons.Outlined.StopCircle else Icons.Outlined.PlayCircle,
+                                                            contentDescription = null,
+                                                            tint = if (autoReadingActive || canAutoRead) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        topMenuExpanded = false
+                                                        toggleAutoReadingFromMenu()
+                                                    },
+                                                )
+                                                app.bookdock.android.model.ReaderTopRightAction.TIMER -> BookdockMenuItem(
+                                                    text = timerActionLabel,
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.Timer,
+                                                            contentDescription = null,
+                                                            tint = if (manualTimer != null) ArchiveTheme.chartAccent(colors.isDark) else colors.ink,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        topMenuExpanded = false
+                                                        toggleTimerAction()
+                                                    },
+                                                )
+                                                else -> Unit
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2020,7 +2102,7 @@ fun ReaderScreen(
                             )
                         }
 
-                        if (annotationCommands.isSupported) {
+                        if (annotationCommands.isSupported && app.bookdock.android.model.ReaderOptionalBottomTab.NOTES !in chromePrefs.hiddenBottomTabs) {
                             val notesLabel = stringResource(R.string.notes_title)
                             Box(
                                 modifier = Modifier
@@ -2036,6 +2118,27 @@ fun ReaderScreen(
                                 HighlighterGlyph(
                                     color = colors.ink,
                                     modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        if (annotationCommands.isSupported && app.bookdock.android.model.ReaderOptionalBottomTab.DATA !in chromePrefs.hiddenBottomTabs) {
+                            val dataLabel = stringResource(R.string.reader_data_tab)
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 56.dp, height = 42.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        showDataSheet = true
+                                    }
+                                    .semantics { contentDescription = dataLabel },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.BarChart,
+                                    contentDescription = null,
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(21.dp),
                                 )
                             }
                         }
@@ -2062,7 +2165,7 @@ fun ReaderScreen(
             }
         }
         val currentIdeaHit = activeIdeaHit
-        if (currentIdeaHit != null && failureMessage == null && !showContentsSheet && !showAppearanceSheet && !showNotesSheet) {
+        if (currentIdeaHit != null && failureMessage == null && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet) {
             val ownNotesById = remember(marks) {
                 buildMap {
                      for (mark in marks.filter { it.type == ReaderMarkType.NOTE }) {
@@ -2165,7 +2268,7 @@ fun ReaderScreen(
         }
 
         val currentSel = activeSelection
-        if (currentSel != null && failureMessage == null && !showContentsSheet && !showAppearanceSheet && !showNotesSheet) {
+        if (currentSel != null && failureMessage == null && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet) {
             val selectedSearchTerm = currentSel.text.trim()
             ReaderSelectionToolbar(
                 onShare = {
@@ -2176,6 +2279,7 @@ fun ReaderScreen(
                 existingMark = existingSelectionMark,
                 highlightMemory = highlightMemory,
                 canSearch = ready && selectedSearchTerm.isNotEmpty(),
+                selectionPrefs = selectionPrefs,
                 onHighlight = { style, color ->
                     val existing = existingSelectionMark
                     val mark = existing?.copy(style = style.rawValue, color = color.rawValue) ?: ReaderMark(
@@ -2367,8 +2471,13 @@ fun ReaderScreen(
             onRetryFont = { transformRemount++ },
             automaticTimerEnabled = automaticTimerEnabled,
             onAutomaticTimerChange = onAutomaticTimerChange,
-            showTimerPill = showTimerPill,
-            onShowTimerPillChange = onShowTimerPillChange,
+            chromePrefs = chromePrefs,
+            selectionPrefs = selectionPrefs,
+            onChromePrefsChange = { next ->
+                onChromePrefsChange(next)
+                onShowTimerPillChange(next.showTimerPill)
+            },
+            onSelectionPrefsChange = onSelectionPrefsChange,
             singleHandMode = singleHandMode,
             onSingleHandModeChange = onSingleHandModeChange,
             portraitLock = portraitLock,
@@ -2558,6 +2667,26 @@ fun ReaderScreen(
                 else checkNotNull(webViewRef).formatNotesExport(payload, format.name.lowercase(), language)
             },
             onDismiss = { showNotesSheet = false },
+        )
+    }
+
+    if (showDataSheet) {
+        ReaderDataSheet(
+            fraction = currentFraction ?: session.resumeProgress?.fraction,
+            initialReadStatus = readerDataInitialReadStatus,
+            detail = readerDataDetail,
+            loading = readerDataLoading,
+            errorMessage = readerDataError,
+            canMutate = readerDataCanMutate,
+            sessionsLoadingMore = readerDataSessionsLoadingMore,
+            onLoad = onLoadReaderData,
+            onLoadMoreSessions = onLoadMoreReaderDataSessions,
+            onAddTime = onAddReaderDataTime,
+            onUpdateSession = onUpdateReaderDataSession,
+            onDeleteSession = onDeleteReaderDataSession,
+            onUpdateCompletion = onUpdateReaderDataCompletion,
+            onDeleteCompletion = onDeleteReaderDataCompletion,
+            onDismiss = { showDataSheet = false },
         )
     }
 

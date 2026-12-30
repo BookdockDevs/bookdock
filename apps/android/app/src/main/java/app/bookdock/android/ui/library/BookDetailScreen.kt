@@ -242,6 +242,10 @@ fun BookDetailScreen(
     onDismissDuplicate: (() -> Unit)? = null,
     onMoveToTrash: (Boolean) -> Unit,
     onBack: () -> Unit,
+    reviewSection: (@Composable () -> Unit)? = null,
+    canWriteReview: Boolean = false,
+    hasOwnReview: Boolean = false,
+    onComposeReview: (() -> Unit)? = null,
 ) {
     val colors = BookdockTheme.colors
     val context = LocalContext.current
@@ -1229,6 +1233,11 @@ fun BookDetailScreen(
                             }
                         }
                     }
+                    if (reviewSection != null) {
+                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                            reviewSection()
+                        }
+                    }
                 }
             }
         }
@@ -1366,6 +1375,24 @@ fun BookDetailScreen(
                                         onRebuildToc()
                                     },
                                 )
+                            }
+                            if (canWriteReview && onComposeReview != null) {
+                                BookdockMenuItem(
+                                    text = stringResource(if (hasOwnReview) R.string.review_edit else R.string.review_write),
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.Edit,
+                                            contentDescription = null,
+                                            tint = colors.ink,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onComposeReview()
+                                    },
+                                )
+                                BookdockMenuDivider()
                             }
                             if (canOrganize && shelfMenu != null) ShelfMenuEntry { shelves = true }
                             if (hasEditAction && (hasServerDownloadAction || hasUploadAction || hasExportAction)) {

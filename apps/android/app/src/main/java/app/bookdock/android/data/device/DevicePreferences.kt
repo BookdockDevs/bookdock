@@ -374,10 +374,41 @@ class DevicePreferences(context: Context) {
         prefs.edit { putBoolean(KEY_READER_PORTRAIT_LOCK, enabled) }
     }
 
-    fun loadReaderShowTimerPill(): Boolean = prefs.getBoolean(KEY_READER_SHOW_TIMER_PILL, true)
+    fun loadReaderShowTimerPill(): Boolean = loadReaderChromePreferences().showTimerPill
 
     fun saveReaderShowTimerPill(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_READER_SHOW_TIMER_PILL, enabled) }
+        saveReaderChromePreferences(loadReaderChromePreferences().copy(showTimerPill = enabled))
+    }
+
+    fun loadReaderChromePreferences(): app.bookdock.android.model.ReaderChromePreferences {
+        val legacyShowPill = prefs.getBoolean(KEY_READER_SHOW_TIMER_PILL, true)
+        val raw = prefs.getString(KEY_READER_CHROME_PREFS, null)
+            ?: return app.bookdock.android.model.ReaderChromePreferences(showTimerPill = legacyShowPill)
+        return runCatching {
+            app.bookdock.android.model.ReaderChromePreferences.fromJson(JSONObject(raw), fallbackShowTimerPill = legacyShowPill)
+        }.getOrDefault(app.bookdock.android.model.ReaderChromePreferences(showTimerPill = legacyShowPill))
+    }
+
+    fun saveReaderChromePreferences(value: app.bookdock.android.model.ReaderChromePreferences) {
+        val normalized = value.normalized()
+        prefs.edit {
+            putString(KEY_READER_CHROME_PREFS, normalized.toJson().toString())
+            putBoolean(KEY_READER_SHOW_TIMER_PILL, normalized.showTimerPill)
+        }
+    }
+
+    fun loadSelectionToolbarPreferences(): app.bookdock.android.model.ReaderSelectionToolbarPreferences {
+        val raw = prefs.getString(KEY_READER_SELECTION_TOOLBAR_PREFS, null)
+            ?: return app.bookdock.android.model.ReaderSelectionToolbarPreferences()
+        return runCatching {
+            app.bookdock.android.model.ReaderSelectionToolbarPreferences.fromJson(JSONObject(raw))
+        }.getOrDefault(app.bookdock.android.model.ReaderSelectionToolbarPreferences())
+    }
+
+    fun saveSelectionToolbarPreferences(value: app.bookdock.android.model.ReaderSelectionToolbarPreferences) {
+        prefs.edit {
+            putString(KEY_READER_SELECTION_TOOLBAR_PREFS, value.normalized().toJson().toString())
+        }
     }
 
     fun loadAutoReadingPreferences(): app.bookdock.android.reader.AutoReadingPreferences {
@@ -545,6 +576,8 @@ class DevicePreferences(context: Context) {
         const val KEY_READER_SINGLE_HAND_MODE = "reader_single_hand_mode"
         const val KEY_READER_PORTRAIT_LOCK = "reader_portrait_lock"
         const val KEY_READER_SHOW_TIMER_PILL = "reader_show_timer_pill"
+        const val KEY_READER_CHROME_PREFS = "bookdock.reader.chromePreferences"
+        const val KEY_READER_SELECTION_TOOLBAR_PREFS = "bookdock.reader.selectionToolbarPreferences"
         const val KEY_AUTO_READING_PREFS = "bookdock.reader.autoReadingPreferences"
         const val KEY_TIMER_DRAFTS_JSON = "reading_timer_drafts_json"
         const val KEY_PENDING_SESSION_UPLOADS_JSON = "reading_pending_session_uploads_json"

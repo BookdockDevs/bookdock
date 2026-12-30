@@ -226,172 +226,23 @@ internal fun BookArchiveDataSection(
             if (detail.hourly.isNotEmpty()) ArchiveHours(detail.hourly, english)
 
             // 5. Timeline of sessions & completions (iOS BookReadingTimelineView)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.archive_book_sessions),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.inkSecondary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (canMutateData) {
-                        Text(
-                            text = stringResource(R.string.archive_short_add),
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = accent,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { onRequestTime() }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-
-                if (selectedDate != null) {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = 0.12f))
-                            .clickable(role = Role.Button) { selectedDate = null }
-                            .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.archive_filter_by_date_fmt, selectedDate.orEmpty()),
-                            fontSize = 12.sp,
-                            color = accent,
-                        )
-                        Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.action_clear), tint = accent, modifier = Modifier.size(24.dp).padding(5.dp))
-                    }
-                }
-
-                val timeline = remember(detail.sessions, detail.completions, selectedDate, zone) {
-                    val sessionsList = detail.sessions.filter { s ->
-                        selectedDate == null || s.buckets().any { b -> b.date == selectedDate } || (s.buckets().isEmpty() && s.date == selectedDate)
-                    }.map { s ->
-                        val ts = s.startedAt ?: runCatching { LocalDate.parse(s.date).atStartOfDay(zone).toInstant().toEpochMilli() }.getOrDefault(0L)
-                        BookTimelineEntry(id = "s:" + s.id, sortTime = ts, isCompletion = false, session = s)
-                    }
-                    val completionsList = detail.completions.filter { c ->
-                        selectedDate == null || epochMillisToIsoDate(c.completedAt, zone) == selectedDate
-                    }.map { c ->
-                        BookTimelineEntry(id = "c:" + c.id, sortTime = c.completedAt, isCompletion = true, completion = c)
-                    }
-                    (sessionsList + completionsList).sortedByDescending { it.sortTime }
-                }
-
-                if (timeline.isEmpty()) {
-                    BookdockGroupedCard {
-                        Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(stringResource(if (selectedDate != null) R.string.archive_empty_day else R.string.archive_book_no_sessions),
-                                fontSize = 14.sp, color = colors.inkSecondary)
-                            if (canMutateData) Text(stringResource(R.string.archive_add_time),
-                                Modifier.clickable(onClick = onRequestTime).padding(5.dp), color = accent, fontSize = 14.sp)
-                        }
-                    }
-                } else {
-                    val locale = LocalConfiguration.current.locales[0]
-                    val monthFormat = DateTimeFormatter.ofPattern(if (english) "MMM yyyy" else "yyyy年M月", locale)
-                    val dayFormat = DateTimeFormatter.ofPattern(if (english) "d EEE" else "d日 E", locale)
-                    val clockFormat = DateTimeFormatter.ofPattern("HH:mm")
-                    val grouped = remember(timeline, selectedDate, zone) {
-                        timeline.groupBy { entry ->
-                            selectedDate ?: entry.session?.date ?: epochMillisToIsoDate(entry.sortTime, zone)
-                        }.toSortedMap(reverseOrder()).entries.groupBy { it.key.take(7) }
-                    }
-                    val ordinals = remember(detail.completions) {
-                        detail.completions.sortedBy { it.completedAt }.mapIndexed { i, c -> c.id to i + 1 }.toMap()
-                    }
-                    grouped.forEach { (month, days) ->
-                        val seconds = days.sumOf { day -> day.value.sumOf { it.session?.durationSeconds ?: 0 } }
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Text(runCatching { YearMonth.parse(month).format(monthFormat) }.getOrDefault(month), Modifier.weight(1f), fontSize = 14.sp,
-                                color = colors.ink, fontWeight = FontWeight.SemiBold)
-                            Text(stringResource(R.string.archive_month_summary, formatArchiveDuration(seconds, english), days.size),
-                                fontSize = 12.sp, color = colors.inkSecondary)
-                        }
-                        BookdockGroupedCard {
-                            days.forEachIndexed { index, (date, entries) ->
-                                if (index > 0) HorizontalDivider(Modifier.padding(start = 14.dp), color = colors.hairline)
-                                Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(runCatching { LocalDate.parse(date).format(dayFormat) }.getOrDefault(date), Modifier.width(78.dp), color = colors.ink,
-                                        fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                    Column(Modifier.weight(1f)) {
-                                        entries.forEach { entry ->
-                                            val session = entry.session
-                                            val completion = entry.completion
-                                            var menu by remember(entry.id) { mutableStateOf(false) }
-                                            val time = java.time.Instant.ofEpochMilli(entry.sortTime).atZone(zone).format(clockFormat)
-                                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                                                .clickable(enabled = canMutateData) { menu = true }.padding(vertical = 5.dp),
-                                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                if (completion != null) {
-                                                    Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp), tint = accent)
-                                                    Text(if (ordinals.size > 1) stringResource(R.string.archive_nth_completion, ordinals.getValue(completion.id))
-                                                        else stringResource(R.string.archive_completion_badge),
-                                                        Modifier.weight(1f), color = accent, fontSize = 13.sp)
-                                                } else if (session != null) {
-                                                    Text(if (session.startedAt != null) time else stringResource(when (session.source) {
-                                                        "auto" -> R.string.archive_source_auto
-                                                        "manual" -> R.string.archive_source_manual
-                                                        "legacy" -> R.string.archive_source_legacy
-                                                        else -> R.string.archive_source_retroactive
-                                                    }), Modifier.weight(1f), fontSize = 12.sp, color = colors.inkSecondary)
-                                                    Text(formatArchiveDuration(session.durationSeconds, english),
-                                                        fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.ink)
-                                                }
-                                                if (canMutateData) Box {
-                                                    Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.archive_more_actions),
-                                                        Modifier.size(22.dp), tint = colors.inkTertiary)
-                                                    BookdockPopupMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                                        if (completion != null || session?.isEditable == true) {
-                                                            BookdockMenuItem(text = stringResource(if (completion != null)
-                                                                R.string.archive_completion_date_title else R.string.resource_edit), onClick = {
-                                                                menu = false
-                                                                if (session != null) onEditSession(session) else editingCompletion = completion
-                                                            })
-                                                        }
-                                                        BookdockMenuItem(text = stringResource(if (completion != null)
-                                                            R.string.archive_delete_finish else R.string.action_delete), onClick = {
-                                                            menu = false
-                                                            if (session != null) deletingSession = session else deletingCompletion = completion
-                                                        })
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (detail.sessionsHasMore && detail.nextSessionCursor != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        Text(
-                            text = stringResource(if (sessionsLoadingMore) R.string.loading else R.string.archive_load_more),
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = accent,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable(enabled = !sessionsLoadingMore, role = Role.Button, onClick = onLoadMoreSessions)
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                        )
-                    }
-                }
-            }
+            BookReadingTimelineSection(
+                sessions = detail.sessions,
+                completions = detail.completions,
+                canAddTime = canMutateData,
+                canMutateSessions = canMutateData,
+                canMutateCompletions = canMutateData,
+                hasMoreSessions = detail.sessionsHasMore && detail.nextSessionCursor != null,
+                sessionsLoadingMore = sessionsLoadingMore,
+                selectedDate = selectedDate,
+                onClearDate = { selectedDate = null },
+                onAddTime = onRequestTime,
+                onEditSession = onEditSession,
+                onDeleteSession = { deletingSession = it },
+                onEditCompletion = { editingCompletion = it },
+                onDeleteCompletion = { deletingCompletion = it },
+                onLoadMore = onLoadMoreSessions,
+            )
         }
         Spacer(Modifier.height(20.dp))
     }
@@ -511,6 +362,265 @@ internal fun BookArchiveDataSection(
             onReset = onResetCards,
             onDismiss = { showCardEditor = false },
         )
+    }
+}
+
+@Composable
+internal fun BookReadingTimelineSection(
+    sessions: List<ReadingSession>,
+    completions: List<ReadingCompletion>,
+    canAddTime: Boolean,
+    canMutateSessions: Boolean,
+    canMutateCompletions: Boolean,
+    hasMoreSessions: Boolean,
+    sessionsLoadingMore: Boolean,
+    selectedDate: String? = null,
+    onClearDate: (() -> Unit)? = null,
+    onAddTime: () -> Unit,
+    onEditSession: (ReadingSession) -> Unit,
+    onDeleteSession: (ReadingSession) -> Unit,
+    onEditCompletion: (ReadingCompletion) -> Unit,
+    onDeleteCompletion: (ReadingCompletion) -> Unit,
+    onLoadMore: () -> Unit,
+    loadMoreError: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BookdockTheme.colors
+    val english = LocalConfiguration.current.locales.get(0)?.language == "en"
+    val accent = ArchiveTheme.chartAccent(colors.isDark)
+    val zone = ZoneId.systemDefault()
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.archive_book_sessions),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.inkSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            if (canAddTime) {
+                Text(
+                    text = stringResource(R.string.archive_short_add),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = accent,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { onAddTime() }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+
+        if (selectedDate != null && onClearDate != null) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.12f))
+                    .clickable(role = Role.Button, onClick = onClearDate)
+                    .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.archive_filter_by_date_fmt, selectedDate),
+                    fontSize = 12.sp,
+                    color = accent,
+                )
+                Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.action_clear), tint = accent, modifier = Modifier.size(24.dp).padding(5.dp))
+            }
+        }
+
+        val timeline = remember(sessions, completions, selectedDate, zone) {
+            val sessionsList = sessions.filter { s ->
+                selectedDate == null || s.buckets().any { b -> b.date == selectedDate } || (s.buckets().isEmpty() && s.date == selectedDate)
+            }.map { s ->
+                val ts = s.startedAt ?: runCatching { LocalDate.parse(s.date).atStartOfDay(zone).toInstant().toEpochMilli() }.getOrDefault(0L)
+                BookTimelineEntry(id = "s:" + s.id, sortTime = ts, isCompletion = false, session = s)
+            }
+            val completionsList = completions.filter { c ->
+                selectedDate == null || epochMillisToIsoDate(c.completedAt, zone) == selectedDate
+            }.map { c ->
+                BookTimelineEntry(id = "c:" + c.id, sortTime = c.completedAt, isCompletion = true, completion = c)
+            }
+            (sessionsList + completionsList).sortedByDescending { it.sortTime }
+        }
+
+        if (timeline.isEmpty()) {
+            BookdockGroupedCard {
+                Column(
+                    Modifier.fillMaxWidth().padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        stringResource(if (selectedDate != null) R.string.archive_empty_day else R.string.archive_book_no_sessions),
+                        fontSize = 14.sp,
+                        color = colors.inkSecondary,
+                    )
+                    if (canAddTime) {
+                        Text(
+                            stringResource(R.string.archive_add_time),
+                            Modifier.clickable(onClick = onAddTime).padding(5.dp),
+                            color = accent,
+                            fontSize = 14.sp,
+                        )
+                    }
+                }
+            }
+        } else {
+            val locale = LocalConfiguration.current.locales[0]
+            val monthFormat = DateTimeFormatter.ofPattern(if (english) "MMM yyyy" else "yyyy年M月", locale)
+            val dayFormat = DateTimeFormatter.ofPattern(if (english) "d EEE" else "d日 E", locale)
+            val clockFormat = DateTimeFormatter.ofPattern("HH:mm")
+            val grouped = remember(timeline, selectedDate, zone) {
+                timeline.groupBy { entry ->
+                    selectedDate ?: entry.session?.date ?: epochMillisToIsoDate(entry.sortTime, zone)
+                }.toSortedMap(reverseOrder()).entries.groupBy { it.key.take(7) }
+            }
+            val ordinals = remember(completions) {
+                completions.sortedBy { it.completedAt }.mapIndexed { i, c -> c.id to i + 1 }.toMap()
+            }
+            grouped.forEach { (month, days) ->
+                val seconds = days.sumOf { day -> day.value.sumOf { it.session?.durationSeconds ?: 0 } }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        runCatching { YearMonth.parse(month).format(monthFormat) }.getOrDefault(month),
+                        Modifier.weight(1f),
+                        fontSize = 14.sp,
+                        color = colors.ink,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        stringResource(R.string.archive_month_summary, formatArchiveDuration(seconds, english), days.size),
+                        fontSize = 12.sp,
+                        color = colors.inkSecondary,
+                    )
+                }
+                BookdockGroupedCard {
+                    days.forEachIndexed { index, (date, entries) ->
+                        if (index > 0) HorizontalDivider(Modifier.padding(start = 14.dp), color = colors.hairline)
+                        Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                runCatching { LocalDate.parse(date).format(dayFormat) }.getOrDefault(date),
+                                Modifier.width(78.dp),
+                                color = colors.ink,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Column(Modifier.weight(1f)) {
+                                entries.forEach { entry ->
+                                    val session = entry.session
+                                    val completion = entry.completion
+                                    val canMutate = if (completion != null) canMutateCompletions else canMutateSessions
+                                    var menu by remember(entry.id) { mutableStateOf(false) }
+                                    val time = java.time.Instant.ofEpochMilli(entry.sortTime).atZone(zone).format(clockFormat)
+                                    Row(
+                                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = canMutate) { menu = true }.padding(vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (completion != null) {
+                                            Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp), tint = accent)
+                                            Text(
+                                                if (ordinals.size > 1) stringResource(R.string.archive_nth_completion, ordinals.getValue(completion.id))
+                                                else stringResource(R.string.archive_completion_badge),
+                                                Modifier.weight(1f),
+                                                color = accent,
+                                                fontSize = 13.sp,
+                                            )
+                                        } else if (session != null) {
+                                            Text(
+                                                if (session.startedAt != null) time else stringResource(
+                                                    when (session.source) {
+                                                        "auto" -> R.string.archive_source_auto
+                                                        "manual" -> R.string.archive_source_manual
+                                                        "legacy" -> R.string.archive_source_legacy
+                                                        else -> R.string.archive_source_retroactive
+                                                    },
+                                                ),
+                                                Modifier.weight(1f),
+                                                fontSize = 12.sp,
+                                                color = colors.inkSecondary,
+                                            )
+                                            Text(
+                                                formatArchiveDuration(session.durationSeconds, english),
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = colors.ink,
+                                            )
+                                        }
+                                        if (canMutate) Box {
+                                            Icon(
+                                                Icons.Outlined.MoreHoriz,
+                                                stringResource(R.string.archive_more_actions),
+                                                Modifier.size(22.dp),
+                                                tint = colors.inkTertiary,
+                                            )
+                                            BookdockPopupMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                                if (completion != null || session?.isEditable == true) {
+                                                    BookdockMenuItem(
+                                                        text = stringResource(
+                                                            if (completion != null) R.string.archive_completion_date_title else R.string.resource_edit,
+                                                        ),
+                                                        onClick = {
+                                                            menu = false
+                                                            if (session != null) onEditSession(session) else if (completion != null) onEditCompletion(completion)
+                                                        },
+                                                    )
+                                                }
+                                                BookdockMenuItem(
+                                                    text = stringResource(
+                                                        if (completion != null) R.string.archive_delete_finish else R.string.action_delete,
+                                                    ),
+                                                    onClick = {
+                                                        menu = false
+                                                        if (session != null) onDeleteSession(session) else if (completion != null) onDeleteCompletion(completion)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!loadMoreError.isNullOrBlank()) {
+            Text(
+                text = loadMoreError,
+                fontSize = 12.5.sp,
+                color = colors.destructive,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+
+        if (hasMoreSessions) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = stringResource(if (sessionsLoadingMore) R.string.loading else R.string.archive_load_more),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = accent,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(enabled = !sessionsLoadingMore, role = Role.Button, onClick = onLoadMore)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
+        }
     }
 }
 

@@ -58,6 +58,7 @@ interface TransferSource {
     fun listMarks(bookId: String): List<ReaderMark>
     fun listReadingSessions(bookId: String): List<ReadingSession>
     fun listReadingCompletions(bookId: String): List<ReadingCompletion>
+    fun getBookReview(bookId: String): app.bookdock.android.model.DeviceBookReview? = null
     fun hasPendingAutomaticDraft(bookId: String): Boolean
     fun loadMembership(bookId: String): DeviceCatalogMembership?
     fun loadDeviceRules(): app.bookdock.android.data.device.DeviceRules = app.bookdock.android.data.device.DeviceRules()
@@ -96,6 +97,8 @@ class DeviceVaultTransferSource(
     override fun listReadingSessions(bookId: String): List<ReadingSession> = vault.listReadingSessions(bookId)
 
     override fun listReadingCompletions(bookId: String): List<ReadingCompletion> = vault.listReadingCompletions(bookId)
+
+    override fun getBookReview(bookId: String): app.bookdock.android.model.DeviceBookReview? = vault.getBookReview(bookId)
 
     override fun hasPendingAutomaticDraft(bookId: String): Boolean = hasPendingDraft(bookId)
 
@@ -251,6 +254,7 @@ class BookTransfer(
         val marks = source.listMarks(bookId)
         val sessions = source.listReadingSessions(bookId)
         val completions = source.listReadingCompletions(bookId)
+        val review = source.getBookReview(bookId)
         val pendingDraft = source.hasPendingAutomaticDraft(bookId)
         val membership = source.loadMembership(bookId)
 
@@ -274,6 +278,7 @@ class BookTransfer(
                     marks = marks,
                     sessions = sessions,
                     completions = completions,
+                    review = review,
                     membership = membership,
                     txtFactsFile = if (format == "txt") source.txtFactsFile(book) else null,
                     requestId = requestId,
@@ -297,6 +302,7 @@ class BookTransfer(
                 marks = marks,
                 sessions = sessions,
                 completions = completions,
+                review = review,
                 membership = membership,
                 txtFactsFile = if (format == "txt") source.txtFactsFile(book) else null,
                 requestId = requestId,
@@ -421,6 +427,7 @@ class BookTransfer(
                 val latestMarks = source.listMarks(bookId)
                 val latestSessions = source.listReadingSessions(bookId)
                 val latestCompletions = source.listReadingCompletions(bookId)
+                val latestReview = source.getBookReview(bookId)
                 val latestPendingDraft = source.hasPendingAutomaticDraft(bookId)
                 val latestMembership = source.loadMembership(bookId)
                 val latestPayload = buildPayload(
@@ -429,6 +436,7 @@ class BookTransfer(
                     marks = latestMarks,
                     sessions = latestSessions,
                     completions = latestCompletions,
+                    review = latestReview,
                     membership = latestMembership,
                     txtFactsFile = if (latest.format.equals("txt", ignoreCase = true)) source.txtFactsFile(latest) else null,
                     requestId = requestId,
@@ -468,6 +476,7 @@ class BookTransfer(
             source.listMarks(bookId) == marks &&
             source.listReadingSessions(bookId) == sessions &&
             source.listReadingCompletions(bookId) == completions &&
+            source.getBookReview(bookId) == review &&
             source.getProgress(bookId, book.contentRevision) == progress
         ) {
             source.purgeAfterMigration(bookId)
@@ -619,6 +628,7 @@ class BookTransfer(
             requestId: String,
             sessions: List<ReadingSession> = emptyList(),
             completions: List<ReadingCompletion> = emptyList(),
+            review: app.bookdock.android.model.DeviceBookReview? = null,
             deviceRules: app.bookdock.android.data.device.DeviceRules = app.bookdock.android.data.device.DeviceRules(),
             account: ServerAccount? = null,
         ): JSONObject {
@@ -770,6 +780,18 @@ class BookTransfer(
                 put("completions", completionsArr)
                 put("pointRules", pointRulesArr)
                 put("replacementOverrides", overridesJson)
+                if (review != null) {
+                    put(
+                        "review",
+                        JSONObject()
+                            .put("ratingHalves", review.ratingHalves ?: JSONObject.NULL)
+                            .put("title", review.title)
+                            .put("body", review.body)
+                            .put("bodyFormat", review.bodyFormat.rawValue)
+                            .put("createdAt", review.createdAt)
+                            .put("updatedAt", review.updatedAt),
+                    )
+                }
             }
         }
 

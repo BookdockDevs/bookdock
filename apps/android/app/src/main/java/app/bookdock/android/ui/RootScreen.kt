@@ -49,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -71,6 +72,9 @@ import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.model.AppLanguage
 import app.bookdock.android.model.LibraryBookItem
+import app.bookdock.android.model.ServerBook
+import app.bookdock.android.model.ServerLibrary
+import androidx.compose.ui.draw.clip
 import app.bookdock.android.ui.components.BookdockContextMenuController
 import app.bookdock.android.ui.components.BookdockContextMenuOverlay
 import app.bookdock.android.ui.components.BookdockToastBanner
@@ -91,6 +95,8 @@ import app.bookdock.android.ui.library.BookClassificationSheet
 import app.bookdock.android.data.device.DeviceCatalogMembership
 import app.bookdock.android.ui.library.LibraryScreen
 import app.bookdock.android.ui.library.rememberShelfMenu
+import app.bookdock.android.ui.interactions.DiscussionTarget
+import app.bookdock.android.model.InteractionAuthor
 import app.bookdock.android.ui.reader.ReaderScreen
 import app.bookdock.android.ui.settings.ServerConnectSheet
 import app.bookdock.android.ui.settings.SettingsScreen
@@ -110,6 +116,19 @@ private const val ROUTE_BOOK_DETAIL = "book_detail"
 private const val ROUTE_BOOK_ARCHIVE = "book_archive"
 private const val ROUTE_ARCHIVE_STATS = "archive_stats"
 private const val ROUTE_ARCHIVE_BOOKS = "archive_books"
+private const val ROUTE_PROFILE = "profile"
+private const val ROUTE_ACCOUNT_PROFILE = "account_profile"
+private const val ROUTE_NOTIFICATIONS = "notifications"
+private const val ROUTE_ALL_REVIEWS = "all_reviews"
+private const val ROUTE_LIBRARY_ACTIVITY = "library_activity"
+private data class AllReviewsNavTarget(
+    val bookVersionId: String,
+    val initialContext: app.bookdock.android.model.InstanceReviewContext?,
+    val sharedLibraryId: String? = null,
+    val sharedLibraryBookId: String? = null,
+)
+
+private const val ROUTE_DISCUSSION = "discussion"
 
 // Keep the projection alive across tabs, without keying it on unrelated settings or sync status.
 @Composable
@@ -140,7 +159,8 @@ fun RootScreen(
     val focusManager = LocalFocusManager.current
     val selectedTab = when (currentRoute) {
         RootTab.ARCHIVE.route, ROUTE_ARCHIVE_STATS, ROUTE_ARCHIVE_BOOKS -> RootTab.ARCHIVE
-        RootTab.SETTINGS.route, ROUTE_STORAGE, ROUTE_TOC_RULES, ROUTE_REPLACEMENTS -> RootTab.SETTINGS
+        RootTab.SETTINGS.route, ROUTE_STORAGE, ROUTE_TOC_RULES, ROUTE_REPLACEMENTS,
+        ROUTE_PROFILE, ROUTE_ACCOUNT_PROFILE, ROUTE_NOTIFICATIONS -> RootTab.SETTINGS
         else -> RootTab.LIBRARY
     }
     val showBottomBar = currentRoute == RootTab.LIBRARY.route ||
@@ -151,6 +171,23 @@ fun RootScreen(
     val contextMenuController = remember { BookdockContextMenuController() }
     var showConnectSheet by rememberSaveable { mutableStateOf(false) }
     var archiveTarget by rememberSaveable { mutableStateOf<app.bookdock.android.model.BookArchiveTarget?>(null) }
+    var activityLibraryTarget by remember { mutableStateOf<ServerLibrary?>(null) }
+    var allReviewsTarget by remember { mutableStateOf<AllReviewsNavTarget?>(null) }
+    fun openProfile(author: InteractionAuthor? = null) {
+        navController.navigate(ROUTE_PROFILE)
+        navController.currentBackStackEntry?.savedStateHandle?.set("author", author)
+    }
+
+    fun openDiscussion(target: DiscussionTarget, focusCommentId: String? = null, likesTab: Boolean = false) {
+        navController.navigate(ROUTE_DISCUSSION)
+        navController.currentBackStackEntry?.savedStateHandle?.set("discussion", Triple(target, focusCommentId, likesTab))
+    }
+    LaunchedEffect(state.connectedAccount) {
+        if (state.connectedAccount != null) {
+            viewModel.refreshUnreadNotifications()
+            viewModel.refreshProfilePreferences()
+        }
+    }
     var organizing by remember(state.directorySession, state.sourceFilter, state.viewingTrash) { mutableStateOf<Pair<String, DirectoryKind>?>(null) }
     val archiveCover: app.bookdock.android.ui.archive.ArchiveCover = { stat, book, modifier ->
         app.bookdock.android.ui.archive.ArchiveCoverImage(
@@ -196,7 +233,11 @@ fun RootScreen(
     }
 
     BookdockTheme(themeMode = state.appThemeMode) {
-        CompositionLocalProvider(LocalBookdockContextMenu provides contextMenuController) {
+        CompositionLocalProvider(
+            LocalBookdockContextMenu provides contextMenuController,
+            app.bookdock.android.ui.interactions.LocalAvatarPeek provides viewModel::peekAvatarByKey,
+            app.bookdock.android.ui.interactions.LocalContentImagePeek provides viewModel::peekContentImageBytes,
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -247,6 +288,12 @@ fun RootScreen(
                         },
                         onOpenBook = viewModel::openBook,
                         onOpenBookDetail = viewModel::openBookDetail,
+                        onOpenLibraryActivity = {
+                            state.activeLibrary?.let { lib ->
+                                activityLibraryTarget = lib
+                                navController.navigate(ROUTE_LIBRARY_ACTIVITY) { launchSingleTop = true }
+                            }
+                        },
                         onToggleBookPinned = viewModel::toggleBookPinned,
                         onToggleBookHidden = viewModel::toggleBookHidden,
                         onDownloadBook = { viewModel.downloadServerBook(it.book) },
@@ -543,10 +590,313 @@ fun RootScreen(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenProfile = { openProfile() },
+                            onOpenNotifications = {
+                                navController.navigate(ROUTE_NOTIFICATIONS) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onRefreshStorage = viewModel::refreshStorageSummary,
                             peekAvatar = { viewModel.peekAvatarBytes(state.connectedAccount, state.accountProfile) },
                             loadAvatar = { viewModel.loadAvatarBytes(state.connectedAccount, state.accountProfile) },
                         )
+                    }
+
+                    composable(ROUTE_PROFILE) { entry ->
+                        val targetAuthor = entry.savedStateHandle.get<InteractionAuthor>("author")
+                        val targetUserId = targetAuthor?.id ?: state.connectedAccount?.userId
+                        val isOwn = targetAuthor == null || targetAuthor.id == state.connectedAccount?.userId
+                        val isLocal = isOwn && state.connectedAccount == null
+                        val localReading = remember(state.deviceBooks) {
+                            state.deviceBooks
+                                .filter { it.deletedAtMs == null && (it.readStatus == "reading" || (it.progressPercent > 0.0 && it.readStatus != "finished")) }
+                                .sortedByDescending { it.lastReadAtMs ?: 0L }
+                                .take(6)
+                                .map { LibraryBookItem.Device(it) }
+                        }
+                        var trash by remember(state.directorySession) { mutableStateOf<LibraryBookItem?>(null) }
+                        var upload by remember(state.directorySession) { mutableStateOf<LibraryBookItem.Device?>(null) }
+                        trash?.let { app.bookdock.android.ui.library.BookTrashConfirmation(it, viewModel::moveBookToTrash) { trash = null } }
+                        upload?.let { app.bookdock.android.ui.library.BookUploadConfirmation(it, { id -> viewModel.migrateDeviceBook(id) }) { upload = null } }
+                        app.bookdock.android.ui.profile.ProfileScreen(
+                            isOwnProfile = isOwn,
+                            isLocalMode = isLocal,
+                            userId = targetUserId,
+                            initialAuthor = targetAuthor,
+                            localDisplayName = state.localProfile.displayName.ifBlank { stringResource(R.string.profile_default_reader) },
+                            localBio = state.localProfile.bio,
+                            localAvatarBytes = state.localAvatarBytes,
+                            loadLocalSummary = viewModel::loadLocalProfileSummary,
+                            localBooks = state.deviceBooks,
+                            readerOpen = state.activeReader != null,
+                            showHidden = state.showsHiddenBooks,
+                            localReadingBooks = localReading,
+                            loadLocalReviews = viewModel::loadAllLocalReviews,
+                            loadProfile = viewModel::loadReaderProfile,
+                            peekProfile = viewModel::peekReaderProfile,
+                            loadActivity = viewModel::loadPersonalActivity,
+                            peekActivity = viewModel::peekPersonalActivity,
+                            loadAvatarBytes = viewModel::loadAvatarByKey,
+                            peekCover = viewModel::peekCoverBytes,
+                            loadCover = { item -> viewModel.loadCoverBytes(item) },
+                            resolveServerBook = { readingBook ->
+                                state.resolveBookByStableId("server:${readingBook.id}")
+                                    ?: LibraryBookItem.Server(
+                                        ServerBook(
+                                            id = readingBook.id,
+                                            title = readingBook.title,
+                                            authors = listOfNotNull(readingBook.author),
+                                            format = readingBook.format,
+                                            coverKey = readingBook.coverKey,
+                                            progressPercent = readingBook.progress,
+                                        ),
+                                    )
+                            },
+                            showcaseCard = if (isOwn) { item, onTap ->
+                                val identity = item.coverIdentity(state.connectedAccount?.scopeKey)
+                                val personal = item !is LibraryBookItem.Server || item.book.sharedLibraryId == null
+                                val transfer = (item as? LibraryBookItem.Device)?.let { state.activeUploadFor(it.book.id) }
+                                app.bookdock.android.ui.library.BookGridCard(
+                                    item = item,
+                                    coverIdentity = identity,
+                                    displayMode = state.coverDisplayMode,
+                                    modifier = Modifier.width(244.dp),
+                                    isHighlighted = false,
+                                    isDownloading = item is LibraryBookItem.Server && item.book.id in state.downloadingBookIds,
+                                    canOrganize = personal,
+                                    canUploadToServer = state.allowsServerUpload && transfer == null,
+                                    peekCover = viewModel::peekCoverBytes,
+                                    loadCover = viewModel::loadCoverBytes,
+                                    onOpen = onTap,
+                                    onOpenDetail = onTap,
+                                    onOrganize = if (item is LibraryBookItem.Device) ({ kind -> organizing = item.book.id to kind }) else null,
+                                    shelfMenu = if (personal) shelfMenu else null,
+                                    onTogglePin = if (personal) ({ viewModel.toggleBookPinned(item) }) else null,
+                                    onToggleHide = if (personal) ({ viewModel.toggleBookHidden(item) }) else null,
+                                    onMoveToTrash = if (personal) ({ trash = item }) else null,
+                                    onDownload = if (item is LibraryBookItem.Server) ({ viewModel.downloadServerBook(item.book) }) else null,
+                                    onRemoveDownload = if (item is LibraryBookItem.Server) ({ viewModel.removeServerDownload(item.book) }) else null,
+                                    onUploadToServer = if (item is LibraryBookItem.Device) ({ upload = item }) else null,
+                                    compactCard = { bytes ->
+                                        app.bookdock.android.ui.profile.ShowcaseBookCard(
+                                            item = item,
+                                            title = item.title,
+                                            author = item.displayAuthor.orEmpty(),
+                                            progress = item.progressPercent,
+                                            accountScopeKey = state.connectedAccount?.scopeKey,
+                                            peekCover = null,
+                                            loadCover = null,
+                                            onClick = null,
+                                            overrideCoverBytes = bytes,
+                                        )
+                                    },
+                                )
+                            } else null,
+                            accountScopeKey = state.connectedAccount?.scopeKey,
+                            onOpenAccountSettings = {
+                                navController.navigate(ROUTE_ACCOUNT_PROFILE) { launchSingleTop = true }
+                            },
+                            onOpenBook = { book ->
+                                viewModel.openBookDetail(book)
+                                navController.navigate(ROUTE_BOOK_DETAIL) { launchSingleTop = true }
+                            },
+                            onOpenServerBook = { readingBook ->
+                                val resolved = state.resolveBookByStableId("server:${readingBook.id}")
+                                    ?: LibraryBookItem.Server(
+                                        ServerBook(
+                                            id = readingBook.id,
+                                            title = readingBook.title,
+                                            authors = listOfNotNull(readingBook.author),
+                                            format = readingBook.format,
+                                            coverKey = readingBook.coverKey,
+                                            progressPercent = readingBook.progress,
+                                        ),
+                                    )
+                                viewModel.openBookDetail(resolved)
+                                navController.navigate(ROUTE_BOOK_DETAIL) { launchSingleTop = true }
+                            },
+                            onOpenDiscussion = { dest ->
+                                openDiscussion(dest)
+                            },
+                            onOpenAuthor = ::openProfile,
+                            onShowToast = viewModel::showToast,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+
+                    composable(ROUTE_ACCOUNT_PROFILE) {
+                        val signedIn = state.connectedAccount != null
+                        app.bookdock.android.ui.settings.AccountProfileScreen(
+                            isSignedIn = signedIn,
+                            initialName = if (signedIn) state.accountProfile?.username.orEmpty() else state.localProfile.displayName,
+                            initialBio = if (signedIn) state.accountProfile?.bio.orEmpty() else state.localProfile.bio,
+                            initialAvatarKey = if (signedIn) state.accountProfile?.avatarKey else null,
+                            localAvatarBytes = if (signedIn) null else state.localAvatarBytes,
+                            privacyPrefs = state.profilePreferences,
+                            loadAvatarBytes = viewModel::loadAvatarByKey,
+                            onSaveProfile = viewModel::saveProfile,
+                            onUploadAvatar = viewModel::uploadProfileAvatar,
+                            onRemoveAvatar = viewModel::removeProfileAvatar,
+                            onUpdatePrivacy = viewModel::updateAccountPrivacy,
+                            onChangePassword = viewModel::changeAccountPassword,
+                            onPasswordChanged = {
+                                navController.popBackStack(RootTab.SETTINGS.route, inclusive = false)
+                            },
+                            onRefreshServerProfile = {
+                                runCatching {
+                                    val account = state.connectedAccount ?: throw IllegalStateException("Not connected")
+                                    val srv = viewModel.currentServer(account) ?: throw IllegalStateException("Not connected")
+                                    val profile = srv.me()
+                                    Triple(profile.username, profile.bio.orEmpty(), profile.avatarKey)
+                                }
+                            },
+                            onShowToast = viewModel::showToast,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+
+                    composable(ROUTE_NOTIFICATIONS) {
+                        app.bookdock.android.ui.interactions.NotificationsScreen(
+                            unreadCount = state.unreadNotificationCount,
+                            loadPage = viewModel::loadNotifications,
+                            peekCache = viewModel::peekNotifications,
+                            resolveTarget = viewModel::resolveNotificationTarget,
+                            setRead = viewModel::setNotificationRead,
+                            markAllRead = viewModel::markAllNotificationsRead,
+                            deleteNotification = viewModel::deleteNotification,
+                            loadAvatarBytes = viewModel::loadAvatarByKey,
+                            onOpenAuthor = ::openProfile,
+                            onOpenDiscussion = { dest, focusCommentId, likesTab ->
+                                openDiscussion(dest, focusCommentId, likesTab)
+                            },
+                            onShowToast = viewModel::showToast,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+
+                    composable(ROUTE_LIBRARY_ACTIVITY) {
+                        val lib = activityLibraryTarget
+                        if (lib == null) {
+                            LaunchedEffect(Unit) { navController.popBackStack() }
+                        } else {
+                            app.bookdock.android.ui.interactions.LibraryActivityScreen(
+                                library = lib,
+                                loadPage = viewModel::loadLibraryActivity,
+                                peekCache = viewModel::peekLibraryActivity,
+                                loadAvatarBytes = viewModel::loadAvatarByKey,
+                                onOpenAuthor = ::openProfile,
+                                onOpenDiscussion = { dest ->
+                                    openDiscussion(dest)
+                                },
+                                onOpenCatalogWork = { workId, bookVersionId, workTitle ->
+                                    val resolvedBook = bookVersionId?.let { state.resolveBookByStableId("server:$it") }
+                                        ?: state.serverBooks.firstOrNull {
+                                            it.sharedLibraryId == lib.id && it.libraryBookId == workId
+                                        }?.let { LibraryBookItem.Server(it) }
+                                    if (resolvedBook != null) {
+                                        viewModel.openBookDetail(resolvedBook)
+                                        navController.navigate(ROUTE_BOOK_DETAIL) { launchSingleTop = true }
+                                    } else if (bookVersionId != null) {
+                                        val stub = ServerBook(
+                                            id = bookVersionId,
+                                            title = workTitle,
+                                            format = "epub",
+                                            sharedLibraryId = lib.id,
+                                            libraryBookId = workId,
+                                        )
+                                        viewModel.openBookDetail(LibraryBookItem.Server(stub))
+                                        navController.navigate(ROUTE_BOOK_DETAIL) { launchSingleTop = true }
+                                    } else {
+                                        viewModel.showToast(workTitle.ifBlank { "Unavailable" })
+                                    }
+                                },
+                                onShowToast = viewModel::showToast,
+                                onBack = { navController.popBackStack() },
+                            )
+                        }
+                    }
+
+                    composable(ROUTE_ALL_REVIEWS) {
+                        val target = allReviewsTarget
+                        if (target == null) {
+                            LaunchedEffect(Unit) { navController.popBackStack() }
+                        } else {
+                            app.bookdock.android.ui.interactions.AllReviewsScreen(
+                                bookVersionId = target.bookVersionId,
+                                initialContext = target.initialContext,
+                                sharedLibraryId = target.sharedLibraryId,
+                                sharedLibraryBookId = target.sharedLibraryBookId,
+                                loadContext = viewModel::loadReviewContext,
+                                loadWorkContext = viewModel::loadReviewWorkContext,
+                                saveReview = viewModel::saveServerReview,
+                                deleteReview = viewModel::deleteServerReview,
+                                toggleLike = viewModel::toggleReviewLike,
+                                loadAvatarBytes = viewModel::loadAvatarByKey,
+                                loadContentImage = viewModel::loadContentImageBytes,
+                                onUploadReviewImage = viewModel::uploadReviewImage,
+                                onCancelReviewDraft = viewModel::cancelReviewImageDraft,
+                                onOpenDiscussion = { reviewId ->
+                                    openDiscussion(DiscussionTarget.Review(reviewId))
+                                },
+                                onOpenAuthor = ::openProfile,
+                                onShowToast = viewModel::showToast,
+                                onBack = { navController.popBackStack() },
+                            )
+                        }
+                    }
+
+                    composable(ROUTE_DISCUSSION) { entry ->
+                        val target = entry.savedStateHandle.get<Triple<DiscussionTarget, String?, Boolean>>("discussion")
+                        if (target == null) {
+                            LaunchedEffect(Unit) { navController.popBackStack() }
+                        } else {
+                            var discussionReloadSeq by remember(target.first) { mutableStateOf(0) }
+                            var editingReviewMode by remember(target.first) {
+                                mutableStateOf<app.bookdock.android.ui.interactions.ReviewEditorMode.Server?>(null)
+                            }
+                            app.bookdock.android.ui.interactions.DiscussionDetailScreen(
+                                target = target.first,
+                                focusCommentId = target.second,
+                                initialLikesTab = target.third,
+                                reloadKey = discussionReloadSeq,
+                                loadReviewDiscussion = viewModel::loadReviewDiscussion,
+                                loadIdeaDiscussion = viewModel::loadIdeaDiscussion,
+                                performReviewAction = viewModel::performReviewAction,
+                                performIdeaAction = viewModel::performIdeaAction,
+                                deleteReview = viewModel::deleteServerReview,
+                                loadAvatarBytes = viewModel::loadAvatarByKey,
+                                loadContentImage = viewModel::loadContentImageBytes,
+                                onOpenAuthor = ::openProfile,
+                                onEditReview = { rev ->
+                                    val composer = rev.discussionComposer()
+                                    editingReviewMode = app.bookdock.android.ui.interactions.ReviewEditorMode.Server(
+                                        bookVersionId = composer.bookVersionId.orEmpty(),
+                                        composer = composer,
+                                        existing = rev,
+                                    )
+                                },
+                                onBack = { navController.popBackStack() },
+                                onShowToast = viewModel::showToast,
+                            )
+                            editingReviewMode?.let { mode ->
+                                app.bookdock.android.ui.interactions.BookReviewEditorSheet(
+                                    mode = mode,
+                                    onSave = { draft ->
+                                        viewModel.saveServerReview(mode.bookVersionId, mode.existing, draft).map {
+                                            discussionReloadSeq++
+                                        }
+                                    },
+                                    onUploadImage = if (mode.bookVersionId.isNotBlank()) {
+                                        { draftId, targetId, file, fileName, mimeType ->
+                                            viewModel.uploadReviewImage(mode.bookVersionId, draftId, targetId, file, fileName, mimeType)
+                                        }
+                                    } else null,
+                                    onCancelDraft = viewModel::cancelReviewImageDraft,
+                                    loadContentImage = viewModel::loadContentImageBytes,
+                                    onDismiss = { editingReviewMode = null },
+                                )
+                            }
+                        }
                     }
 
                     composable(ROUTE_TOC_RULES) {
@@ -588,6 +938,10 @@ fun RootScreen(
                         val detailBase = state.detailBase()
                         if (detailBase != null) {
                             val detailItem = state.detailItem(detailBase)
+                            var reviewMenuState by remember(detailItem.stableId) {
+                                mutableStateOf(app.bookdock.android.ui.interactions.BookReviewMenuState())
+                            }
+                            var reviewComposeSeq by remember(detailItem.stableId) { mutableStateOf(0) }
                             val serverBook = (detailItem as? LibraryBookItem.Server)?.book
                             val activeLibrary = state.activeLibrary
                             val canManageShared = serverBook?.sharedLibraryId != null &&
@@ -778,6 +1132,47 @@ fun RootScreen(
                                     viewModel.moveBookToTrash(detailItem, clearReadingData)
                                 },
                                 onBack = { viewModel.closeBookDetail() },
+                                canWriteReview = reviewMenuState.canCompose,
+                                hasOwnReview = reviewMenuState.hasOwnReview,
+                                onComposeReview = { reviewComposeSeq++ },
+                                reviewSection = {
+                                    key(detailItem.stableId) {
+                                        app.bookdock.android.ui.interactions.BookReviewSectionView(
+                                            book = detailItem,
+                                            isConnected = state.connectedAccount != null,
+                                            hideWhenEmpty = true,
+                                            composeRequestId = reviewComposeSeq,
+                                            loadDeviceReview = viewModel::getDeviceReview,
+                                            saveDeviceReview = viewModel::saveDeviceReview,
+                                            loadServerContext = viewModel::loadReviewContext,
+                                            loadServerWorkContext = viewModel::loadReviewWorkContext,
+                                            peekServerContext = viewModel::peekReviewContext,
+                                            peekServerWorkContext = viewModel::peekReviewWorkContext,
+                                            saveServerReview = viewModel::saveServerReview,
+                                            deleteServerReview = viewModel::deleteServerReview,
+                                            toggleServerLike = viewModel::toggleReviewLike,
+                                            loadAvatarBytes = viewModel::loadAvatarByKey,
+                                            loadContentImage = viewModel::loadContentImageBytes,
+                                            onUploadReviewImage = viewModel::uploadReviewImage,
+                                            onCancelReviewDraft = viewModel::cancelReviewImageDraft,
+                                            onOpenAllReviews = { ctx ->
+                                                val srvBook = (detailItem as? LibraryBookItem.Server)?.book ?: return@BookReviewSectionView
+                                                allReviewsTarget = AllReviewsNavTarget(
+                                                    bookVersionId = srvBook.id,
+                                                    initialContext = ctx,
+                                                    sharedLibraryId = srvBook.sharedLibraryId,
+                                                    sharedLibraryBookId = srvBook.libraryBookId,
+                                                )
+                                                navController.navigate(ROUTE_ALL_REVIEWS) { launchSingleTop = true }
+                                            },
+                                            onOpenReviewDiscussion = { reviewId ->
+                                                openDiscussion(DiscussionTarget.Review(reviewId))
+                                            },
+                                            onOpenAuthor = ::openProfile,
+                                            onMenuStateChange = { reviewMenuState = it },
+                                        )
+                                    }
+                                },
                             )
                             if (showEditMetadata) {
                                 val initialMeta = when (detailItem) {
@@ -943,6 +1338,7 @@ fun RootScreen(
             if (showBottomBar) {
                 BookdockBottomBar(
                     selectedTab = selectedTab,
+                    settingsBadgeCount = state.unreadNotificationCount,
                     hazeState = hazeState,
                     onSelectTab = { tab ->
                         if (currentRoute != tab.route) {
@@ -980,6 +1376,25 @@ fun RootScreen(
                 val themeAccount = state.connectedAccount
                 val systemFontLabel = stringResource(R.string.reader_font_system)
                 val pendingOrders by viewModel.readingOrderSync.pendingOrders.collectAsState()
+                val readerArchiveTarget = remember(activeReader.content, activeReader.title) {
+                    when (val c = activeReader.content) {
+                        is app.bookdock.android.model.ReadingContent.Device -> app.bookdock.android.model.BookArchiveTarget(
+                            bookId = c.bookId,
+                            isDevice = true,
+                            title = activeReader.title,
+                            author = "",
+                        )
+                        is app.bookdock.android.model.ReadingContent.Server -> app.bookdock.android.model.BookArchiveTarget(
+                            bookId = c.bookId,
+                            isDevice = false,
+                            title = activeReader.title,
+                            author = "",
+                            accountScope = c.account.scopeKey,
+                        )
+                        app.bookdock.android.model.ReadingContent.BundledSample -> null
+                    }
+                }
+                val readerLibraryBook = readerArchiveTarget?.let { state.resolveBookByStableId(it.bookId) ?: state.resolveBookByStableId(if (it.isDevice) "device:${it.bookId}" else "server:${it.bookId}") }
                 ReaderScreen(
                     shareAuthor = state.accountProfile?.title ?: stringResource(R.string.reader_default_author),
                     loadShareAvatar = { viewModel.loadAvatarBytes(state.connectedAccount, state.accountProfile) },
@@ -1046,10 +1461,14 @@ fun RootScreen(
                     themeGeneration = state.readerThemeGeneration,
                     automaticTimerEnabled = state.automaticReadingTimer,
                     showTimerPill = state.readerShowTimerPill,
+                    chromePrefs = state.readerChromePrefs,
+                    selectionPrefs = state.readerSelectionPrefs,
                     singleHandMode = state.readerSingleHandMode,
                     portraitLock = state.readerPortraitLock,
                     onAutomaticTimerChange = viewModel::setAutomaticReadingTimer,
                     onShowTimerPillChange = viewModel::setReaderShowTimerPill,
+                    onChromePrefsChange = viewModel::setReaderChromePreferences,
+                    onSelectionPrefsChange = viewModel::setReaderSelectionPreferences,
                     onSingleHandModeChange = viewModel::setReaderSingleHandMode,
                     onPortraitLockChange = viewModel::setReaderPortraitLock,
                     onTimerBodyVisibilityChange = viewModel::setReaderTimerBodyVisible,
@@ -1057,6 +1476,46 @@ fun RootScreen(
                     onRenewManualTimerClaim = viewModel::renewManualTimerClaim,
                     onReleaseManualTimerClaim = viewModel::releaseManualTimerClaim,
                     onCommitManualReadingTime = viewModel::commitManualReadingTime,
+                    readerDataDetail = if (readerArchiveTarget != null && state.archiveOwner == readerArchiveTarget) state.archiveBookDetail else null,
+                    readerDataLoading = readerArchiveTarget != null && (state.archiveOwner != readerArchiveTarget || state.archiveBookDetailLoading),
+                    readerDataError = if (readerArchiveTarget != null && state.archiveOwner == readerArchiveTarget) state.archiveBookDetailError else null,
+                    readerDataSessionsLoadingMore = state.archiveBookSessionsLoadingMore,
+                    readerDataCanMutate = readerArchiveTarget != null,
+                    readerDataInitialReadStatus = when (readerLibraryBook) {
+                        is LibraryBookItem.Device -> readerLibraryBook.book.readStatus
+                        is LibraryBookItem.Server -> readerLibraryBook.book.readStatus
+                        null -> null
+                    },
+                    onLoadReaderData = { force ->
+                        val target = readerArchiveTarget
+                        if (target != null) viewModel.loadBookArchive(target, readerLibraryBook, force = force)
+                    },
+                    onLoadMoreReaderDataSessions = {
+                        val target = readerArchiveTarget
+                        if (target != null) viewModel.loadMoreArchiveBookSessions(target)
+                    },
+                    onAddReaderDataTime = { input, requestId ->
+                        if (readerLibraryBook != null) viewModel.addRetroactiveReadingTime(readerLibraryBook, input, requestId)
+                        else Result.failure(IllegalStateException("Book not in library"))
+                    },
+                    onUpdateReaderDataSession = { session, input ->
+                        val target = readerArchiveTarget
+                        if (target != null) viewModel.updateArchiveSession(target, readerLibraryBook, session, input)
+                        else Result.failure(IllegalStateException("Sample book"))
+                    },
+                    onDeleteReaderDataSession = { sessionId ->
+                        if (readerLibraryBook != null) viewModel.deleteArchiveSession(readerLibraryBook, sessionId)
+                        else Result.failure(IllegalStateException("Book not in library"))
+                    },
+                    onUpdateReaderDataCompletion = { completion, completedAtMs ->
+                        val target = readerArchiveTarget
+                        if (target != null) viewModel.updateArchiveCompletionDate(target, readerLibraryBook, completion, completedAtMs)
+                        else Result.failure(IllegalStateException("Sample book"))
+                    },
+                    onDeleteReaderDataCompletion = { completionId ->
+                        if (readerLibraryBook != null) viewModel.deleteArchiveCompletion(readerLibraryBook, completionId)
+                        else Result.failure(IllegalStateException("Book not in library"))
+                    },
                     deviceVault = viewModel.vault,
                     remoteStore = viewModel.remoteStore,
                     serverForSession = viewModel::currentServer,
@@ -1250,6 +1709,7 @@ internal fun BookdockBottomBar(
     selectedTab: RootTab,
     onSelectTab: (RootTab) -> Unit,
     modifier: Modifier = Modifier,
+    settingsBadgeCount: Int = 0,
     hazeState: HazeState? = null,
 ) {
     val colors = BookdockTheme.colors
@@ -1317,12 +1777,23 @@ internal fun BookdockBottomBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = tint,
-                        modifier = Modifier.size(21.dp),
-                    )
+                    Box {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(21.dp),
+                        )
+                        if (tab == RootTab.SETTINGS && settingsBadgeCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(7.dp)
+                                    .clip(androidx.compose.foundation.shape.CircleShape)
+                                    .background(androidx.compose.ui.graphics.Color(0xFFFF3B30)),
+                            )
+                        }
+                    }
                     Text(
                         text = stringResource(label),
                         fontSize = 10.5.sp,

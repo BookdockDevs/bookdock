@@ -76,6 +76,7 @@ internal enum class AppearanceSubpage {
     CHAPTER_TITLE,
     DISPLAY,
     THEME,
+    TOOLBAR,
     MORE_SETTINGS,
 }
 
@@ -83,8 +84,6 @@ internal enum class AppearanceSubpage {
 internal fun ReaderMoreSettingsSubpage(
     automaticTimerEnabled: Boolean,
     onAutomaticTimerChange: (Boolean) -> Unit,
-    showTimerPill: Boolean = true,
-    onShowTimerPillChange: (Boolean) -> Unit = {},
     singleHandMode: Boolean,
     onSingleHandModeChange: (Boolean) -> Unit,
     portraitLock: Boolean,
@@ -101,21 +100,6 @@ internal fun ReaderMoreSettingsSubpage(
                 title = stringResource(R.string.reader_auto_reading_timer),
                 checked = automaticTimerEnabled,
                 onCheckedChange = onAutomaticTimerChange,
-            )
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            BookdockGroupedCard(shape = BookdockShapeTokens.card) {
-                ToggleSettingRow(
-                    title = stringResource(R.string.reader_show_timer_pill),
-                    checked = showTimerPill,
-                    onCheckedChange = onShowTimerPillChange,
-                )
-            }
-            Text(
-                text = stringResource(R.string.reader_show_timer_pill_footer),
-                fontSize = 12.sp,
-                color = colors.inkSecondary,
-                modifier = Modifier.padding(horizontal = 10.dp),
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -769,9 +753,10 @@ internal fun ReaderDisplaySubpage(
 }
 
 @Composable
-private fun SubpageScaffold(
+internal fun SubpageScaffold(
     title: String,
     onBack: () -> Unit,
+    trailingAction: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = BookdockTheme.colors
@@ -796,6 +781,11 @@ private fun SubpageScaffold(
                 color = colors.ink,
                 modifier = Modifier.align(Alignment.Center),
             )
+            if (trailingAction != null) {
+                Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                    trailingAction()
+                }
+            }
         }
         Column(
             modifier = Modifier

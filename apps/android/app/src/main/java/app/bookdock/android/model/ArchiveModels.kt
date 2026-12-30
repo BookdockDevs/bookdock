@@ -421,6 +421,8 @@ data class BookArchiveDetail(
     val totalSeconds: Int = 0,
     val readingDays: Int = 0,
     val coveragePercent: Double? = null,
+    val coverageIntervals: List<Pair<Double, Double>> = emptyList(),
+    val readStatus: String? = null,
     val sessions: List<ReadingSession> = emptyList(),
     val completions: List<ReadingCompletion> = emptyList(),
     val daily: List<ArchiveDailyPoint> = emptyList(),

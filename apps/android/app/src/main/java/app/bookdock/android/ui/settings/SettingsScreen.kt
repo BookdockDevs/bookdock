@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -72,6 +73,8 @@ fun SettingsScreen(
     onOpenStorageManagement: () -> Unit = {},
     onOpenTocRules: () -> Unit = {},
     onOpenReplacements: () -> Unit = {},
+    onOpenProfile: () -> Unit = {},
+    onOpenNotifications: () -> Unit = {},
     onRefreshStorage: () -> Unit = {},
     peekAvatar: () -> ByteArray? = { null },
     loadAvatar: suspend () -> ByteArray? = { null },
@@ -95,19 +98,112 @@ fun SettingsScreen(
             .padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Text(
-            text = stringResource(R.string.tab_settings),
-            fontSize = 25.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.3).sp,
-            color = colors.ink,
-            modifier = Modifier.padding(start = 4.dp, top = 14.dp),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, top = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.tab_settings),
+                fontSize = 25.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
+                color = colors.ink,
+                modifier = Modifier.weight(1f),
+            )
+            if (state.connectedAccount != null) {
+                val bellLabel = if (state.unreadNotificationCount > 0) {
+                    stringResource(R.string.notifications_unread_a11y_fmt, state.unreadNotificationCount)
+                } else {
+                    stringResource(R.string.notifications_title)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onOpenNotifications),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Notifications,
+                        contentDescription = bellLabel,
+                        tint = colors.ink,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    if (state.unreadNotificationCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 8.dp, end = 8.dp)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(androidx.compose.ui.graphics.Color(0xFFFF3B30)),
+                        )
+                    }
+                }
+            }
+        }
 
         // Section 1: Account
         SettingsSection(title = stringResource(R.string.section_account)) {
             val account = state.connectedAccount
             if (account == null) {
+                val localName = state.localProfile.displayName.ifBlank { stringResource(R.string.profile_default_reader) }
+                val localBio = state.localProfile.bio.trim()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button, onClick = onOpenProfile)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (state.localAvatarBytes != null && state.localAvatarBytes.isNotEmpty()) {
+                        AsyncImage(
+                            model = state.localAvatarBytes,
+                            contentDescription = localName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(54.dp).clip(CircleShape),
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier.size(54.dp).clip(CircleShape).background(colors.surfaceMuted),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = localName.take(1).uppercase(),
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.inkSecondary,
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = localName,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = localBio.ifEmpty { stringResource(R.string.profile_view_home) },
+                            fontSize = 13.5.sp,
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.inkTertiary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                BookdockInsetDivider(startIndent = 16.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -150,6 +246,7 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clickable(role = Role.Button, onClick = onOpenProfile)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -196,8 +293,22 @@ fun SettingsScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.profile_view_home),
+                                fontSize = 13.5.sp,
+                                color = colors.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.inkTertiary,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
                 // Mirror current iOS SettingsView: hide persistent sync status row; only surface when rejected sync ops need attention.
                 if (state.syncStatus.rejectedCount > 0) {

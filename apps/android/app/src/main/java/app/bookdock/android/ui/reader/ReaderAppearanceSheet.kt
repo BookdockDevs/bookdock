@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ViewStream
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.collectAsState
@@ -140,8 +141,10 @@ fun ReaderAppearanceSheet(
     onRetryFont: (() -> Unit)? = null,
     automaticTimerEnabled: Boolean = true,
     onAutomaticTimerChange: (Boolean) -> Unit = {},
-    showTimerPill: Boolean = true,
-    onShowTimerPillChange: (Boolean) -> Unit = {},
+    chromePrefs: app.bookdock.android.model.ReaderChromePreferences = app.bookdock.android.model.ReaderChromePreferences(),
+    selectionPrefs: app.bookdock.android.model.ReaderSelectionToolbarPreferences = app.bookdock.android.model.ReaderSelectionToolbarPreferences(),
+    onChromePrefsChange: (app.bookdock.android.model.ReaderChromePreferences) -> Unit = {},
+    onSelectionPrefsChange: (app.bookdock.android.model.ReaderSelectionToolbarPreferences) -> Unit = {},
     singleHandMode: Boolean = false,
     onSingleHandModeChange: (Boolean) -> Unit = {},
     portraitLock: Boolean = false,
@@ -182,8 +185,10 @@ fun ReaderAppearanceSheet(
             onRetryFont = onRetryFont,
             automaticTimerEnabled = automaticTimerEnabled,
             onAutomaticTimerChange = onAutomaticTimerChange,
-            showTimerPill = showTimerPill,
-            onShowTimerPillChange = onShowTimerPillChange,
+            chromePrefs = chromePrefs,
+            selectionPrefs = selectionPrefs,
+            onChromePrefsChange = onChromePrefsChange,
+            onSelectionPrefsChange = onSelectionPrefsChange,
             singleHandMode = singleHandMode,
             onSingleHandModeChange = onSingleHandModeChange,
             portraitLock = portraitLock,
@@ -220,8 +225,10 @@ internal fun ReaderAppearanceContent(
     onRetryFont: (() -> Unit)? = null,
     automaticTimerEnabled: Boolean = true,
     onAutomaticTimerChange: (Boolean) -> Unit = {},
-    showTimerPill: Boolean = true,
-    onShowTimerPillChange: (Boolean) -> Unit = {},
+    chromePrefs: app.bookdock.android.model.ReaderChromePreferences = app.bookdock.android.model.ReaderChromePreferences(),
+    selectionPrefs: app.bookdock.android.model.ReaderSelectionToolbarPreferences = app.bookdock.android.model.ReaderSelectionToolbarPreferences(),
+    onChromePrefsChange: (app.bookdock.android.model.ReaderChromePreferences) -> Unit = {},
+    onSelectionPrefsChange: (app.bookdock.android.model.ReaderSelectionToolbarPreferences) -> Unit = {},
     singleHandMode: Boolean = false,
     onSingleHandModeChange: (Boolean) -> Unit = {},
     portraitLock: Boolean = false,
@@ -304,12 +311,20 @@ internal fun ReaderAppearanceContent(
             )
             return
         }
+        AppearanceSubpage.TOOLBAR -> {
+            ReaderToolbarSettingsSubpage(
+                chromePrefs = chromePrefs,
+                selectionPrefs = selectionPrefs,
+                onChromePrefsChange = onChromePrefsChange,
+                onSelectionPrefsChange = onSelectionPrefsChange,
+                onBack = { activeSubpage = null },
+            )
+            return
+        }
         AppearanceSubpage.MORE_SETTINGS -> {
             ReaderMoreSettingsSubpage(
                 automaticTimerEnabled = automaticTimerEnabled,
                 onAutomaticTimerChange = onAutomaticTimerChange,
-                showTimerPill = showTimerPill,
-                onShowTimerPillChange = onShowTimerPillChange,
                 singleHandMode = singleHandMode,
                 onSingleHandModeChange = onSingleHandModeChange,
                 portraitLock = portraitLock,
@@ -688,6 +703,39 @@ internal fun ReaderAppearanceContent(
                             modifier = Modifier.size(14.dp),
                         )
                     }
+                }
+
+                // Matches iOS toolbarEntryCard placement right above moreSettingsEntryCard.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(BookdockShapeTokens.card)
+                        .background(colors.surface)
+                        .clickable(role = Role.Button) { activeSubpage = AppearanceSubpage.TOOLBAR }
+                        .padding(horizontal = 14.dp)
+                        .heightIn(min = 46.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Tune,
+                        contentDescription = null,
+                        tint = colors.ink,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.reader_toolbar_settings_title),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.inkTertiary,
+                        modifier = Modifier.size(14.dp),
+                    )
                 }
 
                 // Matches iOS moreSettingsEntryCard placement at the bottom of the appearance sheet.

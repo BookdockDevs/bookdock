@@ -86,6 +86,7 @@ fun ReaderSelectionToolbar(
     existingMark: ReaderMark?,
     highlightMemory: ReaderHighlightMemory,
     canSearch: Boolean,
+    selectionPrefs: app.bookdock.android.model.ReaderSelectionToolbarPreferences = app.bookdock.android.model.ReaderSelectionToolbarPreferences(),
     onHighlight: (ReaderHighlightStyle, ReaderHighlightColor) -> Unit,
     onNote: () -> Unit,
     onCopy: () -> Unit,
@@ -178,6 +179,7 @@ fun ReaderSelectionToolbar(
                 SelectionActionBubble(
                     hasExisting = existingMark != null,
                     canSearch = canSearch,
+                    selectionPrefs = selectionPrefs,
                     onHighlight = {
                         showStyleBar = true
                         if (existingMark == null) {
@@ -235,6 +237,7 @@ fun ReaderSelectionToolbar(
                 SelectionActionBubble(
                     hasExisting = existingMark != null,
                     canSearch = canSearch,
+                    selectionPrefs = selectionPrefs,
                     onHighlight = {
                         showStyleBar = true
                         if (existingMark == null) {
@@ -257,6 +260,7 @@ fun ReaderSelectionToolbar(
 private fun SelectionActionBubble(
     hasExisting: Boolean,
     canSearch: Boolean,
+    selectionPrefs: app.bookdock.android.model.ReaderSelectionToolbarPreferences,
     onHighlight: () -> Unit,
     onNote: () -> Unit,
     onCopy: () -> Unit,
@@ -266,6 +270,11 @@ private fun SelectionActionBubble(
     onDelete: (() -> Unit)?,
 ) {
     val colors = BookdockTheme.colors
+    val orderedVisible = selectionPrefs.normalized().let { prefs ->
+        prefs.order.filter { it.isSupportedOnAndroid && it !in prefs.hidden }
+    }.ifEmpty {
+        listOf(app.bookdock.android.model.ReaderSelectionAction.COPY)
+    }
     BookdockGlassSurface(shape = CircleShape) {
         Row(
             modifier = Modifier
@@ -281,41 +290,53 @@ private fun SelectionActionBubble(
                     tint = colors.destructive,
                     onClick = onDelete,
                 )
-            } else {
-                SelectionActionContentItem(
-                    label = stringResource(R.string.annotation_highlight),
-                    onClick = onHighlight,
-                ) {
-                    HighlighterGlyph(
-                        color = colors.ink,
-                        modifier = Modifier.size(17.dp),
+            }
+            for (action in orderedVisible) {
+                when (action) {
+                    app.bookdock.android.model.ReaderSelectionAction.HIGHLIGHT -> {
+                        if (!(hasExisting && onDelete != null)) {
+                            SelectionActionContentItem(
+                                label = stringResource(R.string.annotation_highlight),
+                                onClick = onHighlight,
+                            ) {
+                                HighlighterGlyph(
+                                    color = colors.ink,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
+                    }
+                    app.bookdock.android.model.ReaderSelectionAction.NOTE -> SelectionActionItem(
+                        icon = Icons.Outlined.Lightbulb,
+                        label = stringResource(R.string.annotation_note),
+                        onClick = onNote,
                     )
+                    app.bookdock.android.model.ReaderSelectionAction.COPY -> SelectionActionItem(
+                        icon = Icons.Outlined.ContentCopy,
+                        label = stringResource(R.string.action_copy),
+                        onClick = onCopy,
+                    )
+                    app.bookdock.android.model.ReaderSelectionAction.SHARE -> SelectionActionItem(
+                        icon = Icons.Outlined.Share,
+                        label = stringResource(R.string.action_share),
+                        onClick = onShare,
+                    )
+                    app.bookdock.android.model.ReaderSelectionAction.SEARCH -> if (canSearch) {
+                        SelectionActionItem(
+                            icon = Icons.Outlined.Search,
+                            label = stringResource(R.string.action_search),
+                            onClick = onSearch,
+                        )
+                    }
+                    app.bookdock.android.model.ReaderSelectionAction.REPLACE -> if (onReplace != null) {
+                        SelectionActionItem(
+                            icon = Icons.Outlined.FindReplace,
+                            label = stringResource(R.string.replacement_action),
+                            onClick = onReplace,
+                        )
+                    }
+                    else -> Unit
                 }
-            }
-            SelectionActionItem(
-                icon = Icons.Outlined.Lightbulb,
-                label = stringResource(R.string.annotation_note),
-                onClick = onNote,
-            )
-            SelectionActionItem(
-                icon = Icons.Outlined.ContentCopy,
-                label = stringResource(R.string.action_copy),
-                onClick = onCopy,
-            )
-            SelectionActionItem(icon = Icons.Outlined.Share, label = stringResource(R.string.action_share), onClick = onShare)
-            if (canSearch) {
-                SelectionActionItem(
-                    icon = Icons.Outlined.Search,
-                    label = stringResource(R.string.action_search),
-                    onClick = onSearch,
-                )
-            }
-            if (onReplace != null) {
-                SelectionActionItem(
-                    icon = Icons.Outlined.FindReplace,
-                    label = stringResource(R.string.replacement_action),
-                    onClick = onReplace,
-                )
             }
         }
     }

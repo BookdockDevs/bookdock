@@ -75,6 +75,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Search
@@ -212,6 +213,7 @@ fun LibraryScreen(
     onRefresh: () -> Unit,
     onOpenBook: (LibraryBookItem) -> Unit,
     onOpenBookDetail: (LibraryBookItem) -> Unit,
+    onOpenLibraryActivity: () -> Unit = {},
     onToggleBookPinned: (LibraryBookItem) -> Unit,
     onToggleBookHidden: (LibraryBookItem) -> Unit,
     onDownloadBook: (LibraryBookItem.Server) -> Unit,
@@ -691,6 +693,13 @@ fun LibraryScreen(
                             )
                         }
                     } else {
+                        if (state.activeLibrary != null) {
+                            BookdockIconButton(
+                                icon = Icons.Outlined.Newspaper,
+                                contentDescription = stringResource(R.string.activity_library_title),
+                                onClick = onOpenLibraryActivity,
+                            )
+                        }
                         Box {
                             BookdockIconButton(
                                 icon = Icons.Outlined.Tune,
