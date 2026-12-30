@@ -1,5 +1,12 @@
 package app.bookdock.android.ui.preview
 
+import app.bookdock.android.model.ArchiveSummary
+import app.bookdock.android.model.ArchiveStatsSnapshot
+import app.bookdock.android.model.ArchiveDailyPoint
+import app.bookdock.android.model.ArchiveHourlyPoint
+import app.bookdock.android.ui.archive.ArchiveStatsDetailScreen
+import java.time.LocalDate
+import java.time.DayOfWeek
 import android.content.res.Configuration
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
@@ -316,4 +323,26 @@ private fun ExcerptPreview(template: Int, background: Int, body: String) {
             android.graphics.Typeface.DEFAULT, true)
     }
     androidx.compose.foundation.Image(image.asImageBitmap(), null, Modifier.width(440.dp).aspectRatio(1320f / image.height))
+}
+
+@Preview(name = "Archive · Week", widthDp = 390, heightDp = 920, locale = "zh")
+@Preview(name = "Archive · Narrow", widthDp = 320, heightDp = 920, fontScale = 1.3f, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun ArchiveWeekPreview() {
+    val monday = LocalDate.now().with(DayOfWeek.MONDAY)
+    val seconds = listOf(0, 1, 1200, 600, 7200, 0, 59)
+    val snapshot = ArchiveStatsSnapshot(
+        summary = ArchiveSummary(scopeSeconds = seconds.sum(), totalReadingDays = 3),
+        daily = seconds.mapIndexed { i, value -> ArchiveDailyPoint(monday.plusDays(i.toLong()).toString(), value) },
+        hourly = listOf(ArchiveHourlyPoint(0, 1), ArchiveHourlyPoint(12, 7200), ArchiveHourlyPoint(23, 1859)),
+    )
+    BookdockTheme(ThemeMode.SYSTEM) {
+        ArchiveStatsDetailScreen(
+            state = AppUiState(archiveHasSnapshot = true, archiveStatsDetail = snapshot),
+            cover = { _, _, _ -> }, resolveBook = { null }, onSelectRange = {}, onSelectPeriodOffset = {},
+            onSaveSummaryCards = { _, _ -> }, onResetSummaryCards = {}, onSetSummaryComparison = {},
+            onSelectDay = {}, onRetryStats = {}, onRetryComparison = {}, onOpenTagBooks = {}, onOpenArchiveStat = {},
+            onOpenBookArchive = {}, onBack = {},
+        )
+    }
 }

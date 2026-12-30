@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Bolt
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FormatLineSpacing
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.ViewStream
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -125,6 +127,12 @@ fun ReaderAppearanceSheet(
     fontController: ReaderFontController? = null,
     unavailableFontIds: Set<String> = emptySet(),
     onRetryFont: (() -> Unit)? = null,
+    automaticTimerEnabled: Boolean = true,
+    onAutomaticTimerChange: (Boolean) -> Unit = {},
+    singleHandMode: Boolean = false,
+    onSingleHandModeChange: (Boolean) -> Unit = {},
+    portraitLock: Boolean = false,
+    onPortraitLockChange: (Boolean) -> Unit = {},
 ) {
     // Allow native medium <-> large detents matching iOS `.presentationDetents([.medium, .large])`.
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
@@ -153,6 +161,12 @@ fun ReaderAppearanceSheet(
             fontController = fontController,
             unavailableFontIds = unavailableFontIds,
             onRetryFont = onRetryFont,
+            automaticTimerEnabled = automaticTimerEnabled,
+            onAutomaticTimerChange = onAutomaticTimerChange,
+            singleHandMode = singleHandMode,
+            onSingleHandModeChange = onSingleHandModeChange,
+            portraitLock = portraitLock,
+            onPortraitLockChange = onPortraitLockChange,
         )
     }
 }
@@ -177,6 +191,12 @@ internal fun ReaderAppearanceContent(
     fontController: ReaderFontController? = null,
     unavailableFontIds: Set<String> = emptySet(),
     onRetryFont: (() -> Unit)? = null,
+    automaticTimerEnabled: Boolean = true,
+    onAutomaticTimerChange: (Boolean) -> Unit = {},
+    singleHandMode: Boolean = false,
+    onSingleHandModeChange: (Boolean) -> Unit = {},
+    portraitLock: Boolean = false,
+    onPortraitLockChange: (Boolean) -> Unit = {},
 ) {
     val colors = BookdockTheme.colors
     val systemDark = isSystemInDarkTheme()
@@ -248,6 +268,18 @@ internal fun ReaderAppearanceContent(
                 hasThemeSource = themeSource != null,
                 onUpdateConfig = onUpdateConfig,
                 onToggleBookOverride = { onSetBookOverride(ReaderOverrideGroup.DISPLAY, it) },
+                onBack = { activeSubpage = null },
+            )
+            return
+        }
+        AppearanceSubpage.MORE_SETTINGS -> {
+            ReaderMoreSettingsSubpage(
+                automaticTimerEnabled = automaticTimerEnabled,
+                onAutomaticTimerChange = onAutomaticTimerChange,
+                singleHandMode = singleHandMode,
+                onSingleHandModeChange = onSingleHandModeChange,
+                portraitLock = portraitLock,
+                onPortraitLockChange = onPortraitLockChange,
                 onBack = { activeSubpage = null },
             )
             return
@@ -567,6 +599,39 @@ internal fun ReaderAppearanceContent(
                     ReaderBookOverridesCard(
                         themeSource = themeSource,
                         onSetOverride = onSetBookOverride,
+                    )
+                }
+
+                // Matches iOS moreSettingsEntryCard placement at the bottom of the appearance sheet.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(BookdockShapeTokens.card)
+                        .background(colors.surface)
+                        .clickable(role = Role.Button) { activeSubpage = AppearanceSubpage.MORE_SETTINGS }
+                        .padding(horizontal = 14.dp)
+                        .heightIn(min = 46.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = null,
+                        tint = colors.ink,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.reader_more_settings_title),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.inkTertiary,
+                        modifier = Modifier.size(14.dp),
                     )
                 }
             }

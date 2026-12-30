@@ -1,0 +1,175 @@
+package app.bookdock.android.ui.archive
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.bookdock.android.R
+import app.bookdock.android.model.epochMillisToIsoDate
+import app.bookdock.android.model.ArchiveDailyPoint
+import app.bookdock.android.model.ArchiveTheme
+import app.bookdock.android.model.ReadingCompletion
+import app.bookdock.android.ui.components.BookdockDialog
+import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockGroupedCard
+import app.bookdock.android.ui.theme.BookdockTheme
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
+
+@Composable
+internal fun BookArchiveCalendarCard(
+    daily: List<ArchiveDailyPoint>, completions: List<ReadingCompletion>, selectedDate: String?,
+    accent: Color, onSelectDate: (String) -> Unit,
+) {
+    val days = remember(daily) { daily.filter { it.durationSeconds > 0 }.associate { it.date to it.durationSeconds } }
+    val start = days.keys.minOrNull()
+    val ends = remember(completions) { completions.map { epochMillisToIsoDate(it.completedAt, ZoneId.systemDefault()) }.toSet() }
+    val months = remember(days, ends) {
+        (days.keys + ends).mapNotNull { runCatching { YearMonth.from(LocalDate.parse(it)) }.getOrNull() }.distinct().sorted()
+    }
+    if (months.isEmpty()) return
+    val colors = BookdockTheme.colors
+    val amber = ArchiveTheme.amberAccent(colors.isDark)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ArchiveHeading(R.string.archive_calendar)
+        BookdockGroupedCard {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (months.size == 1) {
+                    MonthGrid(months.first(), selectedDate, days, start, ends, onDay = onSelectDate)
+                } else {
+                    val scroll = rememberLazyListState(initialFirstVisibleItemIndex = months.lastIndex)
+                    LazyRow(state = scroll, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        items(months.size) { i ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (i > 0) {
+                                    val gap = ChronoUnit.MONTHS.between(months[i - 1], months[i]) - 1
+                                    if (gap > 0) Text(stringResource(R.string.archive_month_gap, gap),
+                                        Modifier.padding(end = 16.dp), color = colors.inkSecondary, fontSize = 11.sp)
+                                }
+                                Box(Modifier.width(214.dp)) {
+                                    MonthGrid(months[i], selectedDate, days, start, ends, onDay = onSelectDate)
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf("S" to R.string.archive_started_label, "E" to R.string.archive_finished_label,
+                        "" to R.string.archive_read_label).forEach { (mark, label) ->
+                        Badge(mark, when (mark) { "E" -> amber; "S" -> accent; else -> accent.copy(alpha = .24f) })
+                        Text(stringResource(label), fontSize = 11.sp, color = colors.inkSecondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Badge(mark: String, tint: Color) {
+    Box(Modifier.size(14.dp).background(tint, RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
+        Text(mark, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 9.sp, lineHeight = 10.sp)
+    }
+}
+
+@Composable
+private fun MonthGrid(
+    month: YearMonth, selected: String?, days: Map<String, Int> = emptyMap(), start: String? = null,
+    ends: Set<String> = emptySet(), week: Boolean = false, changeMonth: ((YearMonth) -> Unit)? = null,
+    onDay: (String) -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    val accent = ArchiveTheme.chartAccent(colors.isDark)
+    val locale = LocalConfiguration.current.locales[0]
+    val dateFormat = DateTimeFormatter.ofPattern(if (locale.language == "zh") "yyyy年M月" else "MMM yyyy", locale)
+    val offset = month.atDay(1).dayOfWeek.value - 1
+    val today = LocalDate.now()
+    val monday = if (week && selected != null) LocalDate.parse(selected).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) else null
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(month.format(dateFormat), Modifier.weight(1f), fontSize = 14.sp, color = colors.ink, fontWeight = FontWeight.SemiBold)
+            if (changeMonth != null) {
+                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, month.minusMonths(1).format(dateFormat),
+                    Modifier.size(36.dp).clip(CircleShape).clickable { changeMonth(month.minusMonths(1)) }.padding(6.dp), tint = colors.ink)
+                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, month.plusMonths(1).format(dateFormat),
+                    Modifier.size(36.dp).clip(CircleShape).clickable(enabled = month < YearMonth.now()) {
+                        changeMonth(month.plusMonths(1))
+                    }.padding(6.dp), tint = if (month < YearMonth.now()) colors.ink else colors.inkTertiary)
+            }
+        }
+        Row {
+            DayOfWeek.entries.forEach { day ->
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Text(day.getDisplayName(TextStyle.NARROW, locale), color = colors.inkSecondary, fontSize = 11.sp)
+                }
+            }
+        }
+        repeat((offset + month.lengthOfMonth() + 6) / 7) { row ->
+            Row {
+                repeat(7) { col ->
+                    val n = row * 7 + col - offset + 1
+                    Box(Modifier.weight(1f).height(if (changeMonth == null) 29.dp else 36.dp)) {
+                        if (n in 1..month.lengthOfMonth()) {
+                            val date = month.atDay(n)
+                            val key = date.toString()
+                            val seconds = days[key] ?: 0
+                            val enabled = if (changeMonth != null) date <= today else seconds > 0 || key in ends
+                            val highlighted = key == selected || (monday != null && date in monday..monday.plusDays(6))
+                            val shape = RoundedCornerShape(6.dp)
+                            val tint = when {
+                                highlighted -> accent.copy(alpha = .25f)
+                                seconds > 0 -> accent.copy(alpha = .14f + .36f * (seconds / 3600f).coerceAtMost(1f))
+                                else -> Color.Transparent
+                            }
+                            Box(Modifier.fillMaxSize().padding(horizontal = 1.dp).clip(shape).background(tint)
+                                .then(if (highlighted) Modifier.border(1.dp, accent, shape) else Modifier)
+                                .clickable(enabled = enabled) { onDay(key) }, contentAlignment = Alignment.Center) {
+                                Text(n.toString(), fontSize = 12.sp, color = if (enabled) colors.ink else colors.inkTertiary)
+                                if (start == key) Box(Modifier.align(Alignment.TopStart)) { Badge("S", accent) }
+                                if (key in ends) Box(Modifier.align(Alignment.BottomEnd)) { Badge("E", ArchiveTheme.amberAccent(colors.isDark)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ArchiveDateDialog(initial: LocalDate, week: Boolean, onDismiss: () -> Unit, onConfirm: (LocalDate) -> Unit) {
+    var selected by remember { mutableStateOf(initial) }
+    var month by remember { mutableStateOf(YearMonth.from(initial)) }
+    BookdockDialog(onDismissRequest = onDismiss, title = stringResource(if (week) R.string.archive_period_select_week else R.string.archive_time_date)) {
+        Box(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+            MonthGrid(month, selected.toString(), week = week, changeMonth = { month = it }) { selected = LocalDate.parse(it) }
+        }
+        BookdockDialogAction(text = stringResource(if (week) R.string.archive_confirm_period else R.string.action_done), emphasized = true, onClick = { onConfirm(selected) })
+        BookdockDialogAction(text = stringResource(R.string.action_cancel), onClick = onDismiss)
+    }
+}

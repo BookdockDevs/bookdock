@@ -466,6 +466,7 @@ fun BookGridCard(
     onMoveToTrash: (() -> Unit)? = null,
     onRestoreFromTrash: (() -> Unit)? = null,
     onPurgeFromTrash: (() -> Unit)? = null,
+    compactCard: (@Composable (ByteArray?) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
@@ -534,7 +535,7 @@ fun BookGridCard(
                                     anchorKey = item.stableId,
                                     anchorBounds = bounds,
                                     preview = {
-                                        BookCoverView(
+                                        if (compactCard != null) compactCard(coverBytes) else BookCoverView(
                                             title = item.title,
                                             author = item.displayAuthor,
                                             format = item.format,
@@ -563,7 +564,7 @@ fun BookGridCard(
                     },
                 )
         ) {
-            BookCoverView(
+            if (compactCard != null) compactCard(coverBytes) else BookCoverView(
                 title = item.title,
                 author = item.displayAuthor,
                 format = item.format,
@@ -582,6 +583,12 @@ fun BookGridCard(
             )
         }
 
+        if (compactCard != null) {
+            BookdockPopupMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                renderMenuContent { action -> menuExpanded = false; action() }
+            }
+            return@Column
+        }
         // Compact footer row mirroring iOS BookGridCard (24dp height, secondary caption + monospaced digits).
         Row(
             modifier = Modifier

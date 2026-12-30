@@ -337,6 +337,134 @@ class DevicePreferences(context: Context) {
         prefs.edit { putBoolean(KEY_EXPORT_APPLY_REPLACEMENTS, value) }
     }
 
+    val timerDeviceId: String by lazy {
+        prefs.getString("reading_timer_device_id", null) ?: java.util.UUID.randomUUID().toString().also {
+            prefs.edit { putString("reading_timer_device_id", it) }
+        }
+    }
+
+    fun loadAutomaticReadingTimer(): Boolean = prefs.getBoolean(KEY_AUTOMATIC_READING_TIMER, true)
+
+    fun saveAutomaticReadingTimer(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_AUTOMATIC_READING_TIMER, enabled) }
+    }
+
+    fun loadReaderSingleHandMode(): Boolean = prefs.getBoolean(KEY_READER_SINGLE_HAND_MODE, false)
+
+    fun saveReaderSingleHandMode(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_READER_SINGLE_HAND_MODE, enabled) }
+    }
+
+    fun loadReaderPortraitLock(): Boolean = prefs.getBoolean(KEY_READER_PORTRAIT_LOCK, false)
+
+    fun saveReaderPortraitLock(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_READER_PORTRAIT_LOCK, enabled) }
+    }
+
+    // Device-local runtime state (checkpoints & retry queue), separate from SQLite domain tables.
+    fun loadTimerDraftsJson(): String? = prefs.getString(KEY_TIMER_DRAFTS_JSON, null)
+
+    fun saveTimerDraftsJson(raw: String?) {
+        prefs.edit { putString(KEY_TIMER_DRAFTS_JSON, raw) }
+    }
+
+    fun loadPendingSessionUploadsJson(): String? = prefs.getString(KEY_PENDING_SESSION_UPLOADS_JSON, null)
+
+    fun savePendingSessionUploadsJson(raw: String?) {
+        prefs.edit { putString(KEY_PENDING_SESSION_UPLOADS_JSON, raw) }
+    }
+
+    fun loadReadingGoals(scopeKey: String? = null): app.bookdock.android.model.ReadingGoals {
+        val key = if (scopeKey.isNullOrBlank()) KEY_DEVICE_READING_GOALS else "${KEY_DEVICE_READING_GOALS}_$scopeKey"
+        val raw = prefs.getString(key, null) ?: return app.bookdock.android.model.ReadingGoals()
+        return runCatching {
+            app.bookdock.android.model.ReadingGoals.fromJson(org.json.JSONObject(raw))
+        }.getOrDefault(app.bookdock.android.model.ReadingGoals())
+    }
+
+    fun saveReadingGoals(goals: app.bookdock.android.model.ReadingGoals, scopeKey: String? = null) {
+        val key = if (scopeKey.isNullOrBlank()) KEY_DEVICE_READING_GOALS else "${KEY_DEVICE_READING_GOALS}_$scopeKey"
+        prefs.edit { putString(key, goals.toJson().toString()) }
+    }
+
+    fun loadArchiveStatsRange(): app.bookdock.android.model.ArchiveStatsRange =
+        app.bookdock.android.model.ArchiveStatsRange.fromValue(prefs.getString(KEY_ARCHIVE_STATS_RANGE, null))
+
+    fun saveArchiveStatsRange(range: app.bookdock.android.model.ArchiveStatsRange) {
+        prefs.edit { putString(KEY_ARCHIVE_STATS_RANGE, range.value) }
+    }
+
+    fun loadArchiveModuleOrder(): List<app.bookdock.android.model.ArchiveModule> {
+        val raw = prefs.getString(KEY_ARCHIVE_MODULE_ORDER, null)
+            ?: return app.bookdock.android.model.ArchiveModule.defaultOrder
+        val parsed = raw.split(',').mapNotNull { app.bookdock.android.model.ArchiveModule.fromValue(it.trim()) }
+        val missing = app.bookdock.android.model.ArchiveModule.defaultOrder.filterNot { it in parsed }
+        return (parsed + missing).distinct()
+    }
+
+    fun saveArchiveModuleOrder(order: List<app.bookdock.android.model.ArchiveModule>) {
+        prefs.edit { putString(KEY_ARCHIVE_MODULE_ORDER, order.joinToString(",") { it.value }) }
+    }
+
+    fun loadHiddenArchiveModules(): Set<app.bookdock.android.model.ArchiveModule> {
+        val raw = prefs.getString(KEY_ARCHIVE_HIDDEN_MODULES, null) ?: return emptySet()
+        return raw.split(',').mapNotNull { app.bookdock.android.model.ArchiveModule.fromValue(it.trim()) }.toSet()
+    }
+
+    fun saveHiddenArchiveModules(hidden: Set<app.bookdock.android.model.ArchiveModule>) {
+        prefs.edit { putString(KEY_ARCHIVE_HIDDEN_MODULES, hidden.joinToString(",") { it.value }) }
+    }
+
+    fun loadArchiveSummaryCardOrder(): List<app.bookdock.android.model.ArchiveSummaryCard> {
+        val defaults = app.bookdock.android.model.ArchiveSummaryCard.DEFAULT_ORDER
+        val raw = prefs.getString(KEY_ARCHIVE_SUMMARY_CARD_ORDER, null) ?: return defaults
+        val parsed = raw.split(',').mapNotNull { app.bookdock.android.model.ArchiveSummaryCard.fromWire(it.trim()) }
+        return (parsed + defaults).distinct()
+    }
+
+    fun saveArchiveSummaryCardOrder(order: List<app.bookdock.android.model.ArchiveSummaryCard>) {
+        prefs.edit { putString(KEY_ARCHIVE_SUMMARY_CARD_ORDER, order.joinToString(",") { it.wire }) }
+    }
+
+    fun loadEnabledArchiveSummaryCards(): Set<app.bookdock.android.model.ArchiveSummaryCard> {
+        val defaults = app.bookdock.android.model.ArchiveSummaryCard.DEFAULTS
+        val raw = prefs.getString(KEY_ARCHIVE_ENABLED_SUMMARY_CARDS, null) ?: return defaults
+        val parsed = raw.split(',').mapNotNull { app.bookdock.android.model.ArchiveSummaryCard.fromWire(it.trim()) }.toSet()
+        return if (parsed.isEmpty()) defaults else parsed
+    }
+
+    fun saveEnabledArchiveSummaryCards(enabled: Set<app.bookdock.android.model.ArchiveSummaryCard>) {
+        prefs.edit { putString(KEY_ARCHIVE_ENABLED_SUMMARY_CARDS, enabled.joinToString(",") { it.wire }) }
+    }
+
+    fun loadArchiveSummaryComparison(): Boolean = prefs.getBoolean(KEY_ARCHIVE_SUMMARY_COMPARISON, false)
+
+    fun saveArchiveSummaryComparison(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_ARCHIVE_SUMMARY_COMPARISON, enabled) }
+    }
+
+    fun loadBookSummaryCardOrder(): List<app.bookdock.android.model.BookSummaryCard> {
+        val defaults = app.bookdock.android.model.BookSummaryCard.DEFAULT_ORDER
+        val raw = prefs.getString(KEY_BOOK_SUMMARY_CARD_ORDER, null) ?: return defaults
+        val parsed = raw.split(',').mapNotNull { app.bookdock.android.model.BookSummaryCard.fromWire(it.trim()) }
+        return (parsed + defaults).distinct()
+    }
+
+    fun saveBookSummaryCardOrder(order: List<app.bookdock.android.model.BookSummaryCard>) {
+        prefs.edit { putString(KEY_BOOK_SUMMARY_CARD_ORDER, order.joinToString(",") { it.wire }) }
+    }
+
+    fun loadEnabledBookSummaryCards(): Set<app.bookdock.android.model.BookSummaryCard> {
+        val defaults = app.bookdock.android.model.BookSummaryCard.DEFAULTS
+        val raw = prefs.getString(KEY_BOOK_ENABLED_SUMMARY_CARDS, null) ?: return defaults
+        val parsed = raw.split(',').mapNotNull { app.bookdock.android.model.BookSummaryCard.fromWire(it.trim()) }.toSet()
+        return if (parsed.isEmpty()) defaults else parsed
+    }
+
+    fun saveEnabledBookSummaryCards(enabled: Set<app.bookdock.android.model.BookSummaryCard>) {
+        prefs.edit { putString(KEY_BOOK_ENABLED_SUMMARY_CARDS, enabled.joinToString(",") { it.wire }) }
+    }
+
     // All non-account fonts (both device-imported and built-in downloads) use device-global keys
     // so renames and visibility survive sign-out and account switches, matching iOS.
     private fun fontPrefKey(scope: String, id: String, isServer: Boolean): String =
@@ -373,5 +501,19 @@ class DevicePreferences(context: Context) {
         const val KEY_LOOKUP_APPLY_COVER = "metadata_lookup_apply_cover"
         const val KEY_EXPORT_FORMAT_PREFIX = "book_export_format"
         const val KEY_EXPORT_APPLY_REPLACEMENTS = "book_export_apply_replacements"
+        const val KEY_AUTOMATIC_READING_TIMER = "automatic_reading_timer"
+        const val KEY_READER_SINGLE_HAND_MODE = "reader_single_hand_mode"
+        const val KEY_READER_PORTRAIT_LOCK = "reader_portrait_lock"
+        const val KEY_TIMER_DRAFTS_JSON = "reading_timer_drafts_json"
+        const val KEY_PENDING_SESSION_UPLOADS_JSON = "reading_pending_session_uploads_json"
+        const val KEY_DEVICE_READING_GOALS = "reading_goals"
+        const val KEY_ARCHIVE_STATS_RANGE = "archive_stats_range"
+        const val KEY_ARCHIVE_MODULE_ORDER = "archive_module_order"
+        const val KEY_ARCHIVE_HIDDEN_MODULES = "archive_hidden_modules"
+        const val KEY_ARCHIVE_SUMMARY_CARD_ORDER = "archive_summary_card_order"
+        const val KEY_ARCHIVE_ENABLED_SUMMARY_CARDS = "archive_enabled_summary_cards"
+        const val KEY_ARCHIVE_SUMMARY_COMPARISON = "archive_summary_comparison"
+        const val KEY_BOOK_SUMMARY_CARD_ORDER = "book_summary_card_order"
+        const val KEY_BOOK_ENABLED_SUMMARY_CARDS = "book_enabled_summary_cards"
     }
 }

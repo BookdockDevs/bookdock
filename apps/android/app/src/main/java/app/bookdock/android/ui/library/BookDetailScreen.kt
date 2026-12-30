@@ -61,6 +61,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -214,6 +215,7 @@ fun BookDetailScreen(
     onDeleteSharedVersion: (() -> Unit)? = null,
     shelfMenu: ShelfMenu? = null,
     onEditMetadata: (() -> Unit)? = null,
+    onOpenArchive: (() -> Unit)? = null,
     onExportBook: (() -> Unit)? = null,
     onShareLink: (() -> Unit)? = null,
     onExportCover: (suspend (ByteArray) -> Pair<java.io.File, String>?)? = null,
@@ -703,129 +705,161 @@ fun BookDetailScreen(
                         }
                     }
 
-                    // Secondary action row: read status menu for editable private books, collect button for shared books.
+                    // Secondary action row (iOS HStack): read status or collect pill + Reading Archive capsule.
                     val currentReadStatus = when (item) {
                         is LibraryBookItem.Device -> ReaderReadStatus.fromRaw(item.book.readStatus)
                         is LibraryBookItem.Server -> ReaderReadStatus.fromRaw(item.book.readStatus)
                     }
                     val secondaryPillBg = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.surface.copy(alpha = 0.68f)
-                    if (canOrganize && !isSharedBook && onUpdateReadStatus != null) {
-                        Box(
+                    val showReadStatusPill = canOrganize && !isSharedBook && onUpdateReadStatus != null
+                    val showCollectPill = !showReadStatusPill && isSharedBook && onCollectSharedVersion != null
+                    val showArchiveCapsule = onOpenArchive != null && (!isSharedBook || alreadyCollected)
+                    if (showReadStatusPill || showCollectPill || showArchiveCapsule) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp)
                                 .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(44.dp)
-                                    .clip(CircleShape)
-                                    .background(secondaryPillBg)
-                                    .border(1.dp, colors.ink.copy(alpha = 0.18f), CircleShape)
-                                    .alpha(if (updatingReadStatus) 0.55f else 1f)
-                                    .clickable(enabled = !updatingReadStatus, role = Role.Button) {
-                                        statusMenuExpanded = true
-                                    }
-                                    .padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                            ) {
-                                Icon(
-                                    imageVector = readStatusIcon(currentReadStatus),
-                                    contentDescription = null,
-                                    tint = colors.ink,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = stringResource(readStatusLabelRes(currentReadStatus)),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Icon(
-                                    imageVector = Icons.Outlined.ExpandMore,
-                                    contentDescription = null,
-                                    tint = colors.inkSecondary,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            }
-                            Box(Modifier.align(Alignment.Center).width(196.dp).height(44.dp)) {
-                                BookdockPopupMenu(
-                                    expanded = statusMenuExpanded,
-                                    modifier = Modifier.width(196.dp),
-                                    onDismissRequest = { statusMenuExpanded = false },
-                                ) {
-                                    ReaderReadStatus.entries.forEach { status ->
-                                        val isSelected = currentReadStatus == status
-                                        BookdockMenuItem(
-                                            text = stringResource(readStatusLabelRes(status)),
-                                            selected = isSelected,
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = if (isSelected) Icons.Outlined.Check else readStatusIcon(status),
-                                                    contentDescription = null,
-                                                    tint = colors.ink,
-                                                    modifier = Modifier.size(17.dp),
-                                                )
-                                            },
-                                            onClick = {
-                                                statusMenuExpanded = false
-                                                if (!isSelected) onUpdateReadStatus(status)
-                                            },
+                            if (showReadStatusPill && onUpdateReadStatus != null) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(44.dp)
+                                            .clip(CircleShape)
+                                            .background(secondaryPillBg)
+                                            .border(1.dp, colors.ink.copy(alpha = 0.18f), CircleShape)
+                                            .alpha(if (updatingReadStatus) 0.55f else 1f)
+                                            .clickable(enabled = !updatingReadStatus, role = Role.Button) {
+                                                statusMenuExpanded = true
+                                            }
+                                            .padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                    ) {
+                                        Icon(
+                                            imageVector = readStatusIcon(currentReadStatus),
+                                            contentDescription = null,
+                                            tint = colors.ink,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = stringResource(readStatusLabelRes(currentReadStatus)),
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Outlined.ExpandMore,
+                                            contentDescription = null,
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(15.dp),
                                         )
                                     }
+                                    Box(Modifier.align(Alignment.Center).width(196.dp).height(44.dp)) {
+                                        BookdockPopupMenu(
+                                            expanded = statusMenuExpanded,
+                                            modifier = Modifier.width(196.dp),
+                                            onDismissRequest = { statusMenuExpanded = false },
+                                        ) {
+                                            ReaderReadStatus.entries.forEach { status ->
+                                                val isSelected = currentReadStatus == status
+                                                BookdockMenuItem(
+                                                    text = stringResource(readStatusLabelRes(status)),
+                                                    selected = isSelected,
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = if (isSelected) Icons.Outlined.Check else readStatusIcon(status),
+                                                            contentDescription = null,
+                                                            tint = colors.ink,
+                                                            modifier = Modifier.size(17.dp),
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        statusMenuExpanded = false
+                                                        if (!isSelected) onUpdateReadStatus(status)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if (showCollectPill && onCollectSharedVersion != null) {
+                                val collectEnabled = !alreadyCollected && !collecting && item.book.libraryVersionLinkId != null && canRead
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .clip(CircleShape)
+                                        .background(secondaryPillBg)
+                                        .border(
+                                            1.dp,
+                                            colors.ink.copy(alpha = if (alreadyCollected) 0.10f else 0.18f),
+                                            CircleShape,
+                                        )
+                                        .alpha(if (!collectEnabled && !alreadyCollected && !collecting) 0.5f else 1f)
+                                        .clickable(enabled = collectEnabled, role = Role.Button, onClick = onCollectSharedVersion)
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    if (collecting) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(15.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.ink,
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (alreadyCollected) Icons.Outlined.Check else Icons.Outlined.Add,
+                                            contentDescription = null,
+                                            tint = if (alreadyCollected) colors.inkSecondary else colors.ink,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(if (alreadyCollected) R.string.shared_collect_added else R.string.shared_collect_add),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (alreadyCollected) colors.inkSecondary else colors.ink,
+                                        maxLines = 1,
+                                    )
                                 }
                             }
-                        }
-                    } else if (isSharedBook && onCollectSharedVersion != null) {
-                        val collectEnabled = !alreadyCollected && !collecting && item.book.libraryVersionLinkId != null && canRead
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .padding(top = 4.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(44.dp)
-                                    .clip(CircleShape)
-                                    .background(secondaryPillBg)
-                                    .border(
-                                        1.dp,
-                                        colors.ink.copy(alpha = if (alreadyCollected) 0.10f else 0.18f),
-                                        CircleShape,
-                                    )
-                                    .alpha(if (!collectEnabled && !alreadyCollected && !collecting) 0.5f else 1f)
-                                    .clickable(enabled = collectEnabled, role = Role.Button, onClick = onCollectSharedVersion)
-                                    .padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                            ) {
-                                if (collecting) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(15.dp),
-                                        strokeWidth = 2.dp,
-                                        color = colors.ink,
-                                    )
-                                } else {
+
+                            if (showArchiveCapsule && onOpenArchive != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .clip(CircleShape)
+                                        .background(secondaryPillBg)
+                                        .border(1.dp, colors.ink.copy(alpha = 0.18f), CircleShape)
+                                        .clickable(role = Role.Button, onClick = onOpenArchive)
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                ) {
                                     Icon(
-                                        imageVector = if (alreadyCollected) Icons.Outlined.Check else Icons.Outlined.Add,
+                                        imageVector = Icons.Outlined.AutoStories,
                                         contentDescription = null,
-                                        tint = if (alreadyCollected) colors.inkSecondary else colors.ink,
-                                        modifier = Modifier.size(15.dp),
+                                        tint = colors.ink,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.archive_book_entry),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Text(
-                                    text = stringResource(if (alreadyCollected) R.string.shared_collect_added else R.string.shared_collect_add),
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (alreadyCollected) colors.inkSecondary else colors.ink,
-                                    maxLines = 1,
-                                )
                             }
                         }
                     }

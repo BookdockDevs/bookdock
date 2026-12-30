@@ -781,90 +781,15 @@ fun LibraryScreen(
                         .clipToBounds()
                         .alpha(revealFraction),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.surfaceMuted,
-                            border = BorderStroke(0.5.dp, colors.cardBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(36.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Search,
-                                    contentDescription = stringResource(R.string.search_books),
-                                    tint = colors.inkTertiary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                    if (state.searchQuery.isEmpty()) {
-                                        Text(
-                                            text = stringResource(if (state.fullLibrarySearch) R.string.search_books_full else R.string.search_books_basic),
-                                            fontSize = 14.sp,
-                                            color = colors.inkTertiary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = state.searchQuery,
-                                        onValueChange = onSetSearchQuery,
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                        keyboardActions = KeyboardActions(onSearch = {
-                                            onRecordLibrarySearch()
-                                            keyboardController?.hide()
-                                        }),
-                                        textStyle = TextStyle(
-                                            color = colors.ink,
-                                            fontSize = 14.sp,
-                                        ),
-                                        cursorBrush = SolidColor(colors.ink),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .onFocusChanged { searchFocused = it.isFocused },
-                                    )
-                                }
-                                if (state.searchQuery.isNotEmpty()) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = stringResource(R.string.clear_filters),
-                                        tint = colors.inkSecondary,
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .clip(CircleShape)
-                                            .clickable(role = Role.Button) { onSetSearchQuery("") },
-                                    )
-                                }
-                            }
-                        }
-                        AnimatedVisibility(visible = searchActive) {
-                            Text(
-                                text = stringResource(R.string.action_cancel),
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = colors.ink,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable(role = Role.Button) { dismissSearch() }
-                                    .padding(horizontal = 4.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
+                    LibrarySearchField(
+                        query = state.searchQuery,
+                        placeholder = stringResource(if (state.fullLibrarySearch) R.string.search_books_full else R.string.search_books_basic),
+                        searchActive = searchActive,
+                        onChange = onSetSearchQuery,
+                        onFocus = { searchFocused = it },
+                        onSubmit = onRecordLibrarySearch,
+                        onDismiss = { dismissSearch() },
+                    )
                 }
             }
 
@@ -1107,28 +1032,7 @@ fun LibraryScreen(
         )
     }
 
-    val uploadTarget = pendingUploadTarget
-    if (uploadTarget != null) {
-        BookdockDialog(
-            onDismissRequest = { pendingUploadTarget = null },
-            title = stringResource(R.string.upload_book_confirm_title_fmt, uploadTarget.title),
-            message = stringResource(R.string.upload_book_confirm_message),
-        ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.upload_book_confirm_action),
-                emphasized = true,
-                onClick = {
-                    pendingUploadTarget = null
-                    onUploadDeviceBook(uploadTarget.book.id)
-                },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { pendingUploadTarget = null },
-            )
-        }
-    }
+    pendingUploadTarget?.let { BookUploadConfirmation(it, onUploadDeviceBook) { pendingUploadTarget = null } }
 
     val duplicatePrompt = state.duplicateUploadPrompt?.takeIf { state.detailBookId == null }
     if (duplicatePrompt != null) {
@@ -1150,49 +1054,7 @@ fun LibraryScreen(
         }
     }
 
-    val trashTarget = pendingTrashTarget
-    if (trashTarget != null) {
-        val isCollectedShared = trashTarget is LibraryBookItem.Server &&
-            trashTarget.book.sharedLibraryId == null && trashTarget.book.kind == "shared"
-        BookdockDialog(
-            onDismissRequest = { pendingTrashTarget = null },
-            title = stringResource(
-                if (isCollectedShared) R.string.delete_collected_title_fmt else R.string.move_to_trash_title_fmt,
-                trashTarget.title,
-            ),
-            message = stringResource(
-                if (isCollectedShared) R.string.delete_collected_message else R.string.move_to_trash_message,
-            ),
-        ) {
-            BookdockDialogAction(
-                text = stringResource(
-                    if (isCollectedShared) R.string.delete_collected_keep_data else R.string.move_to_trash_keep_data,
-                ),
-                emphasized = !isCollectedShared,
-                destructive = isCollectedShared,
-                onClick = {
-                    pendingTrashTarget = null
-                    onMoveBookToTrash(trashTarget, false)
-                },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(
-                    if (isCollectedShared) R.string.delete_collected_clear_data else R.string.move_to_trash_clear_data,
-                ),
-                destructive = true,
-                onClick = {
-                    pendingTrashTarget = null
-                    onMoveBookToTrash(trashTarget, true)
-                },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { pendingTrashTarget = null },
-            )
-        }
-    }
+    pendingTrashTarget?.let { BookTrashConfirmation(it, onMoveBookToTrash) { pendingTrashTarget = null } }
 
     val trashMenuTarget = selectedTrashBook
     if (trashMenuTarget != null) {
@@ -1813,6 +1675,172 @@ private fun LibraryErrorState(
                     fontWeight = FontWeight.Medium,
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun BookTrashConfirmation(trashTarget: LibraryBookItem, onMoveBookToTrash: (LibraryBookItem, Boolean) -> Unit, dismiss: () -> Unit) {
+    val isCollectedShared = trashTarget is LibraryBookItem.Server &&
+        trashTarget.book.sharedLibraryId == null && trashTarget.book.kind == "shared"
+    BookdockDialog(
+        onDismissRequest = { dismiss() },
+        title = stringResource(
+            if (isCollectedShared) R.string.delete_collected_title_fmt else R.string.move_to_trash_title_fmt,
+            trashTarget.title,
+        ),
+        message = stringResource(
+            if (isCollectedShared) R.string.delete_collected_message else R.string.move_to_trash_message,
+        ),
+    ) {
+        BookdockDialogAction(
+            text = stringResource(
+                if (isCollectedShared) R.string.delete_collected_keep_data else R.string.move_to_trash_keep_data,
+            ),
+            emphasized = !isCollectedShared,
+            destructive = isCollectedShared,
+            onClick = {
+                dismiss()
+                onMoveBookToTrash(trashTarget, false)
+            },
+        )
+        BookdockMenuDivider()
+        BookdockDialogAction(
+            text = stringResource(
+                if (isCollectedShared) R.string.delete_collected_clear_data else R.string.move_to_trash_clear_data,
+            ),
+            destructive = true,
+            onClick = {
+                dismiss()
+                onMoveBookToTrash(trashTarget, true)
+            },
+        )
+        BookdockMenuDivider()
+        BookdockDialogAction(
+            text = stringResource(R.string.action_cancel),
+            onClick = { dismiss() },
+        )
+    }
+}
+
+@Composable
+internal fun BookUploadConfirmation(uploadTarget: LibraryBookItem.Device, onUploadDeviceBook: (String) -> Unit, dismiss: () -> Unit) {
+    BookdockDialog(
+        onDismissRequest = { dismiss() },
+        title = stringResource(R.string.upload_book_confirm_title_fmt, uploadTarget.title),
+        message = stringResource(R.string.upload_book_confirm_message),
+    ) {
+        BookdockDialogAction(
+            text = stringResource(R.string.upload_book_confirm_action),
+            emphasized = true,
+            onClick = {
+                dismiss()
+                onUploadDeviceBook(uploadTarget.book.id)
+            },
+        )
+        BookdockMenuDivider()
+        BookdockDialogAction(
+            text = stringResource(R.string.action_cancel),
+            onClick = { dismiss() },
+        )
+    }
+}
+
+
+@Composable
+internal fun LibrarySearchField(
+    query: String,
+    placeholder: String,
+    searchActive: Boolean,
+    onChange: (String) -> Unit,
+    onFocus: (Boolean) -> Unit,
+    onSubmit: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    val keyboardController = LocalSoftwareKeyboardController.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = colors.surfaceMuted,
+            border = BorderStroke(0.5.dp, colors.cardBorder),
+            modifier = Modifier
+                .weight(1f)
+                .height(36.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = placeholder,
+                    tint = colors.inkTertiary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            fontSize = 14.sp,
+                            color = colors.inkTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onChange,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = {
+                            onSubmit()
+                            keyboardController?.hide()
+                        }),
+                        textStyle = TextStyle(
+                            color = colors.ink,
+                            fontSize = 14.sp,
+                        ),
+                        cursorBrush = SolidColor(colors.ink),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { onFocus(it.isFocused) },
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.clear_filters),
+                        tint = colors.inkSecondary,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { onChange("") },
+                    )
+                }
+            }
+        }
+        AnimatedVisibility(visible = searchActive) {
+            Text(
+                text = stringResource(R.string.action_cancel),
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.ink,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) { onDismiss() }
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+            )
         }
     }
 }

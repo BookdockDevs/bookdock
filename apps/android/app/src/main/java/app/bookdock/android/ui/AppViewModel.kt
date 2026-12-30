@@ -1,5 +1,21 @@
 package app.bookdock.android.ui
 
+import app.bookdock.android.model.ArchiveSummary
+import app.bookdock.android.data.server.ArchiveHome
+import app.bookdock.android.data.server.ArchiveHomeStore
+import java.time.LocalDate
+import kotlinx.coroutines.ensureActive
+import app.bookdock.android.data.device.DeviceReadingStatistics
+import app.bookdock.android.model.ArchiveStatsRange
+import app.bookdock.android.model.ArchiveReadCache
+import app.bookdock.android.model.ArchiveBookStat
+import app.bookdock.android.model.ArchiveStatsSnapshot
+import app.bookdock.android.model.ArchiveDailyPoint
+import app.bookdock.android.model.ArchiveBookQuery
+import app.bookdock.android.model.ArchiveReviewItem
+import app.bookdock.android.model.BookArchiveDetail
+import app.bookdock.android.model.BookArchiveTarget
+import app.bookdock.android.model.ReaderMark
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -254,6 +270,55 @@ data class AppUiState(
     val loadingDetailBookId: String? = null,
     val detailLoadErrorBookId: String? = null,
     val activeReader: ActiveReaderSession? = null,
+
+    // Reading archive & timer
+    val archiveStatsRange: app.bookdock.android.model.ArchiveStatsRange = app.bookdock.android.model.ArchiveStatsRange.WEEK,
+    val archivePeriodOffset: Int = 0,
+    val automaticReadingTimer: Boolean = true,
+    val readerSingleHandMode: Boolean = false,
+    val readerPortraitLock: Boolean = false,
+    val readingGoals: app.bookdock.android.model.ReadingGoals = app.bookdock.android.model.ReadingGoals(),
+    val archiveModuleOrder: List<app.bookdock.android.model.ArchiveModule> = app.bookdock.android.model.ArchiveModule.defaultOrder,
+    val hiddenArchiveModules: Set<app.bookdock.android.model.ArchiveModule> = emptySet(),
+    val archiveSnapshot: app.bookdock.android.model.ArchiveStatsSnapshot = app.bookdock.android.model.ArchiveStatsSnapshot(),
+    val archiveBooks: List<app.bookdock.android.model.ArchiveBookStat> = emptyList(),
+    val archiveStatsRevision: Long = 0,
+    val archiveStatsDetail: ArchiveStatsSnapshot? = null,
+    val archiveStatsLoading: Boolean = false,
+    val archiveStatsFailed: Boolean = false,
+    val archiveHasSnapshot: Boolean = false,
+    val archiveLoading: Boolean = false,
+    val archiveError: String? = null,
+    val archiveSummaryCardOrder: List<app.bookdock.android.model.ArchiveSummaryCard> =
+        app.bookdock.android.model.ArchiveSummaryCard.DEFAULT_ORDER,
+    val enabledArchiveSummaryCards: Set<app.bookdock.android.model.ArchiveSummaryCard> =
+        app.bookdock.android.model.ArchiveSummaryCard.DEFAULTS,
+    val archiveSummaryComparison: Boolean = false,
+    val archiveComparisonSnapshot: app.bookdock.android.model.ArchiveStatsSnapshot? = null,
+    val archiveSelectedDay: String? = null,
+    val archiveDaySnapshot: app.bookdock.android.model.ArchiveStatsSnapshot? = null,
+    val archiveDayLoading: Boolean = false,
+    val archiveComparisonFailed: Boolean = false,
+    val archiveBookQuery: app.bookdock.android.model.ArchiveBookQuery = app.bookdock.android.model.ArchiveBookQuery(),
+    val archiveListBooks: List<app.bookdock.android.model.ArchiveBookStat> = emptyList(),
+    val archiveListLoading: Boolean = false,
+    val archiveListError: String? = null,
+    val archiveOwner: app.bookdock.android.model.BookArchiveTarget? = null,
+    val archiveBookDetail: app.bookdock.android.model.BookArchiveDetail? = null,
+    val archiveBookDetailLoading: Boolean = false,
+    val archiveBookDetailError: String? = null,
+    val archiveBookMarks: List<app.bookdock.android.model.ReaderMark> = emptyList(),
+    val archiveBookReviews: List<app.bookdock.android.model.ArchiveReviewItem> = emptyList(),
+    val archiveBookNotesLoading: Boolean = false,
+    val archiveBookNotesError: String? = null,
+    val archiveBookNotesBusy: Boolean = false,
+    val archiveBookNotesMutationError: String? = null,
+    val archiveBookNotesRevisionId: String = "",
+    val archiveBookSessionsLoadingMore: Boolean = false,
+    val bookSummaryCardOrder: List<app.bookdock.android.model.BookSummaryCard> =
+        app.bookdock.android.model.BookSummaryCard.DEFAULT_ORDER,
+    val enabledBookSummaryCards: Set<app.bookdock.android.model.BookSummaryCard> =
+        app.bookdock.android.model.BookSummaryCard.DEFAULTS,
 
     // Transient feedback
     val toastMessage: String? = null,
@@ -853,11 +918,86 @@ class AppViewModel(context: Context) {
     private val bookTransfer = BookTransfer(File(appContext.filesDir, "Transfers"), transferSource)
     private val uploadJobs = mutableMapOf<String, Job>()
     private val uploadVisibilityJobs = mutableMapOf<String, Job>()
+    private val readingTimer = app.bookdock.android.reader.AutomaticReadingTimer()
+    private var readingTimerContent: ReadingContent? = null
+    private val timerBody = app.bookdock.android.reader.AutomaticTimerBody()
+    private var timerClaim: app.bookdock.android.reader.AutomaticTimerClaim? = null
+    private val timerSettlement = Mutex()
+    private val timerUploads = Mutex()
+    private var timerUploadJob: Job? = null
+    private val deferredUploads = mutableMapOf<Triple<String?, String, String>, Long>()
+    private var timerLoopJob: Job? = null
+    private var nextUploadRetryAtMs = 0L
+    private var uploadRetryBackoffMs = 10_000L
+    private var serverSupportsReadingGoals: Boolean? = null
+    private val goalWrites = Mutex()
+    private var readingGoalsWriteRevision = 0L
+    private data class StatsKey(
+        val from: String?, val to: String?, val breakdown: Boolean, val heatmap: Boolean,
+        val account: String?, val hidden: Boolean, val day: LocalDate, val zone: String,
+    )
+
+    private data class CachedNotes(
+        val marks: List<ReaderMark>,
+        val reviews: List<ArchiveReviewItem>,
+        val revision: String,
+    )
+
+    private val archiveHomeStore = ArchiveHomeStore(java.io.File(appContext.cacheDir, "ArchiveHome"))
+    private val statsCache = ArchiveReadCache<StatsKey, ArchiveStatsSnapshot>(12)
+    private val heatmapCache = ArchiveReadCache<StatsKey, List<ArchiveDailyPoint>>(1)
+    private val bookCache = ArchiveReadCache<BookArchiveTarget, BookArchiveDetail>(24)
+    private val notesCache = ArchiveReadCache<BookArchiveTarget, CachedNotes>(24)
+    private val listCache = ArchiveReadCache<ArchiveBookQuery, List<ArchiveBookStat>>(12)
+    private var archiveStatsJob: Job? = null
+
+    private fun invalidateArchiveReads(discard: Boolean = false) {
+        archiveStatsJob?.cancel()
+        archiveComparisonJob?.cancel()
+        archiveDayJob?.cancel()
+        statsCache.clear()
+        heatmapCache.clear()
+        bookCache.clear()
+        notesCache.clear()
+        listCache.clear()
+        lastDeviceArchiveAllBooks = emptyList()
+        _state.update {
+            it.copy(
+                archiveStatsRevision = it.archiveStatsRevision + 1,
+                archiveStatsDetail = if (discard) null else it.archiveStatsDetail,
+                archiveStatsLoading = false, archiveStatsFailed = false,
+                archiveDaySnapshot = null, archiveDayLoading = false,
+                archiveComparisonSnapshot = null, archiveComparisonFailed = false,
+            )
+        }
+    }
+
+    private var archiveRefreshJob: Job? = null
+    private var archiveComparisonJob: Job? = null
+    private var archiveDayJob: Job? = null
+    private var archiveListJob: Job? = null
+    private var lastDeviceArchiveAllBooks: List<app.bookdock.android.model.ArchiveBookStat> = emptyList()
+    private var archiveBookJob: Job? = null
+    private var archivePageJob: Job? = null
+    private var archiveGeneration = 0L
+    private var archiveBookNotesJob: Job? = null
 
     private val _state = MutableStateFlow(
         AppUiState(
             appThemeMode = prefs.loadAppThemeMode(),
             appearance = prefs.loadAppearance(),
+            archiveStatsRange = prefs.loadArchiveStatsRange(),
+            automaticReadingTimer = prefs.loadAutomaticReadingTimer(),
+            readerSingleHandMode = prefs.loadReaderSingleHandMode(),
+            readerPortraitLock = prefs.loadReaderPortraitLock(),
+            readingGoals = prefs.loadReadingGoals(),
+            archiveModuleOrder = prefs.loadArchiveModuleOrder(),
+            hiddenArchiveModules = prefs.loadHiddenArchiveModules(),
+            archiveSummaryCardOrder = prefs.loadArchiveSummaryCardOrder(),
+            enabledArchiveSummaryCards = prefs.loadEnabledArchiveSummaryCards(),
+            archiveSummaryComparison = prefs.loadArchiveSummaryComparison(),
+            bookSummaryCardOrder = prefs.loadBookSummaryCardOrder(),
+            enabledBookSummaryCards = prefs.loadEnabledBookSummaryCards(),
             gridColumns = prefs.loadGridColumns(),
             coverDisplayMode = prefs.loadCoverDisplayMode(),
             sourceFilter = prefs.loadSourceFilter(),
@@ -914,6 +1054,7 @@ class AppViewModel(context: Context) {
 
     init {
         registerConnectivityMonitor()
+        ensureTimerLoop()
         scope.launch {
             withContext(Dispatchers.IO) { runCatching { transferSource.recoverCleanup() } }
                 .onFailure { showToast(localizedContext.getString(R.string.directory_read_error)) }
@@ -1198,7 +1339,23 @@ class AppViewModel(context: Context) {
 
     fun setShowsHiddenBooks(show: Boolean) {
         // Memory-only privacy visibility toggle (mirrors iOS AppModel.showsHiddenBooks).
-        _state.update { it.copy(showsHiddenBooks = show, serverSearchBooks = null).reconcileDirectory() }
+        if (show == _state.value.showsHiddenBooks) return
+        invalidateArchiveReads(discard = true)
+        archiveRefreshJob?.cancel()
+        archiveListJob?.cancel()
+        archiveDayJob?.cancel()
+        archiveComparisonJob?.cancel()
+        lastDeviceArchiveAllBooks = emptyList()
+        _state.update {
+            it.copy(
+                showsHiddenBooks = show, serverSearchBooks = null, archiveHasSnapshot = false,
+                archiveSnapshot = app.bookdock.android.model.ArchiveStatsSnapshot(range = it.archiveStatsRange),
+                archiveBooks = emptyList(), archiveListBooks = emptyList(), archiveSelectedDay = null,
+                archiveDaySnapshot = null, archiveComparisonSnapshot = null, archiveError = null,
+                archiveLoading = false, archiveListLoading = false, archiveDayLoading = false,
+            ).reconcileDirectory()
+        }
+        if (rootTab == RootTab.ARCHIVE) refreshArchive()
         refreshLibrarySearch()
     }
 
@@ -2983,6 +3140,7 @@ class AppViewModel(context: Context) {
     }
 
     fun logout() {
+        _state.value.connectedAccount?.let { account -> scope.launch(Dispatchers.IO) { archiveHomeStore.clear(account) } }
         val oldServer = activeServer
         sessionStore.clear()
         clearServerConnection()
@@ -2995,6 +3153,18 @@ class AppViewModel(context: Context) {
     private fun clearServerConnection() {
         librarySearchJob?.cancel()
         detailJob?.cancel()
+        if (_state.value.archiveOwner?.isDevice != true) resetArchiveDetail()
+        invalidateArchiveReads(discard = true)
+        archiveRefreshJob?.cancel()
+        archiveComparisonJob?.cancel()
+        archiveDayJob?.cancel()
+        archiveListJob?.cancel()
+        lastDeviceArchiveAllBooks = emptyList()
+        pauseAndFlushReadingTimer()
+        readingTimer.loadDraft(null)
+        readingTimerContent = null
+        timerBody.clear()
+        serverSupportsReadingGoals = null
         stopReaderWarmup()
         clearAllUploadStates()
         activeServer?.readerRequests?.close()
@@ -3015,6 +3185,7 @@ class AppViewModel(context: Context) {
             it.copy(
                 directorySession = it.directorySession + 1,
                 connectedAccount = null,
+                readingGoals = prefs.loadReadingGoals(null),
                 accountReaderTheme = null,
                 accountProfile = null,
                 instanceInfo = null,
@@ -3045,6 +3216,19 @@ class AppViewModel(context: Context) {
                 collectingVersionLinkId = null,
                 selectedDetailVersion = null,
                 sharedDetailAccessDenied = false,
+                archiveHasSnapshot = false, archiveLoading = false,
+                archiveSnapshot = app.bookdock.android.model.ArchiveStatsSnapshot(range = it.archiveStatsRange),
+                archiveBooks = emptyList(),
+                archiveError = null,
+                archiveComparisonSnapshot = null,
+                archiveSelectedDay = null,
+                archiveDaySnapshot = null,
+                archiveDayLoading = false,
+                archiveBookQuery = app.bookdock.android.model.ArchiveBookQuery(),
+                archiveListBooks = emptyList(),
+                archiveListLoading = false,
+                archiveListError = null,
+                archiveBookDetail = it.archiveBookDetail?.takeIf { _ -> it.archiveOwner?.isDevice == true },
                 sharedVisibilitySaving = false,
                 updatingReadStatus = false,
                 loadingDetailBookId = null,
@@ -3066,7 +3250,27 @@ class AppViewModel(context: Context) {
     private fun activateServer(server: BookDockServer, account: ServerAccount, profile: AccountProfile?) {
         val switchingAccount = activeServer != null && activeServer?.account != account
         val replacingConnection = activeServer != null && activeServer !== server
+        val previousArchive = _state.value.archiveOwner
+        if (activeServer == null) invalidateArchiveReads(discard = true)
         if (replacingConnection) {
+            if (readingTimerContent is ReadingContent.Server) pauseAndFlushReadingTimer()
+            resetArchiveDetail()
+            invalidateArchiveReads(discard = true)
+            archiveRefreshJob?.cancel()
+            archiveListJob?.cancel()
+            archiveDayJob?.cancel()
+            archiveComparisonJob?.cancel()
+            if (switchingAccount) {
+                lastDeviceArchiveAllBooks = emptyList()
+                _state.update { it.copy(
+                    archiveBooks = emptyList(), archiveListBooks = emptyList(), archiveSelectedDay = null,
+                    archiveHasSnapshot = false,
+                    archiveSnapshot = app.bookdock.android.model.ArchiveStatsSnapshot(range = it.archiveStatsRange),
+                    archiveComparisonSnapshot = null, archiveDaySnapshot = null, archiveError = null,
+                    archiveBookQuery = app.bookdock.android.model.ArchiveBookQuery(),
+                    archiveListLoading = false, archiveLoading = false, archiveDayLoading = false, archiveListError = null,
+                ) }
+            }
             stopReaderWarmup()
             clearAllUploadStates()
             activeServer?.readerRequests?.close()
@@ -3078,6 +3282,8 @@ class AppViewModel(context: Context) {
             releaseTemporaryReaderFile()
         }
         activeServer = server
+        uploadRetryBackoffMs = 10_000L
+        serverSupportsReadingGoals = null
         val downloaded = remoteStore.downloadedBookIds(account)
         val syncSummary = remoteStore.getSyncStatus(account)
         val localProgress = remoteStore.localCatalogProgress(account)
@@ -3096,6 +3302,7 @@ class AppViewModel(context: Context) {
             it.copy(
                 directorySession = it.directorySession + 1,
                 connectedAccount = account,
+                readingGoals = prefs.loadReadingGoals(account.scopeKey),
                 accountReaderTheme = prefs.loadAccountTheme(account),
                 accountProfile = profile ?: cachedMeta?.profile ?: it.accountProfile.takeUnless { switchingAccount },
                 instanceInfo = cachedMeta?.instanceInfo ?: if (switchingAccount) null else it.instanceInfo,
@@ -3139,6 +3346,12 @@ class AppViewModel(context: Context) {
                 activeReader = it.activeReader?.takeUnless { reader -> replacingConnection && reader.content is ReadingContent.Server },
             )
         }
+        nextUploadRetryAtMs = 0L
+        ensureTimerLoop()
+        if (replacingConnection && previousArchive != null && (previousArchive.isDevice || !switchingAccount)) {
+            loadBookArchive(previousArchive, _state.value.resolveBookByStableId(previousArchive.stableId))
+        }
+        if (rootTab == RootTab.ARCHIVE) refreshArchiveHome() else scope.launch { syncReadingGoalsFromServer(server, account) }
     }
 
     // --- Catalog & Libraries ---
@@ -3727,7 +3940,8 @@ class AppViewModel(context: Context) {
         }
     }
 
-    fun openBook(item: LibraryBookItem) {
+    fun openBook(item: LibraryBookItem, overrideCfi: String? = null) {
+        val overrideProgress = overrideCfi?.let { c -> ReadingProgress(cfi = c, contentCfi = c) }
         val book = (item as? LibraryBookItem.Server)?.book
         if (book == null || book.id != readerWarmupCandidate?.id ||
             book.revisionId != readerWarmupCandidate?.revisionId
@@ -3750,7 +3964,7 @@ class AppViewModel(context: Context) {
                     revisionId = item.book.contentRevision,
                     format = item.book.format,
                 )
-                val progress = vault.getProgress(item.book.id, item.book.contentRevision)
+                val progress = overrideProgress?.copy(revisionId = item.book.contentRevision) ?: vault.getProgress(item.book.id, item.book.contentRevision)
                 val replacements = loadOpeningReplacements(content)
                 releaseTemporaryReaderFile()
                 _state.update {
@@ -3799,7 +4013,7 @@ class AppViewModel(context: Context) {
                             coverItem = item,
                             content = placeholderContent,
                             source = null,
-                            initialProgress = remoteStore.getLocalSnapshotProgress(account, item.book.id),
+                            initialProgress = overrideProgress ?: remoteStore.getLocalSnapshotProgress(account, item.book.id),
                             opening = true,
                         )
                     )
@@ -3846,7 +4060,7 @@ class AppViewModel(context: Context) {
                                     title = opened.book.title.ifBlank { item.title },
                                     content = resolvedContent,
                                     source = pubSource,
-                                    initialProgress = opened.progress,
+                                    initialProgress = overrideProgress?.copy(revisionId = resolvedContent.revisionId) ?: opened.progress,
                                     resolveReplacementRules = replacements,
                                     offlineMode = opened.offlineMode,
                                     opening = false,
@@ -3886,9 +4100,11 @@ class AppViewModel(context: Context) {
 
     fun closeReader() {
         val closing = _state.value.activeReader ?: return
+        invalidateArchiveReads()
         val server = activeServer
         val account = _state.value.connectedAccount
         val serverSave = lastServerProgressSaveJob
+        pauseAndFlushReadingTimer()
         _state.update { it.copy(activeReader = null) }
         cancelReaderReads()
         stopReaderWarmup()
@@ -3907,6 +4123,8 @@ class AppViewModel(context: Context) {
                 }
                 refreshVisibleLibrary(server, account, allowRecent = true)
             }
+            if (server === activeServer && account == _state.value.connectedAccount &&
+                rootTab == RootTab.ARCHIVE && archiveRefreshJob?.isActive != true) refreshArchiveHome()
         }
     }
 
@@ -4024,6 +4242,13 @@ class AppViewModel(context: Context) {
     ) {
         val session = _state.value.activeReader ?: return
         if (session.generation != generation || cfi.isBlank()) return
+        if (appForegrounded && _state.value.automaticReadingTimer && fraction != null && fraction.isFinite()) {
+            if (timerBody.visible(generation)) {
+                observeReaderTimerActivity(session.content, cfi, fraction, activity)
+            } else if (activity == "jump") {
+                timerBody.deferPanelJump(generation, cfi, fraction)
+            }
+        }
 
         val progress = ReadingProgress(
             cfi = cfi,
@@ -4155,11 +4380,1451 @@ class AppViewModel(context: Context) {
             val server = activeServer ?: return
             val account = _state.value.connectedAccount ?: return
             visibleRefreshJob = scope.launch { refreshVisibleLibrary(server, account) }
+        } else if (tab == RootTab.ARCHIVE && archiveRefreshJob?.isActive != true) {
+            refreshArchiveHome()
         }
+    }
+
+    fun setReaderTimerBodyVisible(generation: Long, visible: Boolean, panelOpen: Boolean) {
+        val reader = _state.value.activeReader ?: return
+        if (reader.generation != generation) return
+        val jump = timerBody.update(generation, visible, panelOpen)
+        if (!visible && readingTimer.isRunning) pauseAndFlushReadingTimer()
+        if (jump != null && canRunAutomaticTimer()) {
+            observeReaderTimerActivity(reader.content, jump.first, jump.second, "jump")
+        }
+    }
+
+    private fun canRunAutomaticTimer(): Boolean =
+        _state.value.automaticReadingTimer && appForegrounded &&
+            _state.value.activeReader?.let { timerBody.visible(it.generation) } == true
+
+    private fun renewTimerClaim(now: Long, activity: Boolean) {
+        val content = readingTimerContent as? ReadingContent.Server ?: return
+        if (!readingTimer.isRunning) return
+        val server = activeServer ?: return
+        val account = content.account
+        if (server.account != account || _state.value.connectedAccount != account) return
+        if (timerClaim == null && activity) {
+            val deviceId = prefs.timerDeviceId
+            timerClaim = app.bookdock.android.reader.AutomaticTimerClaim(
+                scope,
+                claim = { server.claimReadingTimer(account.userId, deviceId, it) },
+                release = { server.releaseReadingTimer(account.userId, deviceId, it) },
+                onDenied = { pauseAndFlushReadingTimer() },
+            )
+        }
+        timerClaim?.update(now, activity)
+    }
+
+    private fun releaseTimerClaim() {
+        timerClaim?.stop()
+        timerClaim = null
+    }
+
+    private fun timerBookId(content: ReadingContent): String? = when (content) {
+        is ReadingContent.Device -> content.bookId
+        is ReadingContent.Server -> content.bookId
+        is ReadingContent.BundledSample -> null
+    }
+
+    private fun storedTimerEntryFor(
+        content: ReadingContent,
+        draft: app.bookdock.android.reader.AutomaticReadingDraft,
+    ): app.bookdock.android.reader.StoredTimerDraft = app.bookdock.android.reader.StoredTimerDraft(
+        key = content.bookKey,
+        isDevice = content is ReadingContent.Device,
+        expectedUserId = (content as? ReadingContent.Server)?.account?.userId,
+        expiresAt = draft.expiresAt,
+        draft = draft,
+    )
+
+    private fun loadStoredTimerDrafts(): MutableMap<String, app.bookdock.android.reader.StoredTimerDraft> =
+        app.bookdock.android.reader.decodeStoredTimerDrafts(prefs.loadTimerDraftsJson())
+
+    private fun saveStoredTimerDrafts(stored: Map<String, app.bookdock.android.reader.StoredTimerDraft>) {
+        prefs.saveTimerDraftsJson(
+            if (stored.isEmpty()) null else app.bookdock.android.reader.encodeStoredTimerDrafts(stored.values),
+        )
+    }
+
+    private fun checkpointActiveTimerDraft(uptimeSec: Double = android.os.SystemClock.elapsedRealtime() / 1000.0) {
+        val content = readingTimerContent ?: return
+        val snapshot = readingTimer.snapshot(uptimeSec) ?: return
+        val stored = loadStoredTimerDrafts()
+        storedTimerEntryFor(content, snapshot).let { stored[it.storageKey] = it }
+        saveStoredTimerDrafts(stored)
+    }
+
+    private fun parkCurrentTimerDraft(uptimeSec: Double) {
+        releaseTimerClaim()
+        readingTimer.pause(uptimeSec)
+        val content = readingTimerContent
+        val draft = readingTimer.draft
+        if (content != null && draft != null) {
+            val stored = loadStoredTimerDrafts()
+            storedTimerEntryFor(content, draft).let { stored[it.storageKey] = it }
+            saveStoredTimerDrafts(stored)
+        }
+    }
+
+    private fun observeReaderTimerActivity(
+        content: ReadingContent,
+        cfi: String?,
+        fraction: Double?,
+        reason: String,
+    ) {
+        val bookId = timerBookId(content) ?: return
+        val activity = when (reason) {
+            "initial" -> app.bookdock.android.reader.AutomaticReadingTimer.Activity.INITIAL
+            "jump" -> app.bookdock.android.reader.AutomaticReadingTimer.Activity.JUMP
+            "passive" -> app.bookdock.android.reader.AutomaticReadingTimer.Activity.PASSIVE
+            "sync" -> app.bookdock.android.reader.AutomaticReadingTimer.Activity.SYNC
+            else -> app.bookdock.android.reader.AutomaticReadingTimer.Activity.CONTINUOUS
+        }
+        val nowMs = System.currentTimeMillis()
+        val uptimeSec = android.os.SystemClock.elapsedRealtime() / 1000.0
+        if (activity == app.bookdock.android.reader.AutomaticReadingTimer.Activity.PASSIVE ||
+            activity == app.bookdock.android.reader.AutomaticReadingTimer.Activity.SYNC
+        ) {
+            if (readingTimerContent?.bookKey == content.bookKey) {
+                readingTimer.observe(bookId, cfi, fraction, activity, content.revisionId, nowMs, uptimeSec)
+            }
+            return
+        }
+        if (readingTimerContent?.bookKey != content.bookKey || readingTimerContent?.revisionId != content.revisionId) {
+            parkCurrentTimerDraft(uptimeSec)
+            readingTimer.loadDraft(null)
+            readingTimerContent = content
+            val candidate = loadStoredTimerDrafts().values.lastOrNull { it.key == content.bookKey }
+            if (candidate != null && candidate.draft.revisionId == content.revisionId &&
+                candidate.expiresAt > nowMs && !candidate.atLimit
+            ) readingTimer.loadDraft(candidate.draft)
+        }
+        if (readingTimer.pauseIfIdle(uptimeSec)) parkCurrentTimerDraft(uptimeSec)
+        if (!readingTimer.isRunning && (readingTimer.draft?.expiresAt ?: Long.MAX_VALUE) <= nowMs) {
+            parkCurrentTimerDraft(uptimeSec)
+            readingTimer.loadDraft(null)
+        }
+        readingTimer.observe(
+            bookId = bookId,
+            cfi = cfi,
+            fraction = fraction,
+            activity = activity,
+            revisionId = content.revisionId,
+            nowMs = nowMs,
+            uptimeSec = uptimeSec,
+        )
+        renewTimerClaim(nowMs, activity = true)
+        checkpointActiveTimerDraft(uptimeSec)
+        ensureTimerLoop()
+    }
+
+    /** Pauses and checkpoints without dropping drafts below 60s; they settle on grace expiry. */
+    fun pauseAndFlushReadingTimer() {
+        parkCurrentTimerDraft(android.os.SystemClock.elapsedRealtime() / 1000.0)
+        ensureTimerLoop()
+    }
+
+    private fun ensureTimerLoop() {
+        if (timerLoopJob?.isActive == true) return
+        timerLoopJob = scope.launch {
+            kotlinx.coroutines.yield()
+            while (true) {
+                timerSettlement.withLock { runTimerTick() }
+                if (!hasPendingTimerLoopWork()) break
+                delay(5_000L)
+            }
+        }
+    }
+
+    private fun hasPendingTimerLoopWork(): Boolean {
+        if (readingTimer.isRunning) return true
+        if (loadStoredTimerDrafts().isNotEmpty()) return true
+        return app.bookdock.android.reader.decodePendingServerSessions(
+            prefs.loadPendingSessionUploadsJson(),
+        ).any { item -> _state.value.connectedAccount?.let(item::belongsTo) == true }
+    }
+
+    private suspend fun runTimerTick() {
+        val nowMs = System.currentTimeMillis()
+        val uptimeSec = android.os.SystemClock.elapsedRealtime() / 1000.0
+        if (readingTimer.isRunning && (!canRunAutomaticTimer() || readingTimer.pauseIfIdle(uptimeSec))) {
+            parkCurrentTimerDraft(uptimeSec)
+        }
+
+        renewTimerClaim(nowMs, activity = false)
+        checkpointActiveTimerDraft(uptimeSec)
+        val expired = loadStoredTimerDrafts().values.filter { it.expiresAt <= nowMs || it.atLimit }
+        var savedDeviceSession = false
+        for (entry in expired) {
+            // A server clear may finish while another book is being saved to SQLite.
+            if (!entry.isDevice && entry.storageKey !in loadStoredTimerDrafts()) continue
+            val settled = entry.draft.settled
+            if (readingTimerContent?.bookKey == entry.key && readingTimer.draft?.session?.id == entry.draft.session.id) {
+                releaseTimerClaim()
+                readingTimer.loadDraft(null)
+            }
+            if (settled != null && entry.isDevice) {
+                try {
+                    withContext(Dispatchers.IO) { vault.saveReadingSession(settled) }
+                    savedDeviceSession = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    continue
+                }
+            } else if (settled != null) {
+                val item = app.bookdock.android.reader.PendingServerReadingSession(
+                    entry.expectedUserId ?: continue, settled, entry.scopeKey ?: continue,
+                )
+                val pending = app.bookdock.android.reader.decodePendingServerSessions(prefs.loadPendingSessionUploadsJson())
+                if (pending.none { it.identity == item.identity }) {
+                    pending.add(item)
+                    prefs.savePendingSessionUploadsJson(app.bookdock.android.reader.encodePendingServerSessions(pending))
+                }
+            }
+            // A checkpoint for a different session may have arrived during the SQLite write.
+            val latest = loadStoredTimerDrafts()
+            latest.remove(entry.storageKey)
+            saveStoredTimerDrafts(latest)
+        }
+        if (savedDeviceSession && rootTab == RootTab.ARCHIVE) refreshArchive()
+        if (timerUploadJob?.isActive != true) {
+            timerUploadJob = scope.launch { timerUploads.withLock { flushPendingServerSessionUploads() } }
+        }
+    }
+
+    private suspend fun flushPendingServerSessionUploads() {
+        val server = activeServer ?: return
+        val account = _state.value.connectedAccount ?: return
+        if (System.currentTimeMillis() < nextUploadRetryAtMs) return
+        val pending = app.bookdock.android.reader.decodePendingServerSessions(
+            prefs.loadPendingSessionUploadsJson(),
+        )
+        val now = System.currentTimeMillis()
+        val matching = pending.filter { it.belongsTo(account) && (deferredUploads[it.identity] ?: 0L) <= now }.take(20)
+        if (matching.isEmpty()) return
+        for ((index, item) in matching.withIndex()) {
+            if (activeServer !== server || _state.value.connectedAccount != account) return
+            val result = runCatching {
+                if (index == 0) server.requireReadingSync(minVersion = 2)
+                if (activeServer !== server || _state.value.connectedAccount != account) return
+                server.addReadingSession(item.session, expectedUserId = account.userId, deviceId = prefs.timerDeviceId)
+            }
+            if (result.isSuccess) {
+                val current = app.bookdock.android.reader.decodePendingServerSessions(
+                    prefs.loadPendingSessionUploadsJson(),
+                )
+                deferredUploads.remove(item.identity)
+                current.removeAll { it.identity == item.identity }
+                prefs.savePendingSessionUploadsJson(
+                    if (current.isEmpty()) null else app.bookdock.android.reader.encodePendingServerSessions(current),
+                )
+                if (rootTab == RootTab.ARCHIVE && archiveRefreshJob?.isActive != true) refreshArchive()
+            } else {
+                val failure = result.exceptionOrNull()
+                if (failure is CancellationException) throw failure
+                if (failure is ServerException.Api && failure.httpStatus in setOf(400, 403, 404, 409, 410, 422)) {
+                    deferredUploads[item.identity] = System.currentTimeMillis() + 120_000L
+                    continue
+                }
+                nextUploadRetryAtMs = System.currentTimeMillis() + uploadRetryBackoffMs
+                uploadRetryBackoffMs = (uploadRetryBackoffMs * 2).coerceAtMost(120_000L)
+                return
+            }
+        }
+        nextUploadRetryAtMs = 0L
+        uploadRetryBackoffMs = 10_000L
+    }
+
+    fun setArchiveStatsRange(range: app.bookdock.android.model.ArchiveStatsRange) {
+        if (_state.value.archiveStatsRange == range && _state.value.archivePeriodOffset == 0) return
+        prefs.saveArchiveStatsRange(range)
+        archiveDayJob?.cancel()
+        _state.update {
+            it.copy(
+                archiveStatsRange = range,
+                archivePeriodOffset = 0,
+                archiveSelectedDay = null,
+                archiveDaySnapshot = null,
+                archiveDayLoading = false,
+            )
+        }
+        loadArchiveStats()
+    }
+
+    fun setArchivePeriodOffset(offset: Int) {
+        val clamped = offset.coerceAtMost(0)
+        if (_state.value.archivePeriodOffset == clamped) return
+        archiveDayJob?.cancel()
+        _state.update {
+            it.copy(
+                archivePeriodOffset = clamped,
+                archiveSelectedDay = null,
+                archiveDaySnapshot = null,
+                archiveDayLoading = false,
+            )
+        }
+        loadArchiveStats()
+    }
+
+    fun setArchiveSummaryCards(
+        order: List<app.bookdock.android.model.ArchiveSummaryCard>,
+        enabled: Set<app.bookdock.android.model.ArchiveSummaryCard>,
+    ) {
+        val normalizedOrder = (order + app.bookdock.android.model.ArchiveSummaryCard.DEFAULT_ORDER).distinct()
+        val safeEnabled = enabled.ifEmpty { app.bookdock.android.model.ArchiveSummaryCard.DEFAULTS }
+        prefs.saveArchiveSummaryCardOrder(normalizedOrder)
+        prefs.saveEnabledArchiveSummaryCards(safeEnabled)
+        _state.update { it.copy(archiveSummaryCardOrder = normalizedOrder, enabledArchiveSummaryCards = safeEnabled) }
+    }
+
+    fun resetArchiveSummaryCards() {
+        setArchiveSummaryCards(
+            app.bookdock.android.model.ArchiveSummaryCard.DEFAULT_ORDER,
+            app.bookdock.android.model.ArchiveSummaryCard.DEFAULTS,
+        )
+    }
+
+    fun setArchiveSummaryComparison(enabled: Boolean) {
+        if (_state.value.archiveSummaryComparison == enabled) return
+        prefs.saveArchiveSummaryComparison(enabled)
+        _state.update { it.copy(archiveSummaryComparison = enabled) }
+        loadArchiveComparison()
+    }
+
+    fun loadArchiveComparison() {
+        archiveComparisonJob?.cancel()
+        _state.update { it.copy(archiveComparisonSnapshot = null, archiveComparisonFailed = false) }
+        val st = _state.value
+        val range = st.archiveStatsRange
+        val offset = if (range == app.bookdock.android.model.ArchiveStatsRange.ALL) 0 else st.archivePeriodOffset
+        if (!st.archiveSummaryComparison || range == app.bookdock.android.model.ArchiveStatsRange.ALL) {
+            _state.update { it.copy(archiveComparisonSnapshot = null) }
+            return
+        }
+        val today = java.time.LocalDate.now()
+        val (from, to) = app.bookdock.android.data.device.DeviceReadingStatistics.dateBounds(range, today, offset)
+        val prevBounds = app.bookdock.android.model.comparisonDateBounds(from, to, range, offset, today)
+        if (prevBounds == null) {
+            _state.update { it.copy(archiveComparisonSnapshot = null) }
+            return
+        }
+        val server = activeServer
+        val account = st.connectedAccount
+        archiveComparisonJob = scope.launch {
+            val snap = fetchScopedArchiveSnapshot(prevBounds.first, prevBounds.second, range, 0, includeBreakdown = false)
+            if (activeServer === server && _state.value.connectedAccount == account) {
+                _state.update { it.copy(archiveComparisonSnapshot = snap, archiveComparisonFailed = snap == null) }
+            }
+        }
+    }
+
+    fun setArchiveSelectedDay(day: String?) {
+        archiveDayJob?.cancel()
+        if (day == null) {
+            _state.update { it.copy(archiveSelectedDay = null, archiveDaySnapshot = null, archiveDayLoading = false) }
+            return
+        }
+        _state.update { it.copy(archiveSelectedDay = day, archiveDaySnapshot = statsCache.fresh(statsKey(day, day, true)), archiveDayLoading = true) }
+        loadArchiveDaySnapshot(day)
+    }
+
+    private fun loadArchiveDaySnapshot(day: String) {
+        val server = activeServer
+        val account = _state.value.connectedAccount
+        val range = _state.value.archiveStatsRange
+        val offset = _state.value.archivePeriodOffset
+        archiveDayJob = scope.launch {
+            val snap = fetchScopedArchiveSnapshot(day, day, range, offset, includeBreakdown = true)
+            if (activeServer === server && _state.value.connectedAccount == account && _state.value.archiveSelectedDay == day) {
+                _state.update { it.copy(archiveDaySnapshot = snap, archiveDayLoading = false) }
+            }
+        }
+    }
+
+    fun updateArchiveBookQuery(query: app.bookdock.android.model.ArchiveBookQuery, immediate: Boolean = false) {
+        val changed = _state.value.archiveBookQuery != query
+        _state.update { it.copy(archiveBookQuery = query) }
+        val cached = listCache.fresh(query)
+        if (cached != null) {
+            archiveListJob?.cancel()
+            _state.update { it.copy(archiveListBooks = cached, archiveListLoading = false, archiveListError = null) }
+            return
+        }
+        if (!changed && archiveListJob?.isActive == true) return
+        scheduleArchiveListLoad(delayMs = if (immediate || !changed) 0L else 250L)
+    }
+
+    fun refreshArchiveBooksList() {
+        lastDeviceArchiveAllBooks = emptyList()
+        scheduleArchiveListLoad(delayMs = 0L)
+    }
+
+    fun resetArchiveBookQuery() {
+        updateArchiveBookQuery(app.bookdock.android.model.ArchiveBookQuery(), immediate = true)
+    }
+
+    private fun scheduleArchiveListLoad(delayMs: Long) {
+        archiveListJob?.cancel()
+        val query = _state.value.archiveBookQuery
+        val server = activeServer
+        val account = _state.value.connectedAccount
+        val showHidden = _state.value.showsHiddenBooks
+        archiveListJob = scope.launch {
+            if (delayMs > 0L) kotlinx.coroutines.delay(delayMs)
+            _state.update { it.copy(archiveListLoading = true) }
+            val deviceAll = withContext(Dispatchers.IO) {
+                if (lastDeviceArchiveAllBooks.isNotEmpty() || _state.value.deviceBooks.isEmpty()) {
+                    lastDeviceArchiveAllBooks
+                } else {
+                    val books = _state.value.deviceBooks.filter { showHidden || !it.hidden }
+                    val sessions = vault.listReadingSessions()
+                    val completions = vault.listReadingCompletions()
+                    app.bookdock.android.data.device.DeviceReadingStatistics.compute(
+                        books = books,
+                        memberships = _state.value.deviceCatalogSnapshot.membership,
+                        sessions = sessions,
+                        completions = completions,
+                        range = app.bookdock.android.model.ArchiveStatsRange.ALL,
+                        markCountsByBook = vault.listAllMarkCounts(),
+                    ).byBook
+                }
+            }
+            val deviceTags = _state.value.deviceCatalogSnapshot.membership.mapValues { it.value.tags }
+            val local = app.bookdock.android.model.filterLocalArchiveBooks(deviceAll, query, deviceTags)
+            var listError: String? = null
+            val remote = if (server != null && account != null) {
+                try {
+                    fetchAllArchiveBooks(server, showHidden, query)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    listError = e.message ?: localizedContext.getString(R.string.archive_load_failed)
+                    if (e is ServerException && e.deniesAccess) listCache.clear()
+                    listCache.peek(query).orEmpty().filterNot { it.isDevice }
+                }
+            } else {
+                emptyList()
+            }
+            val combined = (local + remote)
+                .distinctBy { "${it.isDevice}:${it.bookId}" }
+                .sortedWith(query.sortComparator())
+            if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+            currentCoroutineContext().ensureActive()
+            if (_state.value.archiveBookQuery != query || _state.value.showsHiddenBooks != showHidden) return@launch
+            if (listError == null) listCache.put(query, combined)
+            _state.update {
+                it.copy(
+                    archiveListBooks = combined,
+                    archiveListLoading = false,
+                    archiveListError = listError,
+                )
+            }
+        }
+    }
+
+    private fun statsKey(from: String?, to: String?, breakdown: Boolean, heatmap: Boolean = false): StatsKey {
+        val state = _state.value
+        return StatsKey(from, to, breakdown, heatmap, state.connectedAccount?.scopeKey, state.showsHiddenBooks,
+            LocalDate.now(), java.time.ZoneId.systemDefault().id)
+    }
+
+    fun loadArchiveStats() {
+        val state = _state.value
+        val range = state.archiveStatsRange
+        val offset = state.archivePeriodOffset
+        val (from, to) = DeviceReadingStatistics.dateBounds(range, LocalDate.now(), offset)
+        val yearly = range == ArchiveStatsRange.YEAR || range == ArchiveStatsRange.ALL
+        val key = statsKey(from, to, true, yearly)
+        archiveStatsJob?.cancel()
+        val cached = statsCache.peek(key)?.copy(range = range, periodOffset = offset)
+        _state.update { it.copy(archiveStatsDetail = cached, archiveStatsLoading = true, archiveStatsFailed = false) }
+        archiveStatsJob = scope.launch {
+            val value = fetchScopedArchiveSnapshot(from, to, range, offset, includeBreakdown = true, heatmap = yearly)
+            currentCoroutineContext().ensureActive()
+            _state.update { it.copy(archiveStatsDetail = value ?: statsCache.peek(key), archiveStatsLoading = false, archiveStatsFailed = value == null) }
+        }
+        loadArchiveComparison()
+        state.archiveSelectedDay?.let { setArchiveSelectedDay(it) }
+    }
+
+    private suspend fun fetchScopedArchiveSnapshot(
+        fromIso: String?,
+        toIso: String?,
+        range: ArchiveStatsRange,
+        offset: Int,
+        includeBreakdown: Boolean,
+        heatmap: Boolean = false,
+    ): ArchiveStatsSnapshot? {
+        val key = statsKey(fromIso, toIso, includeBreakdown, heatmap)
+        val state = _state.value
+        val server = activeServer
+        return try {
+            statsCache.read(scope, key) {
+                coroutineScope {
+                    val local = async(Dispatchers.IO) {
+                        DeviceReadingStatistics.compute(
+                            books = state.deviceBooks.filter { !it.hidden || key.hidden },
+                            memberships = state.deviceCatalogSnapshot.membership,
+                            sessions = vault.listReadingSessions(),
+                            completions = vault.listReadingCompletions(),
+                            range = range, today = key.day, offset = offset,
+                            customBounds = fromIso to toIso,
+                        )
+                    }
+                    if (server == null || key.account == null) return@coroutineScope local.await()
+                    val today = key.day.toString()
+                    val summary = async { server.readingSummary(today, fromIso, toIso, key.hidden, key.zone) }
+                    val daily = async { server.readingDaily(fromIso, toIso, key.hidden) }
+                    val hourly = async { if (includeBreakdown) server.readingHourly(fromIso, toIso, key.zone, key.hidden) else emptyList() }
+                    val books = async { if (includeBreakdown) server.readingByBook(fromIso, toIso, key.hidden) else emptyList() }
+                    val categories = async { if (includeBreakdown) server.readingByCategory(fromIso, toIso, key.hidden) else emptyList() }
+                    val tags = async { if (includeBreakdown) server.readingByTag(fromIso, toIso, key.hidden) else emptyList() }
+                    val year = async {
+                        if (!heatmap) emptyList() else {
+                            val start = key.day.minusWeeks(52).toString()
+                            heatmapCache.read(scope, key.copy(from = start, to = today)) {
+                                server.readingDaily(start, today, key.hidden, includeMetrics = false)
+                            }
+                        }
+                    }
+                    mergeArchiveSnapshots(range, offset, local.await(), summary.await(), summary.await(),
+                        daily.await(), year.await(), hourly.await(), books.await(), categories.await(), tags.await())
+                }
+            }.copy(range = range, periodOffset = offset)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e is ServerException && e.deniesAccess) {
+                statsCache.clear()
+                heatmapCache.clear()
+            }
+            null
+        }
+    }
+
+
+    fun setAutomaticReadingTimer(enabled: Boolean) {
+        prefs.saveAutomaticReadingTimer(enabled)
+        _state.update { it.copy(automaticReadingTimer = enabled) }
+        if (!enabled) {
+            timerBody.discardJump()
+            pauseAndFlushReadingTimer()
+        } else {
+            ensureTimerLoop()
+        }
+    }
+
+    fun setReaderSingleHandMode(enabled: Boolean) {
+        prefs.saveReaderSingleHandMode(enabled)
+        _state.update { it.copy(readerSingleHandMode = enabled) }
+    }
+
+    fun setReaderPortraitLock(enabled: Boolean) {
+        prefs.saveReaderPortraitLock(enabled)
+        _state.update { it.copy(readerPortraitLock = enabled) }
+    }
+
+    suspend fun saveReadingGoals(goals: app.bookdock.android.model.ReadingGoals): String? {
+        val server = activeServer
+        val account = _state.value.connectedAccount
+        fun current() = activeServer === server && _state.value.connectedAccount == account
+        return goalWrites.withLock {
+            if (!current()) return@withLock null
+            readingGoalsWriteRevision++
+            try {
+                if (server != null && account != null && serverSupportsReadingGoals != false) {
+                    val supported = server.updateReadingGoals(goals, account.userId)
+                    if (!current()) return@withLock null
+                    serverSupportsReadingGoals = supported
+                }
+                prefs.saveReadingGoals(goals, account?.scopeKey)
+                if (goals.hasAnyGoal && !_state.value.readingGoals.hasAnyGoal) {
+                    toggleArchiveModuleVisibility(app.bookdock.android.model.ArchiveModule.GOALS, true)
+                }
+                _state.update { it.copy(readingGoals = goals) }
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.message ?: localizedContext.getString(R.string.archive_goals_save_failed)
+            } finally {
+                readingGoalsWriteRevision++
+            }
+        }
+    }
+
+    private suspend fun syncReadingGoalsFromServer(server: BookDockServer, account: ServerAccount) {
+        if (goalWrites.isLocked) return
+        val version = readingGoalsWriteRevision
+        val (goals, supported) = try {
+            server.fetchReadingGoals()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The account cache is already installed on activation.
+            return
+        }
+        if (activeServer !== server || _state.value.connectedAccount != account ||
+            version != readingGoalsWriteRevision
+        ) return
+        serverSupportsReadingGoals = supported
+        if (supported) prefs.saveReadingGoals(goals, account.scopeKey)
+        _state.update { it.copy(readingGoals = if (supported) goals else prefs.loadReadingGoals(account.scopeKey)) }
+    }
+
+    fun setArchiveModuleOrder(order: List<app.bookdock.android.model.ArchiveModule>) {
+        prefs.saveArchiveModuleOrder(order)
+        _state.update { it.copy(archiveModuleOrder = order) }
+    }
+
+    fun toggleArchiveModuleVisibility(module: app.bookdock.android.model.ArchiveModule, visible: Boolean) {
+        val next = if (visible) {
+            _state.value.hiddenArchiveModules - module
+        } else {
+            _state.value.hiddenArchiveModules + module
+        }
+        prefs.saveHiddenArchiveModules(next)
+        _state.update { it.copy(hiddenArchiveModules = next) }
+    }
+
+    fun refreshArchive() {
+        invalidateArchiveReads()
+        refreshArchiveHome(allowDisk = false)
+    }
+
+    private fun refreshArchiveHome(allowDisk: Boolean = true) {
+        archiveRefreshJob?.cancel()
+        val st = _state.value
+        val range = ArchiveStatsRange.WEEK
+        val offset = 0
+        val showHidden = st.showsHiddenBooks
+        val server = activeServer
+        val account = st.connectedAccount
+        val goals = if (account != null && serverSupportsReadingGoals == true) {
+            st.readingGoals
+        } else {
+            prefs.loadReadingGoals(account?.scopeKey)
+        }
+        _state.update { it.copy(archiveLoading = true, archiveError = null, readingGoals = goals) }
+        nextUploadRetryAtMs = 0L
+        ensureTimerLoop()
+        archiveRefreshJob = scope.launch {
+            try {
+                val today = java.time.LocalDate.now()
+                val fmt = java.time.format.DateTimeFormatter.ISO_LOCAL_DATE
+                val todayStr = today.format(fmt)
+                val from = today.with(java.time.DayOfWeek.MONDAY).minusWeeks(1).toString()
+                val to = todayStr
+                val yearFrom = today.withDayOfYear(1).format(fmt)
+                val (deviceSnap, deviceAllBooks) = withContext(Dispatchers.IO) {
+                    val visibleDeviceBooks = if (showHidden) st.deviceBooks else st.deviceBooks.filter { !it.hidden }
+                    val sessions = vault.listReadingSessions()
+                    val completions = vault.listReadingCompletions()
+                    val markCounts = vault.listAllMarkCounts()
+                    val snap = app.bookdock.android.data.device.DeviceReadingStatistics.compute(
+                        books = visibleDeviceBooks,
+                        memberships = st.deviceCatalogSnapshot.membership,
+                        sessions = sessions,
+                        completions = completions,
+                        range = range,
+                        today = today,
+                        offset = offset,
+                        markCountsByBook = markCounts,
+                        customBounds = from to to,
+                    )
+                    val allTime = run {
+                        app.bookdock.android.data.device.DeviceReadingStatistics.compute(
+                            books = visibleDeviceBooks,
+                            memberships = st.deviceCatalogSnapshot.membership,
+                            sessions = sessions,
+                            completions = completions,
+                            range = app.bookdock.android.model.ArchiveStatsRange.ALL,
+                            today = today,
+                            offset = 0,
+                            markCountsByBook = markCounts,
+                        ).byBook
+                    }
+                    snap to allTime
+                }
+                fun publish(remote: ArchiveHome?, loading: Boolean, failure: Exception? = null) {
+                    val merged = if (remote != null) mergeArchiveSnapshots(
+                        range, offset, deviceSnap, remote.summary, ArchiveSummary(scopeFinishedBooks = remote.yearFinished),
+                        remote.daily, emptyList(), emptyList(), emptyList(), emptyList(), emptyList(),
+                    ) else deviceSnap
+                    val books = (deviceAllBooks + remote?.books.orEmpty())
+                        .distinctBy { it.isDevice to it.bookId }
+                        .sortedWith(ArchiveBookQuery().sortComparator())
+                    val snapshot = merged.copy(
+                        summary = merged.summary.copy(totalNotes = books.sumOf { it.highlights + it.ideas }),
+                        yearlyDaily = emptyList(),
+                    )
+                    val previous = _state.value
+                    if (previous.archiveHasSnapshot && (snapshot.daily != previous.archiveSnapshot.daily ||
+                            books != previous.archiveBooks || snapshot.summary != previous.archiveSnapshot.summary)) {
+                        invalidateArchiveReads()
+                    }
+                    lastDeviceArchiveAllBooks = deviceAllBooks
+                    if (failure == null) listCache.put(ArchiveBookQuery(), books)
+                    _state.update {
+                        it.copy(
+                            archiveHasSnapshot = failure == null || remote != null, archiveSnapshot = snapshot,
+                            archiveBooks = books, archiveLoading = loading,
+                            archiveError = failure?.let { err -> err.message ?: localizedContext.getString(R.string.archive_load_failed) },
+                            archiveListBooks = if (it.archiveBookQuery == ArchiveBookQuery()) books else it.archiveListBooks,
+                        )
+                    }
+                }
+                if (server == null || account == null) {
+                    publish(null, loading = false)
+                    return@launch
+                }
+                val cached = if (!showHidden && !st.archiveHasSnapshot && allowDisk) {
+                    withContext(Dispatchers.IO) { archiveHomeStore.load(account, today) }
+                } else null
+                if (cached != null) publish(cached, loading = true)
+                val remote = try {
+                    coroutineScope {
+                        launch { syncReadingGoalsFromServer(server, account) }
+                        val tz = java.time.ZoneId.systemDefault().id
+                        val summary = async { server.readingSummary(todayStr, from, to, showHidden, tz) }
+                        val year = async { server.readingSummary(todayStr, yearFrom, todayStr, showHidden, tz) }
+                        val daily = async { server.readingDaily(from, to, showHidden, includeMetrics = false) }
+                        val books = async { fetchAllArchiveBooks(server, showHidden) }
+                        ArchiveHome(today, summary.await(), year.await().scopeFinishedBooks, daily.await(), books.await())
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (st.archiveHasSnapshot || (e is ServerException && e.deniesAccess)) throw e
+                    publish(cached, loading = false, failure = e)
+                    return@launch
+                }
+                currentCoroutineContext().ensureActive()
+                if (activeServer !== server || _state.value.connectedAccount != account ||
+                    _state.value.showsHiddenBooks != showHidden) return@launch
+                publish(remote, loading = false)
+                if (!showHidden) withContext(Dispatchers.IO) { archiveHomeStore.save(account, remote) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                val denied = e is ServerException && e.deniesAccess
+                if (denied) {
+                    if (account != null) withContext(Dispatchers.IO) { archiveHomeStore.clear(account) }
+                    invalidateArchiveReads(discard = true)
+                    archiveListJob?.cancel()
+                    if (_state.value.archiveOwner?.isDevice == false) resetArchiveDetail()
+                }
+                _state.update {
+                    it.copy(
+                        archiveHasSnapshot = !denied && it.archiveHasSnapshot,
+                        archiveSnapshot = if (denied) ArchiveStatsSnapshot() else it.archiveSnapshot,
+                        archiveBooks = if (denied) emptyList() else it.archiveBooks,
+                        archiveListBooks = if (denied) emptyList() else it.archiveListBooks,
+                        archiveListLoading = !denied && it.archiveListLoading,
+                        archiveLoading = false,
+                        archiveError = e.message ?: localizedContext.getString(R.string.archive_load_failed),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchAllArchiveBooks(
+        server: BookDockServer,
+        showHidden: Boolean,
+        query: app.bookdock.android.model.ArchiveBookQuery = app.bookdock.android.model.ArchiveBookQuery(),
+    ): List<app.bookdock.android.model.ArchiveBookStat> {
+        val result = linkedMapOf<String, app.bookdock.android.model.ArchiveBookStat>()
+        var page = 1
+        while (true) {
+            if (!currentCoroutineContext().isActive || activeServer !== server) throw CancellationException()
+            val pageData = server.archiveBooks(
+                page = page, pageSize = 50, showHidden = showHidden, sort = query.sort.wire,
+                search = query.trimmedSearch, type = query.typeParam, readStatus = query.readStatusParam, tag = query.tag,
+            )
+            val before = result.size
+            pageData.items.forEach { result[it.bookId] = it }
+            if (!pageData.hasMore) return result.values.toList()
+            if (before == result.size) throw ServerException.InvalidResponse()
+            page++
+        }
+    }
+
+    private fun mergeArchiveSnapshots(
+        range: app.bookdock.android.model.ArchiveStatsRange,
+        offset: Int,
+        device: app.bookdock.android.model.ArchiveStatsSnapshot,
+        serverSummary: app.bookdock.android.model.ArchiveSummary,
+        serverYearSummary: app.bookdock.android.model.ArchiveSummary,
+        serverDaily: List<app.bookdock.android.model.ArchiveDailyPoint>,
+        serverYearlyDaily: List<app.bookdock.android.model.ArchiveDailyPoint>,
+        serverHourly: List<app.bookdock.android.model.ArchiveHourlyPoint>,
+        serverByBook: List<app.bookdock.android.model.ArchiveBookStat>,
+        serverByCategory: List<app.bookdock.android.model.ArchiveCategoryStat>,
+        serverByTag: List<app.bookdock.android.model.ArchiveTagStat>,
+    ): app.bookdock.android.model.ArchiveStatsSnapshot {
+        val dailyMap = mutableMapOf<String, Int>()
+        device.daily.forEach { dailyMap[it.date] = (dailyMap[it.date] ?: 0) + it.durationSeconds }
+        serverDaily.forEach { dailyMap[it.date] = (dailyMap[it.date] ?: 0) + it.durationSeconds }
+
+        val yearlyMap = mutableMapOf<String, Int>()
+        device.yearlyDaily.forEach { yearlyMap[it.date] = (yearlyMap[it.date] ?: 0) + it.durationSeconds }
+        serverYearlyDaily.forEach { yearlyMap[it.date] = (yearlyMap[it.date] ?: 0) + it.durationSeconds }
+
+        val hourlyMap = mutableMapOf<Int, Int>()
+        device.hourly.forEach { hourlyMap[it.hour] = (hourlyMap[it.hour] ?: 0) + it.durationSeconds }
+        serverHourly.forEach { hourlyMap[it.hour] = (hourlyMap[it.hour] ?: 0) + it.durationSeconds }
+
+        val catMap = mutableMapOf<String, Int>()
+        device.byCategory.forEach { catMap[it.label] = (catMap[it.label] ?: 0) + it.durationSeconds }
+        serverByCategory.forEach { catMap[it.label] = (catMap[it.label] ?: 0) + it.durationSeconds }
+
+        val tagMap = mutableMapOf<String, Int>()
+        device.byTag.forEach { tagMap[it.name] = (tagMap[it.name] ?: 0) + it.durationSeconds }
+        serverByTag.forEach { tagMap[it.name] = (tagMap[it.name] ?: 0) + it.durationSeconds }
+
+        val qualifiedDays = dailyMap.filterValues { it >= 60 }.keys
+
+        val summary = app.bookdock.android.model.ArchiveSummary(
+            todaySeconds = device.summary.todaySeconds + serverSummary.todaySeconds,
+            weekSeconds = device.summary.weekSeconds + serverSummary.weekSeconds,
+            monthSeconds = device.summary.monthSeconds + serverSummary.monthSeconds,
+            yearSeconds = device.summary.yearSeconds + serverSummary.yearSeconds,
+            totalSeconds = device.summary.totalSeconds + serverSummary.totalSeconds,
+            totalReadingDays = qualifiedDays.size,
+            currentStreak = maxOf(device.summary.currentStreak, serverSummary.currentStreak),
+            longestStreak = maxOf(device.summary.longestStreak, serverSummary.longestStreak),
+            booksRead = device.summary.booksRead + serverSummary.booksRead,
+            finishedBooks = device.summary.finishedBooks + serverSummary.finishedBooks,
+            yearlyFinishedBooks = device.summary.yearlyFinishedBooks + serverYearSummary.scopeFinishedBooks,
+            totalNotes = device.summary.totalNotes + serverSummary.totalNotes,
+            scopeSeconds = device.summary.scopeSeconds + serverSummary.scopeSeconds,
+            scopeLongestStreak = app.bookdock.android.data.device.DeviceReadingStatistics.computeStreaks(
+                qualifiedDays.sorted(), java.time.LocalDate.now(),
+            ).second,
+            scopeFinishedBooks = device.summary.scopeFinishedBooks + serverSummary.scopeFinishedBooks,
+            scopeWordsRead = serverSummary.scopeWordsRead,
+            scopeWordsPartial = serverSummary.scopeWordsPartial || (device.summary.scopeSeconds > 0 && serverSummary.scopeSeconds > 0),
+            totalWordsRead = serverSummary.totalWordsRead,
+        )
+        return app.bookdock.android.model.ArchiveStatsSnapshot(
+            range = range,
+            periodOffset = offset,
+            summary = summary,
+            daily = (device.daily + serverDaily).groupBy { it.date }.toSortedMap().map { (date, points) ->
+                app.bookdock.android.model.ArchiveDailyPoint(
+                    date, dailyMap.getValue(date),
+                    totalWordsRead = points.mapNotNull { it.totalWordsRead }.takeIf { it.isNotEmpty() }?.sum(),
+                    finishedBookIds = points.flatMap { it.finishedBookIds }.toSet(),
+                )
+            },
+            yearlyDaily = yearlyMap.entries.sortedBy { it.key }.map { app.bookdock.android.model.ArchiveDailyPoint(it.key, it.value) },
+            hourly = hourlyMap.entries.sortedBy { it.key }.map { app.bookdock.android.model.ArchiveHourlyPoint(it.key, it.value) },
+            byBook = (device.byBook + serverByBook).sortedByDescending { it.durationSeconds },
+            byCategory = catMap.entries.sortedByDescending { it.value }.map { app.bookdock.android.model.ArchiveCategoryStat(it.key, it.value) },
+            byTag = tagMap.entries.sortedByDescending { it.value }.map { app.bookdock.android.model.ArchiveTagStat(it.key, it.value) },
+        )
+    }
+
+
+    private fun resetArchiveDetail(owner: app.bookdock.android.model.BookArchiveTarget? = null) {
+        archiveGeneration++
+        archiveBookJob?.cancel()
+        archiveBookNotesJob?.cancel()
+        archivePageJob?.cancel()
+        _state.update { it.copy(
+            archiveOwner = owner, archiveBookMarks = emptyList(), archiveBookReviews = emptyList(),
+            archiveBookNotesRevisionId = "", archiveBookNotesMutationError = null, archiveBookNotesBusy = false,
+            archiveBookNotesLoading = false, archiveBookNotesError = null, archiveBookSessionsLoadingMore = false,
+            archiveBookDetail = null, archiveBookDetailLoading = false, archiveBookDetailError = null,
+        ) }
+    }
+
+    fun loadBookArchive(target: BookArchiveTarget, libraryBook: LibraryBookItem?, force: Boolean = false) {
+        val state = _state.value
+        if (!target.isDevice && target.accountScope != state.connectedAccount?.scopeKey) return
+        val same = state.archiveOwner == target
+        if (!same) resetArchiveDetail(target)
+        val detail = if (force) null else bookCache.fresh(target)
+        val notes = if (force) null else notesCache.fresh(target)
+        if (!force) {
+            val cached = detail ?: bookCache.peek(target)
+            val previous = notes ?: notesCache.peek(target)
+            _state.update {
+                it.copy(
+                    archiveBookDetail = cached ?: it.archiveBookDetail,
+                    archiveBookMarks = previous?.marks ?: it.archiveBookMarks,
+                    archiveBookReviews = previous?.reviews ?: it.archiveBookReviews,
+                    archiveBookNotesRevisionId = previous?.revision ?: it.archiveBookNotesRevisionId,
+                    archiveBookDetailError = null, archiveBookNotesError = null,
+                )
+            }
+        }
+        if (detail == null && (force || !same || archiveBookJob?.isActive != true)) {
+            loadArchiveDataDetail(target, libraryBook)
+        }
+        if (notes == null && (!same || !state.archiveBookNotesBusy) && (force || !same || archiveBookNotesJob?.isActive != true)) {
+            loadArchiveBookNotes(target)
+        }
+    }
+
+    private fun loadArchiveDataDetail(
+        target: app.bookdock.android.model.BookArchiveTarget,
+        libraryBook: LibraryBookItem?,
+    ) {
+        if (_state.value.archiveOwner != target) return
+        bookCache.remove(target)
+        archivePageJob?.cancel()
+        archiveBookJob?.cancel()
+        _state.update { it.copy(archiveBookSessionsLoadingMore = false, archiveBookDetailLoading = true, archiveBookDetailError = null) }
+        val server = activeServer
+        val account = _state.value.connectedAccount
+        val showHidden = _state.value.showsHiddenBooks
+        archiveBookJob = scope.launch {
+            try {
+                val detail = when {
+                    target.isDevice -> withContext(Dispatchers.IO) {
+                        val bookId = target.bookId
+                        val sessions = vault.listReadingSessions(bookId)
+                        val completions = vault.listReadingCompletions(bookId)
+                        val deviceBook = (libraryBook as? LibraryBookItem.Device)?.book
+                            ?: _state.value.deviceBooks.firstOrNull { it.id == bookId }
+                            ?: _state.value.trashedDeviceBooks.firstOrNull { it.id == bookId }
+                        if (deviceBook != null) {
+                            val snap = app.bookdock.android.data.device.DeviceReadingStatistics.compute(
+                                books = listOf(deviceBook),
+                                memberships = _state.value.deviceCatalogSnapshot.membership,
+                                sessions = sessions,
+                                completions = completions,
+                                range = app.bookdock.android.model.ArchiveStatsRange.ALL,
+                            )
+                            app.bookdock.android.model.BookArchiveDetail(
+                                bookId = bookId,
+                                title = target.title.ifBlank { deviceBook.title },
+                                author = target.author,
+                                totalSeconds = snap.summary.totalSeconds,
+                                readingDays = snap.summary.totalReadingDays,
+                                coveragePercent = deviceBook.progressPercent.takeIf { it > 0.0 },
+                                sessions = sessions,
+                                completions = completions,
+                                daily = snap.daily,
+                                hourly = snap.hourly,
+                                earliestDate = snap.daily.firstOrNull()?.date,
+                            )
+                        } else {
+                            val daily = sessions.groupBy { it.date }.mapValues { (_, list) -> list.sumOf { it.durationSeconds } }
+                            app.bookdock.android.model.BookArchiveDetail(
+                                bookId = bookId,
+                                title = target.title,
+                                author = target.author,
+                                totalSeconds = daily.values.sum(),
+                                readingDays = daily.values.count { it >= 60 },
+                                sessions = sessions.sortedByDescending { it.startedAt ?: it.createdAtMs },
+                                completions = completions.sortedByDescending { it.completedAt },
+                                daily = daily.entries.sortedBy { it.key }.map { (d, sec) -> app.bookdock.android.model.ArchiveDailyPoint(d, sec) },
+                                earliestDate = daily.keys.minOrNull(),
+                            )
+                        }
+                    }
+                    server != null && account != null -> server.readingBookOverview(target.bookId, limit = 100, showHidden = showHidden)
+                    else -> throw IllegalStateException(localizedContext.getString(R.string.archive_load_failed))
+                }
+                currentCoroutineContext().ensureActive()
+                if (_state.value.archiveOwner != target || _state.value.showsHiddenBooks != showHidden ||
+                    (!target.isDevice && (activeServer !== server || _state.value.connectedAccount != account))) return@launch
+                bookCache.put(target, detail)
+                _state.update { it.copy(archiveBookDetail = detail, archiveBookDetailLoading = false, archiveBookDetailError = null) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        archiveBookDetailLoading = false,
+                        archiveBookDetail = if (e is ServerException && e.deniesAccess) null else it.archiveBookDetail,
+                        archiveBookDetailError = e.message ?: localizedContext.getString(R.string.archive_load_failed),
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadArchiveBookNotes(target: app.bookdock.android.model.BookArchiveTarget) {
+        if (_state.value.archiveOwner != target) return
+        notesCache.remove(target)
+        archiveBookNotesJob?.cancel()
+        archiveBookNotesJob = scope.launch {
+            _state.update { it.copy(
+                archiveBookNotesLoading = true, archiveBookNotesError = null,
+            ) }
+            try {
+                fetchArchiveBookNotesNow(target)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        archiveBookNotesLoading = false,
+                        archiveBookNotesError = e.message ?: localizedContext.getString(R.string.archive_load_failed),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchArchiveBookNotesNow(target: app.bookdock.android.model.BookArchiveTarget) {
+        val server = activeServer
+        val account = _state.value.connectedAccount
+        val generation = archiveGeneration
+        val marks: List<app.bookdock.android.model.ReaderMark>
+        val reviews: List<app.bookdock.android.model.ArchiveReviewItem>
+        if (target.isDevice) {
+            marks = withContext(Dispatchers.IO) { vault.listMarks(target.bookId) }
+            reviews = emptyList()
+        } else {
+            if (server == null || account == null) throw IllegalStateException(localizedContext.getString(R.string.archive_load_failed))
+            val collectedMarks = ArrayList<app.bookdock.android.model.ReaderMark>()
+            val collectedReviews = ArrayList<app.bookdock.android.model.ArchiveReviewItem>()
+            var page = 1
+            val seen = mutableSetOf<String>()
+            while (true) {
+                if (!currentCoroutineContext().isActive) throw CancellationException("Notes load cancelled")
+                if (activeServer !== server) throw CancellationException("Server connection replaced")
+                val pageData = server.archiveBookRecords(target.bookId, page = page, pageSize = 100)
+                collectedMarks.addAll(pageData.marks)
+                collectedReviews.addAll(pageData.reviews)
+                if (!pageData.hasMore) break
+                val count = seen.size
+                pageData.marks.forEach { seen.add("mark:" + it.id) }
+                pageData.reviews.forEach { seen.add("review:" + it.id) }
+                if (seen.size == count) throw ServerException.InvalidResponse()
+                page++
+            }
+            marks = collectedMarks.distinctBy { it.id }
+            reviews = collectedReviews.distinctBy { it.id }
+        }
+        if (generation != archiveGeneration || _state.value.archiveOwner != target ||
+            (!target.isDevice && (activeServer !== server || _state.value.connectedAccount != account))
+        ) throw CancellationException()
+        val resolvedRevision = when (val lb = _state.value.resolveBookByStableId(target.stableId)) {
+            is LibraryBookItem.Device -> lb.book.contentRevision
+            is LibraryBookItem.Server -> lb.book.revisionId.orEmpty()
+            null -> ""
+        }
+        val revisionId = resolvedRevision.ifBlank { marks.firstNotNullOfOrNull { it.revisionId }.orEmpty() }
+        currentCoroutineContext().ensureActive()
+        notesCache.put(target, CachedNotes(marks, reviews, revisionId))
+        _state.update {
+            it.copy(
+                archiveBookMarks = marks,
+                archiveBookReviews = reviews,
+                archiveBookNotesRevisionId = revisionId,
+                archiveBookNotesLoading = false,
+                archiveBookNotesError = null,
+            )
+        }
+    }
+
+    private fun mutateArchiveNotes(
+        target: app.bookdock.android.model.BookArchiveTarget,
+        onCommitted: (() -> Unit)? = null,
+        write: suspend (BookDockServer?) -> Unit,
+    ) {
+        if (_state.value.archiveOwner != target || _state.value.archiveBookNotesBusy) return
+        val generation = archiveGeneration
+        val server = activeServer
+        notesCache.remove(target)
+        archiveBookNotesJob?.cancel()
+        _state.update { it.copy(archiveBookNotesBusy = true, archiveBookNotesMutationError = null) }
+        scope.launch {
+            try {
+                val failure = try {
+                    write(server)
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    e
+                }
+                if (generation != archiveGeneration || (!target.isDevice && server !== activeServer)) return@launch
+                if (failure == null) onCommitted?.invoke()
+                lastDeviceArchiveAllBooks = emptyList()
+                listCache.clear()
+                loadArchiveBookNotes(target)
+                if (failure == null) refreshArchiveHome(allowDisk = false)
+                if (failure != null) {
+                    val message = failure.message ?: localizedContext.getString(R.string.archive_save_failed)
+                    _state.update { it.copy(archiveBookNotesMutationError = message) }
+                    showToast(message)
+                }
+            } finally {
+                if (generation == archiveGeneration) _state.update { it.copy(archiveBookNotesBusy = false) }
+            }
+        }
+    }
+
+    fun deleteArchiveBookMarks(
+        target: app.bookdock.android.model.BookArchiveTarget,
+        marks: List<app.bookdock.android.model.ReaderMark>,
+        onCommitted: (() -> Unit)? = null,
+    ) {
+        val ids = _state.value.archiveBookMarks.mapTo(mutableSetOf()) { it.id }
+        if (marks.isEmpty() || marks.any { it.id !in ids }) return
+        mutateArchiveNotes(target, onCommitted) { server ->
+            if (target.isDevice) {
+                withContext(Dispatchers.IO) {
+                    val records = app.bookdock.android.data.device.DeviceReadingRecords(vault, target.bookId)
+                    if (marks.size == 1) records.deleteWithUndo(marks.first().id)
+                    else records.batchDeleteWithUndo(marks.map { it.id })
+                }
+            } else {
+                checkNotNull(server)
+                for (mark in marks) {
+                    if (server !== activeServer) throw CancellationException()
+                    server.deleteMark(mark.id)
+                }
+            }
+        }
+    }
+
+    fun editArchiveBookMark(mark: app.bookdock.android.model.ReaderMark, target: app.bookdock.android.model.BookArchiveTarget) {
+        if (_state.value.archiveBookMarks.none { it.id == mark.id }) return
+        mutateArchiveNotes(target) { server ->
+            if (target.isDevice) {
+                withContext(Dispatchers.IO) {
+                    app.bookdock.android.data.device.DeviceReadingRecords(vault, target.bookId).edit(mark)
+                }
+            } else checkNotNull(server).editMark(mark)
+        }
+    }
+
+    fun deleteArchiveBookReview(reviewId: String, target: app.bookdock.android.model.BookArchiveTarget) {
+        if (_state.value.archiveBookReviews.none { it.id == reviewId && it.canDelete }) return
+        mutateArchiveNotes(target) { server -> checkNotNull(server).deleteReview(reviewId) }
+    }
+
+    fun archiveNoteSortInitial() = prefs.loadNoteSort()
+
+    fun saveArchiveNoteSort(sort: app.bookdock.android.model.BookNoteSort) {
+        prefs.saveNoteSort(sort)
+    }
+
+    internal fun archiveIdeaImages(target: app.bookdock.android.model.BookArchiveTarget): app.bookdock.android.ui.reader.IdeaImages {
+        val directory = if (target.isDevice) {
+            vault.imageDirectory(target.bookId)
+        } else {
+            val acc = _state.value.connectedAccount ?: activeServer?.account
+            val bookKey = if (acc != null) {
+                ReadingContent.Server(acc, target.bookId, null, "", "personal", "epub").bookKey
+            } else {
+                "reader.server.archive.${target.bookId}"
+            }
+            remoteStore.imageDirectory(bookKey)
+        }
+        return app.bookdock.android.ui.reader.IdeaImages(directory) { activeServer }
+    }
+
+    fun setBookSummaryCards(
+        order: List<app.bookdock.android.model.BookSummaryCard>,
+        enabled: Set<app.bookdock.android.model.BookSummaryCard>,
+    ) {
+        val normalizedOrder = (order + app.bookdock.android.model.BookSummaryCard.DEFAULT_ORDER).distinct()
+        val safeEnabled = enabled.ifEmpty { app.bookdock.android.model.BookSummaryCard.DEFAULTS }
+        prefs.saveBookSummaryCardOrder(normalizedOrder)
+        prefs.saveEnabledBookSummaryCards(safeEnabled)
+        _state.update { it.copy(bookSummaryCardOrder = normalizedOrder, enabledBookSummaryCards = safeEnabled) }
+    }
+
+    fun resetBookSummaryCards() {
+        setBookSummaryCards(
+            app.bookdock.android.model.BookSummaryCard.DEFAULT_ORDER,
+            app.bookdock.android.model.BookSummaryCard.DEFAULTS,
+        )
+    }
+
+    fun loadMoreArchiveBookSessions(target: app.bookdock.android.model.BookArchiveTarget) {
+        val detail = _state.value.archiveBookDetail
+        if (_state.value.archiveOwner != target || target.isDevice || detail == null || detail.bookId != target.bookId || !detail.sessionsHasMore) return
+        val cursor = detail.nextSessionCursor ?: return
+        if (_state.value.archiveBookSessionsLoadingMore) return
+        val server = activeServer ?: return
+        val account = _state.value.connectedAccount ?: return
+        val showHidden = _state.value.showsHiddenBooks
+        _state.update { it.copy(archiveBookSessionsLoadingMore = true) }
+        archivePageJob = scope.launch {
+            try {
+                val page = server.readingBookSessionsPage(target.bookId, cursor = cursor, limit = 50, showHidden = showHidden)
+                if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                if (page.dataVersion != detail.dataVersion) {
+                    loadArchiveDataDetail(target, _state.value.resolveBookByStableId(target.stableId))
+                    return@launch
+                }
+                if (page.nextCursor == cursor) throw ServerException.InvalidResponse()
+                _state.update { st ->
+                    val current = st.archiveBookDetail
+                    if (st.archiveOwner != target || current?.nextSessionCursor != cursor) st
+                    else {
+                        val merged = (current.sessions + page.items).distinctBy { it.id }
+                        st.copy(
+                            archiveBookDetail = current.copy(
+                                sessions = merged,
+                                nextSessionCursor = page.nextCursor,
+                                sessionsHasMore = page.hasMore,
+                            ),
+                            archiveBookSessionsLoadingMore = false,
+                        )
+                    }
+                }
+                _state.value.archiveBookDetail?.takeIf { _state.value.archiveOwner == target }?.let { bookCache.put(target, it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(archiveBookSessionsLoadingMore = false) }
+                showToast(e.message ?: localizedContext.getString(R.string.archive_load_failed))
+            }
+        }
+    }
+
+    suspend fun updateArchiveSession(
+        target: app.bookdock.android.model.BookArchiveTarget,
+        libraryBook: LibraryBookItem?,
+        session: app.bookdock.android.model.ReadingSession,
+        date: String,
+        durationMinutes: Int,
+    ): Result<Unit> = try {
+        check(_state.value.archiveOwner == target)
+        val safeSec = (durationMinutes * 60).coerceIn(60, 24 * 3600)
+        if (target.isDevice) {
+            withContext(Dispatchers.IO) {
+                val updated = if (session.startedAt != null) {
+                    val zone = runCatching { java.time.ZoneId.of(session.timezone) }.getOrDefault(java.time.ZoneId.systemDefault())
+                    val oldZdt = java.time.Instant.ofEpochMilli(session.startedAt).atZone(zone)
+                    val newStartMs = java.time.LocalDate.parse(date).atTime(oldZdt.toLocalTime()).atZone(zone).toInstant().toEpochMilli()
+                    val newEndMs = newStartMs + safeSec * 1000L
+                    session.copy(
+                        date = date,
+                        durationSeconds = safeSec,
+                        startedAt = newStartMs,
+                        endedAt = newEndMs,
+                        fragments = listOf(app.bookdock.android.model.ReadingTimeFragment(newStartMs, newEndMs)),
+                    )
+                } else {
+                    session.copy(date = date, durationSeconds = safeSec, fragments = emptyList(), endedAt = null)
+                }
+                vault.saveReadingSession(updated)
+            }
+        } else {
+            val server = activeServer ?: throw IllegalStateException(localizedContext.getString(R.string.archive_load_failed))
+            server.updateReadingSession(session.id, safeSec, date)
+        }
+        loadArchiveDataDetail(target, libraryBook)
+        refreshArchive()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    suspend fun updateArchiveCompletionDate(
+        target: app.bookdock.android.model.BookArchiveTarget,
+        libraryBook: LibraryBookItem?,
+        completion: app.bookdock.android.model.ReadingCompletion,
+        completedAtMs: Long,
+    ): Result<Unit> = try {
+        check(_state.value.archiveOwner == target)
+        if (target.isDevice) {
+            withContext(Dispatchers.IO) {
+                vault.saveReadingCompletion(completion.copy(completedAt = completedAtMs))
+            }
+        } else {
+            val server = activeServer ?: throw IllegalStateException(localizedContext.getString(R.string.archive_load_failed))
+            server.updateReadingCompletion(completion.id, completedAtMs)
+        }
+        loadArchiveDataDetail(target, libraryBook)
+        refreshArchive()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /** Clears archive data in scope (time / notes / all); returns whether any archive data remains. */
+    suspend fun clearArchiveData(
+        target: app.bookdock.android.model.BookArchiveTarget,
+        scope: String,
+    ): Result<Boolean> = try {
+        require(scope in setOf("notes", "time", "all"))
+        check(_state.value.archiveOwner == target)
+        val generation = archiveGeneration
+        val account = _state.value.connectedAccount
+        val server = activeServer
+        val key = if (target.isDevice) "reader.device." + target.bookId
+            else "reader.server." + requireNotNull(account).scopeKey + "." + target.bookId
+        val lock = if (target.isDevice) timerSettlement else timerUploads
+        val remaining = lock.withLock {
+            check(generation == archiveGeneration)
+            withContext(kotlinx.coroutines.NonCancellable) {
+                val remains = if (target.isDevice) {
+                    withContext(Dispatchers.IO) { vault.clearBookArchive(target.bookId, scope) }
+                } else {
+                    check(server != null && server === activeServer && account == _state.value.connectedAccount)
+                    server.deleteBookArchive(target.bookId, scope)
+                }
+                if (scope != "notes") {
+                    if (readingTimerContent?.bookKey == key) {
+                        releaseTimerClaim()
+                        readingTimer.loadDraft(null)
+                        readingTimerContent = null
+                    }
+                    val drafts = loadStoredTimerDrafts()
+                    drafts.values.removeAll { it.key == key }
+                    saveStoredTimerDrafts(drafts)
+                    if (!target.isDevice && account != null) {
+                        val pending = app.bookdock.android.reader.decodePendingServerSessions(prefs.loadPendingSessionUploadsJson())
+                        pending.removeAll { it.belongsTo(account) && it.session.bookId == target.bookId }
+                        prefs.savePendingSessionUploadsJson(app.bookdock.android.reader.encodePendingServerSessions(pending))
+                    }
+                }
+                remains
+            }
+        }
+        if (!target.isDevice && (server !== activeServer || account != _state.value.connectedAccount)) throw CancellationException()
+        if (generation != archiveGeneration) throw CancellationException()
+        resetArchiveDetail()
+        lastDeviceArchiveAllBooks = emptyList()
+        refreshArchive()
+        Result.success(remaining)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    fun openBookAtCfi(item: LibraryBookItem, cfi: String) {
+        openBook(item, overrideCfi = cfi)
+    }
+
+    suspend fun addRetroactiveReadingTime(
+        item: LibraryBookItem,
+        date: String,
+        durationMinutes: Int,
+        finished: Boolean,
+    ): Result<Unit> {
+        val durationSeconds = durationMinutes.coerceIn(1, 1440) * 60
+        val session = app.bookdock.android.model.ReadingSession(
+            id = java.util.UUID.randomUUID().toString(),
+            bookId = when (item) {
+                is LibraryBookItem.Device -> item.book.id
+                is LibraryBookItem.Server -> item.book.id
+            },
+            source = "retroactive",
+            date = date,
+            durationSeconds = durationSeconds,
+            timezone = java.time.ZoneId.systemDefault().id,
+            revisionId = when (item) {
+                is LibraryBookItem.Device -> item.book.contentRevision
+                is LibraryBookItem.Server -> item.book.revisionId
+            },
+        )
+        return try {
+            when (item) {
+                is LibraryBookItem.Device -> withContext(Dispatchers.IO) {
+                    vault.saveReadingSession(session)
+                    if (finished) {
+                        val completedAt = runCatching {
+                            java.time.LocalDate.parse(date)
+                                .atStartOfDay(java.time.ZoneId.systemDefault())
+                                .plusHours(12)
+                                .toInstant()
+                                .toEpochMilli()
+                        }.getOrDefault(System.currentTimeMillis())
+                        vault.saveReadingCompletion(
+                            app.bookdock.android.model.ReadingCompletion(
+                                id = java.util.UUID.randomUUID().toString(),
+                                bookId = item.book.id,
+                                completedAt = completedAt,
+                            ),
+                        )
+                    }
+                }
+                is LibraryBookItem.Server -> {
+                    val server = activeServer ?: return Result.failure(ServerException.InvalidAddress())
+                    val account = _state.value.connectedAccount ?: return Result.failure(ServerException.InvalidAddress())
+                    server.addReadingSession(session, expectedUserId = account.userId, finished = finished)
+                }
+            }
+            if (finished) setReadStatus(item, app.bookdock.android.model.ReaderReadStatus.FINISHED)
+            _state.value.archiveOwner?.takeIf { it.stableId == item.stableId }?.let { loadArchiveDataDetail(it, item) }
+            refreshArchive()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteArchiveSession(item: LibraryBookItem, sessionId: String): Result<Unit> = try {
+        when (item) {
+            is LibraryBookItem.Device -> withContext(Dispatchers.IO) { vault.deleteReadingSession(item.book.id, sessionId) }
+            is LibraryBookItem.Server -> {
+                val server = activeServer ?: return Result.failure(ServerException.InvalidAddress())
+                server.deleteReadingSession(sessionId)
+            }
+        }
+        _state.value.archiveOwner?.takeIf { it.stableId == item.stableId }?.let { loadArchiveDataDetail(it, item) }
+        refreshArchive()
+        Result.success(Unit)
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    suspend fun addArchiveCompletion(item: LibraryBookItem, completedAtMs: Long): Result<Unit> = try {
+        when (item) {
+            is LibraryBookItem.Device -> withContext(Dispatchers.IO) {
+                vault.saveReadingCompletion(
+                    app.bookdock.android.model.ReadingCompletion(
+                        id = java.util.UUID.randomUUID().toString(),
+                        bookId = item.book.id,
+                        completedAt = completedAtMs,
+                    ),
+                )
+            }
+            is LibraryBookItem.Server -> {
+                val server = activeServer ?: return Result.failure(ServerException.InvalidAddress())
+                server.addReadingCompletion(item.book.id, completedAtMs)
+            }
+        }
+        _state.value.archiveOwner?.takeIf { it.stableId == item.stableId }?.let { loadArchiveDataDetail(it, item) }
+        refreshArchive()
+        Result.success(Unit)
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    suspend fun deleteArchiveCompletion(item: LibraryBookItem, completionId: String): Result<Unit> = try {
+        when (item) {
+            is LibraryBookItem.Device -> withContext(Dispatchers.IO) { vault.deleteReadingCompletion(item.book.id, completionId) }
+            is LibraryBookItem.Server -> {
+                val server = activeServer ?: return Result.failure(ServerException.InvalidAddress())
+                server.deleteReadingCompletion(completionId)
+            }
+        }
+        _state.value.archiveOwner?.takeIf { it.stableId == item.stableId }?.let { loadArchiveDataDetail(it, item) }
+        refreshArchive()
+        Result.success(Unit)
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     fun onAppForegrounded() {
         appForegrounded = true
+        nextUploadRetryAtMs = 0L
+        ensureTimerLoop()
+        if (rootTab == RootTab.ARCHIVE) refreshArchive()
         scheduleReaderWarmup()
         val server = activeServer ?: return
         val account = _state.value.connectedAccount ?: return
@@ -4281,6 +5946,8 @@ class AppViewModel(context: Context) {
 
     fun onAppBackgrounded() {
         appForegrounded = false
+        timerBody.discardJump()
+        pauseAndFlushReadingTimer()
         stopReaderWarmup()
         readerRevalidation?.cancel()
         visibleRefreshJob?.cancel()
@@ -4642,6 +6309,24 @@ class AppViewModel(context: Context) {
     }
 
     // --- Cover & Avatar Loading ---
+
+    internal suspend fun loadArchiveCover(
+        stat: app.bookdock.android.model.ArchiveBookStat,
+        item: LibraryBookItem?,
+        scopeKey: String?,
+    ): ByteArray? {
+        if (scopeKey != _state.value.connectedAccount?.scopeKey) return null
+        if (item != null) loadCoverBytes(item)?.let { return it }
+        if (stat.isDevice || scopeKey == null) return null
+        val server = activeServer ?: return null
+        if (server.account?.scopeKey != scopeKey) return null
+        val key = "archive:" + scopeKey + ":" + stat.bookId + ":" + (stat.coverKey ?: stat.coverUrl.orEmpty())
+        coverCache.get(key)?.let { return it }
+        val bytes = server.fetchArchiveCover(stat.bookId, stat.coverUrl.takeIf { stat.coverKey == null })
+        if (server !== activeServer) return null
+        if (bytes != null) coverCache.put(key, bytes)
+        return bytes
+    }
 
     fun peekCoverBytes(item: LibraryBookItem): ByteArray? =
         coverCache.get(item.coverIdentity(_state.value.connectedAccount?.scopeKey))

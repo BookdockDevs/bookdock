@@ -8,7 +8,13 @@ import app.bookdock.android.model.DeletedReaderMark
 import app.bookdock.android.model.DeviceBook
 import app.bookdock.android.model.DeviceBookMetadata
 import app.bookdock.android.model.ReaderMark
+import app.bookdock.android.model.ReadingCompletion
 import app.bookdock.android.model.ReadingProgress
+import app.bookdock.android.model.ReadingSession
+import app.bookdock.android.model.decodeCoverageJson
+import app.bookdock.android.model.decodeFragmentsJson
+import app.bookdock.android.model.encodeCoverageJson
+import app.bookdock.android.model.encodeFragmentsJson
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -502,6 +508,19 @@ class DeviceVaultDatabase private constructor(
         }
     }
 
+    fun listAllMarkCounts(): Map<String, DeviceReadingStatistics.MarkCounts> = synchronized(lock) {
+        val result = mutableMapOf<String, DeviceReadingStatistics.MarkCounts>()
+        helper.readableDatabase.rawQuery("SELECT book_id, payload FROM device_marks", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val mark = JSONObject(cursor.getString(1))
+                val type = app.bookdock.android.model.ReaderMarkType.fromRaw(mark.optString("type")) ?: continue
+                result.getOrPut(cursor.getString(0)) { DeviceReadingStatistics.MarkCounts() }
+                    .add(type, mark.optLong("createdAt"))
+            }
+        }
+        result
+    }
+
     fun listMarks(bookId: String): List<ReaderMark> = synchronized(lock) {
         val db = helper.readableDatabase
         val result = mutableListOf<ReaderMark>()
@@ -575,6 +594,142 @@ class DeviceVaultDatabase private constructor(
                 db.insertOrThrow("device_deleted_marks", null, values)
             }
             db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun listReadingSessions(bookId: String? = null): List<ReadingSession> = synchronized(lock) {
+        val db = helper.readableDatabase
+        val result = mutableListOf<ReadingSession>()
+        val sql = if (bookId != null) {
+            "SELECT book_id, id, source, date, started_at, ended_at, duration_seconds, timezone, revision_id, start_cfi, end_cfi, start_fraction, end_fraction, fragments_json, coverage_json, created_at FROM device_reading_sessions WHERE book_id = ? ORDER BY date DESC, COALESCE(started_at, created_at) DESC, id DESC"
+        } else {
+            "SELECT book_id, id, source, date, started_at, ended_at, duration_seconds, timezone, revision_id, start_cfi, end_cfi, start_fraction, end_fraction, fragments_json, coverage_json, created_at FROM device_reading_sessions ORDER BY date DESC, COALESCE(started_at, created_at) DESC, id DESC"
+        }
+        val args = if (bookId != null) arrayOf(bookId) else null
+        db.rawQuery(sql, args).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    ReadingSession(
+                        bookId = cursor.getString(0),
+                        id = cursor.getString(1),
+                        source = cursor.getString(2),
+                        date = cursor.getString(3),
+                        startedAt = if (cursor.isNull(4)) null else cursor.getLong(4),
+                        endedAt = if (cursor.isNull(5)) null else cursor.getLong(5),
+                        durationSeconds = cursor.getInt(6),
+                        timezone = cursor.getString(7),
+                        revisionId = if (cursor.isNull(8)) null else cursor.getString(8),
+                        startCfi = if (cursor.isNull(9)) null else cursor.getString(9),
+                        endCfi = if (cursor.isNull(10)) null else cursor.getString(10),
+                        startFraction = if (cursor.isNull(11)) null else cursor.getDouble(11),
+                        endFraction = if (cursor.isNull(12)) null else cursor.getDouble(12),
+                        fragments = decodeFragmentsJson(if (cursor.isNull(13)) null else cursor.getString(13)),
+                        coverage = decodeCoverageJson(if (cursor.isNull(14)) null else cursor.getString(14)),
+                        createdAtMs = cursor.getLong(15),
+                    ),
+                )
+            }
+        }
+        result
+    }
+
+    fun saveReadingSession(session: ReadingSession) = synchronized(lock) {
+        val db = helper.writableDatabase
+        val values = ContentValues().apply {
+            put("book_id", session.bookId)
+            put("id", session.id)
+            put("source", session.source)
+            put("date", session.date)
+            if (session.startedAt != null) put("started_at", session.startedAt) else putNull("started_at")
+            if (session.endedAt != null) put("ended_at", session.endedAt) else putNull("ended_at")
+            put("duration_seconds", session.durationSeconds)
+            put("timezone", session.timezone)
+            if (session.revisionId != null) put("revision_id", session.revisionId) else putNull("revision_id")
+            if (session.startCfi != null) put("start_cfi", session.startCfi) else putNull("start_cfi")
+            if (session.endCfi != null) put("end_cfi", session.endCfi) else putNull("end_cfi")
+            if (session.startFraction != null) put("start_fraction", session.startFraction) else putNull("start_fraction")
+            if (session.endFraction != null) put("end_fraction", session.endFraction) else putNull("end_fraction")
+            put("fragments_json", encodeFragmentsJson(session.fragments))
+            put("coverage_json", encodeCoverageJson(session.coverage))
+            put("created_at", session.createdAtMs)
+        }
+        db.insertWithOnConflict("device_reading_sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun deleteReadingSession(bookId: String, sessionId: String) = synchronized(lock) {
+        helper.writableDatabase.delete(
+            "device_reading_sessions",
+            "book_id = ? AND id = ?",
+            arrayOf(bookId, sessionId),
+        )
+    }
+
+    fun listReadingCompletions(bookId: String? = null): List<ReadingCompletion> = synchronized(lock) {
+        val db = helper.readableDatabase
+        val result = mutableListOf<ReadingCompletion>()
+        val sql = if (bookId != null) {
+            "SELECT book_id, id, completed_at, created_at FROM device_reading_completions WHERE book_id = ? ORDER BY completed_at DESC, id DESC"
+        } else {
+            "SELECT book_id, id, completed_at, created_at FROM device_reading_completions ORDER BY completed_at DESC, id DESC"
+        }
+        val args = if (bookId != null) arrayOf(bookId) else null
+        db.rawQuery(sql, args).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    ReadingCompletion(
+                        bookId = cursor.getString(0),
+                        id = cursor.getString(1),
+                        completedAt = cursor.getLong(2),
+                        createdAt = cursor.getLong(3),
+                    ),
+                )
+            }
+        }
+        result
+    }
+
+    fun saveReadingCompletion(completion: ReadingCompletion) = synchronized(lock) {
+        val values = ContentValues().apply {
+            put("book_id", completion.bookId)
+            put("id", completion.id)
+            put("completed_at", completion.completedAt)
+            put("created_at", completion.createdAt)
+        }
+        helper.writableDatabase.insertWithOnConflict(
+            "device_reading_completions",
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    fun deleteReadingCompletion(bookId: String, completionId: String) = synchronized(lock) {
+        helper.writableDatabase.delete(
+            "device_reading_completions",
+            "book_id = ? AND id = ?",
+            arrayOf(bookId, completionId),
+        )
+    }
+
+    fun clearBookArchive(bookId: String, scope: String): Boolean = synchronized(lock) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            if (scope != "notes") {
+                db.delete("device_reading_sessions", "book_id = ?", arrayOf(bookId))
+                db.delete("device_reading_completions", "book_id = ?", arrayOf(bookId))
+            }
+            if (scope != "time") {
+                db.delete("device_marks", "book_id = ?", arrayOf(bookId))
+                db.delete("device_deleted_marks", "book_id = ?", arrayOf(bookId))
+            }
+            val remaining = listOf("device_marks", "device_reading_sessions", "device_reading_completions").any { table ->
+                db.rawQuery("SELECT 1 FROM $table WHERE book_id = ? LIMIT 1", arrayOf(bookId)).use { it.moveToFirst() }
+            }
+            db.setTransactionSuccessful()
+            remaining
         } finally {
             db.endTransaction()
         }
@@ -739,12 +894,59 @@ internal class VaultSqliteHelper(context: Context, databaseName: String = "Devic
             """.trimIndent()
         )
         createAnnotationTables(db)
+        createArchiveTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createAnnotationTables(db)
         }
+        if (oldVersion < 3) {
+            createArchiveTables(db)
+        }
+    }
+
+    private fun createArchiveTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS device_reading_sessions (
+                book_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                source TEXT NOT NULL,
+                date TEXT NOT NULL,
+                started_at INTEGER,
+                ended_at INTEGER,
+                duration_seconds INTEGER NOT NULL,
+                timezone TEXT NOT NULL,
+                revision_id TEXT,
+                start_cfi TEXT,
+                end_cfi TEXT,
+                start_fraction REAL,
+                end_fraction REAL,
+                fragments_json TEXT,
+                coverage_json TEXT,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (book_id, id)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS idx_device_reading_sessions_date
+            ON device_reading_sessions (date, book_id)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS device_reading_completions (
+                book_id TEXT NOT NULL,
+                id TEXT NOT NULL,
+                completed_at INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (book_id, id)
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createAnnotationTables(db: SQLiteDatabase) {
@@ -774,6 +976,6 @@ internal class VaultSqliteHelper(context: Context, databaseName: String = "Devic
     }
 
     companion object {
-        const val DATABASE_VERSION = 2
+        const val DATABASE_VERSION = 3
     }
 }

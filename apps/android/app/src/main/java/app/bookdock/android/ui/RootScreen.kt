@@ -1,5 +1,6 @@
 package app.bookdock.android.ui
 
+import androidx.compose.foundation.layout.width
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -32,8 +33,14 @@ import dev.chrisbanes.haze.rememberHazeState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
+import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Settings
+import app.bookdock.android.ui.archive.ArchiveBooksListScreen
+import app.bookdock.android.ui.archive.ArchiveScreen
+import app.bookdock.android.ui.archive.ArchiveStatsDetailScreen
+import app.bookdock.android.ui.archive.BookArchiveScreen
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -92,11 +99,15 @@ import app.bookdock.android.ui.theme.BookdockTheme
 
 internal enum class RootTab(val route: String) {
     LIBRARY("library"),
+    ARCHIVE("archive"),
     SETTINGS("settings"),
 }
 
 private const val ROUTE_STORAGE = "storage"
 private const val ROUTE_BOOK_DETAIL = "book_detail"
+private const val ROUTE_BOOK_ARCHIVE = "book_archive"
+private const val ROUTE_ARCHIVE_STATS = "archive_stats"
+private const val ROUTE_ARCHIVE_BOOKS = "archive_books"
 
 // Keep the projection alive across tabs, without keying it on unrelated settings or sync status.
 @Composable
@@ -126,15 +137,25 @@ fun RootScreen(
     val showLibrary = libraryActive || visibleEntries.any { it.destination.route == RootTab.LIBRARY.route }
     val focusManager = LocalFocusManager.current
     val selectedTab = when (currentRoute) {
+        RootTab.ARCHIVE.route, ROUTE_ARCHIVE_STATS, ROUTE_ARCHIVE_BOOKS -> RootTab.ARCHIVE
         RootTab.SETTINGS.route, ROUTE_STORAGE -> RootTab.SETTINGS
         else -> RootTab.LIBRARY
     }
-    val showBottomBar = currentRoute == RootTab.LIBRARY.route || currentRoute == RootTab.SETTINGS.route
+    val showBottomBar = currentRoute == RootTab.LIBRARY.route ||
+        currentRoute == RootTab.ARCHIVE.route ||
+        currentRoute == RootTab.SETTINGS.route
     val hazeState = rememberHazeState()
     val contextMenuHazeState = rememberHazeState()
     val contextMenuController = remember { BookdockContextMenuController() }
     var showConnectSheet by rememberSaveable { mutableStateOf(false) }
+    var archiveTarget by rememberSaveable { mutableStateOf<app.bookdock.android.model.BookArchiveTarget?>(null) }
     var organizing by remember(state.directorySession, state.sourceFilter, state.viewingTrash) { mutableStateOf<Pair<String, DirectoryKind>?>(null) }
+    val archiveCover: app.bookdock.android.ui.archive.ArchiveCover = { stat, book, modifier ->
+        app.bookdock.android.ui.archive.ArchiveCoverImage(
+            stat, book, modifier, state.connectedAccount?.scopeKey,
+            viewModel::peekCoverBytes, viewModel::loadArchiveCover,
+        )
+    }
     val shelfMenu = rememberShelfMenu(viewModel, state.directorySession)
     organizing?.let { (id, kind) ->
         val initial = remember(id) { state.deviceCatalogSnapshot.membership[id] ?: DeviceCatalogMembership() }
@@ -151,7 +172,7 @@ fun RootScreen(
     LaunchedEffect(state.detailBookId) {
         val hasDetail = state.detailBookId != null
         val onDetailRoute = navController.currentDestination?.route == ROUTE_BOOK_DETAIL
-        if (hasDetail && !onDetailRoute) {
+        if (hasDetail && !onDetailRoute && currentRoute != ROUTE_BOOK_ARCHIVE) {
             navController.navigate(ROUTE_BOOK_DETAIL) {
                 launchSingleTop = true
             }
@@ -263,7 +284,9 @@ fun RootScreen(
                     modifier = Modifier.fillMaxSize(),
                     enterTransition = {
                         val target = targetState.destination.route
-                        if (target == ROUTE_STORAGE || target == ROUTE_BOOK_DETAIL) {
+                        if (target == ROUTE_STORAGE || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
+                            target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
+                        ) {
                             slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(200))
                         } else {
                             fadeIn(tween(150))
@@ -271,7 +294,9 @@ fun RootScreen(
                     },
                     exitTransition = {
                         val target = targetState.destination.route
-                        if (target == ROUTE_STORAGE || target == ROUTE_BOOK_DETAIL) {
+                        if (target == ROUTE_STORAGE || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
+                            target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
+                        ) {
                             slideOutHorizontally(tween(240)) { -it / 6 } + fadeOut(tween(180))
                         } else {
                             fadeOut(tween(150))
@@ -279,7 +304,9 @@ fun RootScreen(
                     },
                     popEnterTransition = {
                         val initial = initialState.destination.route
-                        if (initial == ROUTE_STORAGE || initial == ROUTE_BOOK_DETAIL) {
+                        if (initial == ROUTE_STORAGE || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
+                            initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
+                        ) {
                             slideInHorizontally(tween(240)) { -it / 6 } + fadeIn(tween(180))
                         } else {
                             fadeIn(tween(150))
@@ -287,7 +314,9 @@ fun RootScreen(
                     },
                     popExitTransition = {
                         val initial = initialState.destination.route
-                        if (initial == ROUTE_STORAGE || initial == ROUTE_BOOK_DETAIL) {
+                        if (initial == ROUTE_STORAGE || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
+                            initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
+                        ) {
                             slideOutHorizontally(tween(240)) { it / 4 } + fadeOut(tween(180))
                         } else {
                             fadeOut(tween(150))
@@ -296,6 +325,192 @@ fun RootScreen(
                 ) {
                     // The retained grid below the host supplies this destination.
                     composable(RootTab.LIBRARY.route) {}
+
+                    composable(RootTab.ARCHIVE.route) {
+                        var trash by remember(state.directorySession) { mutableStateOf<LibraryBookItem?>(null) }
+                        var upload by remember(state.directorySession) { mutableStateOf<LibraryBookItem.Device?>(null) }
+                        trash?.let { app.bookdock.android.ui.library.BookTrashConfirmation(it, viewModel::moveBookToTrash) { trash = null } }
+                        upload?.let { app.bookdock.android.ui.library.BookUploadConfirmation(it, { id -> viewModel.migrateDeviceBook(id) }) { upload = null } }
+                        ArchiveScreen(
+                            state = state,
+                            cover = archiveCover,
+                            resolveBook = { stat ->
+                                state.resolveBookByStableId((if (stat.isDevice) "device:" else "server:") + stat.bookId)
+                            },
+                            onRefresh = viewModel::refreshArchive,
+                            onSaveGoals = viewModel::saveReadingGoals,
+                            onSetModuleOrder = viewModel::setArchiveModuleOrder,
+                            onToggleModuleVisibility = viewModel::toggleArchiveModuleVisibility,
+                            readingNowCard = { item ->
+                                val identity = item.coverIdentity(state.connectedAccount?.scopeKey)
+                                val personal = item !is LibraryBookItem.Server || item.book.sharedLibraryId == null
+                                val transfer = (item as? LibraryBookItem.Device)?.let { state.activeUploadFor(it.book.id) }
+                                app.bookdock.android.ui.library.BookGridCard(
+                                    item = item, coverIdentity = identity, displayMode = state.coverDisplayMode,
+                                    modifier = Modifier.width(236.dp),
+                                    isHighlighted = false, isDownloading = item is LibraryBookItem.Server && item.book.id in state.downloadingBookIds,
+                                    canOrganize = personal, canUploadToServer = state.allowsServerUpload && transfer == null,
+                                    peekCover = viewModel::peekCoverBytes, loadCover = viewModel::loadCoverBytes,
+                                    onOpen = { viewModel.openBook(item) }, onOpenDetail = { viewModel.openBookDetail(item) },
+                                    onOrganize = if (item is LibraryBookItem.Device) ({ kind -> organizing = item.book.id to kind }) else null,
+                                    shelfMenu = if (personal) shelfMenu else null,
+                                    onTogglePin = if (personal) ({ viewModel.toggleBookPinned(item) }) else null,
+                                    onToggleHide = if (personal) ({ viewModel.toggleBookHidden(item) }) else null,
+                                    onMoveToTrash = if (personal) ({ trash = item }) else null,
+                                    onDownload = if (item is LibraryBookItem.Server) ({ viewModel.downloadServerBook(item.book) }) else null,
+                                    onRemoveDownload = if (item is LibraryBookItem.Server) ({ viewModel.removeServerDownload(item.book) }) else null,
+                                    onUploadToServer = if (item is LibraryBookItem.Device) ({ upload = item }) else null,
+                                    compactCard = { bytes -> app.bookdock.android.ui.archive.ArchiveReadingNowCard(item, bytes, identity) },
+                                )
+                            },
+                            onOpenStatsDetail = {
+                                navController.navigate(ROUTE_ARCHIVE_STATS) { launchSingleTop = true }
+                            },
+                            onOpenAllBooks = {
+                                viewModel.resetArchiveBookQuery()
+                                navController.navigate(ROUTE_ARCHIVE_BOOKS) { launchSingleTop = true }
+                            },
+                            onOpenBookArchive = { book ->
+                                archiveTarget = app.bookdock.android.model.BookArchiveTarget.fromLibraryItem(book).copy(accountScope = state.connectedAccount?.scopeKey)
+                                navController.navigate(ROUTE_BOOK_ARCHIVE) { launchSingleTop = true }
+                            },
+                            onOpenArchiveStat = { stat ->
+                                archiveTarget = app.bookdock.android.model.BookArchiveTarget.fromStat(stat).copy(accountScope = state.connectedAccount?.scopeKey)
+                                navController.navigate(ROUTE_BOOK_ARCHIVE) { launchSingleTop = true }
+                            },
+                        )
+                    }
+
+                    composable(ROUTE_ARCHIVE_STATS) {
+                        LaunchedEffect(state.archiveStatsRevision) { viewModel.loadArchiveStats() }
+                        ArchiveStatsDetailScreen(
+                            cover = archiveCover,
+                            state = state,
+                            resolveBook = { stat ->
+                                state.resolveBookByStableId((if (stat.isDevice) "device:" else "server:") + stat.bookId)
+                            },
+                            onSelectRange = viewModel::setArchiveStatsRange,
+                            onSelectPeriodOffset = viewModel::setArchivePeriodOffset,
+                            onSaveSummaryCards = viewModel::setArchiveSummaryCards,
+                            onResetSummaryCards = viewModel::resetArchiveSummaryCards,
+                            onSetSummaryComparison = viewModel::setArchiveSummaryComparison,
+                            onSelectDay = viewModel::setArchiveSelectedDay,
+                            onRetryStats = viewModel::loadArchiveStats,
+                            onRetryComparison = viewModel::loadArchiveComparison,
+                            onOpenArchiveStat = { stat ->
+                                archiveTarget = app.bookdock.android.model.BookArchiveTarget.fromStat(stat).copy(accountScope = state.connectedAccount?.scopeKey)
+                                navController.navigate(ROUTE_BOOK_ARCHIVE) { launchSingleTop = true }
+                            },
+
+                            onOpenTagBooks = { tag ->
+                                viewModel.updateArchiveBookQuery(app.bookdock.android.model.ArchiveBookQuery(tag = tag), immediate = true)
+                                navController.navigate(ROUTE_ARCHIVE_BOOKS) { launchSingleTop = true }
+                            },
+                            onOpenBookArchive = { book ->
+                                archiveTarget = app.bookdock.android.model.BookArchiveTarget.fromLibraryItem(book).copy(accountScope = state.connectedAccount?.scopeKey)
+                                navController.navigate(ROUTE_BOOK_ARCHIVE) { launchSingleTop = true }
+                            },
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+
+                    composable(ROUTE_ARCHIVE_BOOKS) {
+                        ArchiveBooksListScreen(
+                            state = state,
+                            resolveBook = { stat ->
+                                state.resolveBookByStableId((if (stat.isDevice) "device:" else "server:") + stat.bookId)
+                            },
+                            cover = archiveCover,
+                            onQueryChange = { query -> viewModel.updateArchiveBookQuery(query) },
+                            onRefreshQuery = viewModel::refreshArchiveBooksList,
+                            onOpenBookArchive = { book ->
+                                archiveTarget = app.bookdock.android.model.BookArchiveTarget.fromLibraryItem(book).copy(accountScope = state.connectedAccount?.scopeKey)
+                                navController.navigate(ROUTE_BOOK_ARCHIVE) { launchSingleTop = true }
+                            },
+                            onOpenArchiveStat = { stat ->
+                                archiveTarget = app.bookdock.android.model.BookArchiveTarget.fromStat(stat).copy(accountScope = state.connectedAccount?.scopeKey)
+                                navController.navigate(ROUTE_BOOK_ARCHIVE) { launchSingleTop = true }
+                            },
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+
+                    composable(ROUTE_BOOK_ARCHIVE) {
+                        val target = archiveTarget?.takeIf {
+                            it.isDevice || (it.accountScope != null && it.accountScope == state.connectedAccount?.scopeKey)
+                        }
+                        if (target == null) {
+                            LaunchedEffect(Unit) {
+                                if (navController.currentDestination?.route == ROUTE_BOOK_ARCHIVE) navController.popBackStack()
+                            }
+                        } else {
+                            val loaded = state.archiveOwner == target
+                            val libraryBook = state.resolveBookByStableId(target.stableId)
+                            val imageStore = remember(target.stableId) { viewModel.archiveIdeaImages(target) }
+                            BookArchiveScreen(
+                                target = target,
+                                cover = archiveCover,
+                                entry = state.archiveBooks.firstOrNull { it.bookId == target.bookId && it.isDevice == target.isDevice }
+                                    ?: state.archiveListBooks.firstOrNull { it.bookId == target.bookId && it.isDevice == target.isDevice },
+                                onRead = { libraryBook?.let { viewModel.openBook(it) } },
+                                onDetail = if (libraryBook == null || state.detailBookId != null) null else ({
+                                    viewModel.openBookDetail(libraryBook)
+                                    navController.navigate(ROUTE_BOOK_DETAIL) { launchSingleTop = true }
+                                }),
+                                libraryBook = libraryBook,
+                                canMutateNotes = loaded && !state.archiveBookNotesLoading && state.archiveBookNotesError == null,
+                                canClearArchive = loaded && !state.archiveBookNotesBusy,
+                                imageStore = imageStore,
+                                initialNoteSort = remember { viewModel.archiveNoteSortInitial() },
+                                onSaveNoteSort = viewModel::saveArchiveNoteSort,
+                                detail = state.archiveBookDetail.takeIf { loaded },
+                                loading = !loaded || state.archiveBookDetailLoading,
+                                errorMessage = state.archiveBookDetailError.takeIf { loaded },
+                                onLoad = { viewModel.loadBookArchive(target, libraryBook) },
+                                onReloadDetail = { viewModel.loadBookArchive(target, libraryBook, force = true) },
+                                onAddTime = { date, mins, finished ->
+                                    if (libraryBook != null) viewModel.addRetroactiveReadingTime(libraryBook, date, mins, finished)
+                                    else Result.failure(IllegalStateException("Book not in library"))
+                                },
+                                onUpdateSession = { session, date, mins -> viewModel.updateArchiveSession(target, libraryBook, session, date, mins) },
+                                onDeleteSession = { sessionId ->
+                                    if (libraryBook != null) viewModel.deleteArchiveSession(libraryBook, sessionId)
+                                    else Result.failure(IllegalStateException("Book not in library"))
+                                },
+                                onAddCompletion = { completedAt ->
+                                    if (libraryBook != null) viewModel.addArchiveCompletion(libraryBook, completedAt)
+                                    else Result.failure(IllegalStateException("Book not in library"))
+                                },
+                                onDeleteCompletion = { completionId ->
+                                    if (libraryBook != null) viewModel.deleteArchiveCompletion(libraryBook, completionId)
+                                    else Result.failure(IllegalStateException("Book not in library"))
+                                },
+                                onUpdateCompletion = { completion, completedAtMs -> viewModel.updateArchiveCompletionDate(target, libraryBook, completion, completedAtMs) },
+                                bookCardOrder = state.bookSummaryCardOrder,
+                                enabledBookCards = state.enabledBookSummaryCards,
+                                onSaveBookCards = viewModel::setBookSummaryCards,
+                                onResetBookCards = viewModel::resetBookSummaryCards,
+                                sessionsLoadingMore = state.archiveBookSessionsLoadingMore,
+                                onLoadMoreSessions = { viewModel.loadMoreArchiveBookSessions(target) },
+                                onClearScope = { scope -> viewModel.clearArchiveData(target, scope) },
+                                marks = if (loaded) state.archiveBookMarks else emptyList(),
+                                reviews = if (loaded) state.archiveBookReviews else emptyList(),
+                                notesLoading = !loaded || state.archiveBookNotesLoading,
+                                notesError = state.archiveBookNotesError.takeIf { loaded },
+                                notesBusy = state.archiveBookNotesBusy,
+                                notesMutationError = state.archiveBookNotesMutationError,
+                                notesRevisionId = state.archiveBookNotesRevisionId,
+                                onRetryNotes = { viewModel.loadArchiveBookNotes(target) },
+                                onDeleteMarks = { marks -> viewModel.deleteArchiveBookMarks(target, marks) },
+                                onBatchDeleteMarks = { marks, done -> viewModel.deleteArchiveBookMarks(target, marks, done) },
+                                onSaveEditedMark = { mark -> viewModel.editArchiveBookMark(mark, target) },
+                                onDeleteReview = { review -> viewModel.deleteArchiveBookReview(review.id, target) },
+                                onOpenBookAtCfi = { cfi -> libraryBook?.let { viewModel.openBookAtCfi(it, cfi) } },
+                                onShowToast = viewModel::showToast,
+                                onBack = { navController.popBackStack() },
+                            )
+                        }
+                    }
 
                     composable(RootTab.SETTINGS.route) {
                         SettingsScreen(
@@ -437,6 +652,14 @@ fun RootScreen(
                                 shelfMenu = shelfMenu,
                                 onEditMetadata = if (canOrganize || (isSharedDetail && canManageShared)) {
                                     { showEditMetadata = true }
+                                } else null,
+                                onOpenArchive = if (!isSharedDetail || alreadyCollected) {
+                                    {
+                                        archiveTarget = app.bookdock.android.model.BookArchiveTarget.fromLibraryItem(detailItem).copy(accountScope = state.connectedAccount?.scopeKey)
+                                        navController.navigate(ROUTE_BOOK_ARCHIVE) {
+                                            launchSingleTop = true
+                                        }
+                                    }
                                 } else null,
                                 onExportBook = if (canRead) {
                                     {
@@ -763,6 +986,13 @@ fun RootScreen(
                         )
                     },
                     themeGeneration = state.readerThemeGeneration,
+                    automaticTimerEnabled = state.automaticReadingTimer,
+                    singleHandMode = state.readerSingleHandMode,
+                    portraitLock = state.readerPortraitLock,
+                    onAutomaticTimerChange = viewModel::setAutomaticReadingTimer,
+                    onSingleHandModeChange = viewModel::setReaderSingleHandMode,
+                    onPortraitLockChange = viewModel::setReaderPortraitLock,
+                    onTimerBodyVisibilityChange = viewModel::setReaderTimerBodyVisible,
                     deviceVault = viewModel.vault,
                     remoteStore = viewModel.remoteStore,
                     serverForSession = viewModel::currentServer,
@@ -891,6 +1121,11 @@ internal fun BookdockBottomBar(
                     } else {
                         Icons.AutoMirrored.Outlined.LibraryBooks
                     }
+                    RootTab.ARCHIVE -> if (selected) {
+                        Icons.Filled.Assessment
+                    } else {
+                        Icons.Outlined.Assessment
+                    }
                     RootTab.SETTINGS -> if (selected) {
                         Icons.Filled.Settings
                     } else {
@@ -899,6 +1134,7 @@ internal fun BookdockBottomBar(
                 }
                 val label = when (tab) {
                     RootTab.LIBRARY -> R.string.tab_library
+                    RootTab.ARCHIVE -> R.string.tab_archive
                     RootTab.SETTINGS -> R.string.tab_settings
                 }
                 val tint = if (selected) colors.ink else colors.inkSecondary

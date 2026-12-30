@@ -1,5 +1,7 @@
 package app.bookdock.android.ui.reader
 
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -79,6 +81,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
+import app.bookdock.android.model.ArchiveReviewItem
 import app.bookdock.android.model.BookNoteSort
 import app.bookdock.android.model.ReaderChapter
 import app.bookdock.android.model.ReaderHighlightColor
@@ -135,6 +138,13 @@ internal fun ReaderNotesSheet(
     onBatchDelete: (List<ReaderMark>, () -> Unit) -> Unit,
     formatExport: suspend (JSONObject, NotesExportFormat, String) -> String,
     onCopied: () -> Unit,
+    embedded: Boolean = false,
+    selectionRequested: Boolean = false,
+    onSelectionStarted: () -> Unit = {},
+    reviews: List<ArchiveReviewItem> = emptyList(),
+    onDeleteReview: ((ArchiveReviewItem) -> Unit)? = null,
+    canMutate: Boolean = true,
+    emptyTitle: String? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
@@ -148,12 +158,20 @@ internal fun ReaderNotesSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var filterType by remember { mutableStateOf<ReaderMarkType?>(null) }
+    var filterReviewOnly by remember { mutableStateOf(false) }
     var filterColors by remember { mutableStateOf<Set<ReaderHighlightColor>>(emptySet()) }
     var filterStyles by remember { mutableStateOf<Set<ReaderHighlightStyle>>(emptySet()) }
     var sort by remember(initialSort) { mutableStateOf(initialSort) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var showFilterMenu by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(selectionRequested) {
+        if (selectionRequested) {
+            selecting = true
+            onSelectionStarted()
+        }
+    }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirmBatchDelete by remember { mutableStateOf(false) }
     var actionMenuMark by remember { mutableStateOf<ReaderMark?>(null) }
@@ -198,17 +216,26 @@ internal fun ReaderNotesSheet(
         }
     }
 
-    val isFiltered = filterType != null || filterColors.isNotEmpty() || filterStyles.isNotEmpty()
-    val chapterGroups = remember(filteredMarks, chapters, sort, ungroupedTitle) {
+    val isFiltered = filterType != null || filterColors.isNotEmpty() || filterStyles.isNotEmpty() || filterReviewOnly
+    val visibleMarks = if (filterReviewOnly) emptyList() else filteredMarks
+    val chapterGroups = remember(visibleMarks, chapters, sort, ungroupedTitle) {
         if (!sort.isChapter) emptyList()
-        else groupMarksByChapter(filteredMarks, chapters, sort == BookNoteSort.CHAPTER_DESCENDING, ungroupedTitle)
+        else groupMarksByChapter(visibleMarks, chapters, sort == BookNoteSort.CHAPTER_DESCENDING, ungroupedTitle)
     }
-    val sortedTimeMarks = remember(filteredMarks, sort) {
+    val sortedTimeMarks = remember(visibleMarks, sort) {
         if (sort.isChapter) emptyList()
-        else filteredMarks.sortedWith { a, b ->
+        else visibleMarks.sortedWith { a, b ->
             val ta = a.createdAt ?: 0L
             val tb = b.createdAt ?: 0L
             val cmp = if (sort == BookNoteSort.EARLIEST) ta.compareTo(tb) else tb.compareTo(ta)
+            if (cmp != 0) cmp else a.id.compareTo(b.id)
+        }
+    }
+    val reviewsForDisplay = remember(reviews, filterReviewOnly, filterType, filterColors, filterStyles, sort) {
+        val show = if (filterReviewOnly) true else (filterType == null && filterColors.isEmpty() && filterStyles.isEmpty())
+        if (!show) emptyList()
+        else reviews.sortedWith { a, b ->
+            val cmp = if (sort == BookNoteSort.EARLIEST) a.createdAt.compareTo(b.createdAt) else b.createdAt.compareTo(a.createdAt)
             if (cmp != 0) cmp else a.id.compareTo(b.id)
         }
     }
@@ -217,6 +244,7 @@ internal fun ReaderNotesSheet(
     val highlightsLabel = stringResource(R.string.annotation_highlight)
     val notesLabel = stringResource(R.string.annotation_note)
     val bookmarksLabel = stringResource(R.string.annotation_bookmark)
+    val reviewsLabel = stringResource(R.string.archive_kind_review)
 
     val colorLabels = ReaderHighlightColor.entries.associateWith { stringResource(it.labelRes()) }
     val styleLabels = ReaderHighlightStyle.entries.associateWith { stringResource(it.labelRes()) }
@@ -227,6 +255,7 @@ internal fun ReaderNotesSheet(
             ReaderMarkType.BOOKMARK -> add(bookmarksLabel)
             null -> Unit
         }
+        if (filterReviewOnly) add(reviewsLabel)
         if (filterType == ReaderMarkType.HIGHLIGHT) {
             if (filterColors.isNotEmpty()) {
                 add(ReaderHighlightColor.entries.filter { it in filterColors }.joinToString("/") { colorLabels.getValue(it) })
@@ -265,6 +294,7 @@ internal fun ReaderNotesSheet(
                         isSelected = false,
                         menuExpanded = false,
                         canJump = mark.navigation(revisionId) != null,
+                                    canMutate = canMutate,
                         onClick = {},
                         onLongClick = {},
                         onDismissMenu = {},
@@ -336,7 +366,7 @@ internal fun ReaderNotesSheet(
                             },
                         )
                     }
-                    if (mark.type != ReaderMarkType.HIGHLIGHT) {
+                    if (canMutate && mark.type != ReaderMarkType.HIGHLIGHT) {
                         BookdockMenuItem(
                             text = stringResource(
                                 if (mark.type == ReaderMarkType.BOOKMARK) R.string.action_rename
@@ -357,6 +387,7 @@ internal fun ReaderNotesSheet(
                             },
                         )
                     }
+                    if (canMutate) {
                     BookdockMenuItem(
                         text = stringResource(R.string.notes_multi_select),
                         leadingIcon = {
@@ -392,20 +423,16 @@ internal fun ReaderNotesSheet(
                             }
                         },
                     )
+                    }
                 },
             ),
         )
     }
 
-    BookdockSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        showDragHandle = false,
-    ) {
+    val sheetBody: @Composable () -> Unit = {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.94f)
+                .then(if (embedded) Modifier.fillMaxSize() else Modifier.fillMaxWidth().fillMaxHeight(0.94f))
                 .onGloballyPositioned { sheetOriginInRoot = it.positionInRoot() },
         ) {
         Column(
@@ -414,7 +441,7 @@ internal fun ReaderNotesSheet(
                 .then(if (notesContextMenu.activeRequest != null) Modifier.clearAndSetSemantics {} else Modifier)
                 .hazeSource(notesMenuHazeState),
         ) {
-            BookdockDragHandle()
+            if (!embedded) BookdockDragHandle()
             // Top bar
             Row(
                 modifier = Modifier
@@ -424,7 +451,7 @@ internal fun ReaderNotesSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 if (selecting) {
-                    val visibleIds = filteredMarks.map { it.id }
+                    val visibleIds = visibleMarks.map { it.id }
                     val allSelected = visibleIds.isNotEmpty() && visibleIds.all { it in selectedIds }
                     TextButton(
                         enabled = visibleIds.isNotEmpty(),
@@ -438,7 +465,7 @@ internal fun ReaderNotesSheet(
                             color = colors.ink,
                         )
                     }
-                    Text(
+                    if (!embedded) Text(
                         text = stringResource(R.string.notes_title),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -459,7 +486,17 @@ internal fun ReaderNotesSheet(
                     }
                 } else {
                     Box {
-                        if (marks.isNotEmpty()) {
+                        if (embedded) {
+                            Row(Modifier.clip(CircleShape).clickable(role = Role.Button) { showFilterMenu = true }
+                                .padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                val tint = if (isFiltered) colors.ink else colors.inkSecondary
+                                Icon(Icons.Outlined.FilterList, null, Modifier.size(17.dp), tint = tint)
+                                Text(filterSummary?.substringBefore(" · ") ?: allLabel, fontSize = 15.sp, color = tint,
+                                    fontWeight = FontWeight.Medium)
+                                Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(14.dp), tint = tint)
+                            }
+                        } else if (marks.isNotEmpty() || reviews.isNotEmpty()) {
                             val filterDesc = stringResource(R.string.notes_filter_and_sort)
                             Box(
                                 modifier = Modifier
@@ -486,33 +523,43 @@ internal fun ReaderNotesSheet(
                         ) {
                             fun countOf(type: ReaderMarkType): Int = marks.count { it.type == type }
                             DropdownMenuItem(
-                                text = { Text("$allLabel (${marks.size})") },
-                                trailingIcon = if (filterType == null) {
+                                text = { Text("$allLabel (${marks.size + reviews.size})") },
+                                trailingIcon = if (filterType == null && !filterReviewOnly) {
                                     { Text("✓", color = colors.ink, fontWeight = FontWeight.Bold) }
                                 } else null,
-                                onClick = { filterType = null; filterColors = emptySet(); filterStyles = emptySet() },
+                                onClick = { filterReviewOnly = false; filterType = null; filterColors = emptySet(); filterStyles = emptySet(); if (embedded) showFilterMenu = false },
                             )
                             DropdownMenuItem(
                                 text = { Text("$highlightsLabel (${countOf(ReaderMarkType.HIGHLIGHT)})") },
                                 trailingIcon = if (filterType == ReaderMarkType.HIGHLIGHT) {
                                     { Text("✓", color = colors.ink, fontWeight = FontWeight.Bold) }
                                 } else null,
-                                onClick = { filterType = ReaderMarkType.HIGHLIGHT },
+                                onClick = { filterReviewOnly = false; filterType = ReaderMarkType.HIGHLIGHT; if (embedded) showFilterMenu = false },
                             )
                             DropdownMenuItem(
                                 text = { Text("$notesLabel (${countOf(ReaderMarkType.NOTE)})") },
                                 trailingIcon = if (filterType == ReaderMarkType.NOTE) {
                                     { Text("✓", color = colors.ink, fontWeight = FontWeight.Bold) }
                                 } else null,
-                                onClick = { filterType = ReaderMarkType.NOTE; filterColors = emptySet(); filterStyles = emptySet() },
+                                onClick = { filterReviewOnly = false; filterType = ReaderMarkType.NOTE; filterColors = emptySet(); filterStyles = emptySet(); if (embedded) showFilterMenu = false },
                             )
                             DropdownMenuItem(
                                 text = { Text("$bookmarksLabel (${countOf(ReaderMarkType.BOOKMARK)})") },
                                 trailingIcon = if (filterType == ReaderMarkType.BOOKMARK) {
                                     { Text("✓", color = colors.ink, fontWeight = FontWeight.Bold) }
                                 } else null,
-                                onClick = { filterType = ReaderMarkType.BOOKMARK; filterColors = emptySet(); filterStyles = emptySet() },
+                                onClick = { filterReviewOnly = false; filterType = ReaderMarkType.BOOKMARK; filterColors = emptySet(); filterStyles = emptySet(); if (embedded) showFilterMenu = false },
                             )
+
+                            if (reviews.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("$reviewsLabel (${reviews.size})") },
+                                    trailingIcon = if (filterReviewOnly) {
+                                        { Text("✓", color = colors.ink, fontWeight = FontWeight.Bold) }
+                                    } else null,
+                                    onClick = { filterReviewOnly = true; filterType = null; filterColors = emptySet(); filterStyles = emptySet(); if (embedded) showFilterMenu = false },
+                                )
+                            }
 
                             if (filterType == ReaderMarkType.HIGHLIGHT) {
                                 BookdockMenuDivider()
@@ -546,8 +593,8 @@ internal fun ReaderNotesSheet(
                                 }
                             }
 
-                            BookdockMenuDivider()
-                            for (option in BookNoteSort.entries) {
+                            if (!embedded) BookdockMenuDivider()
+                            if (!embedded) for (option in BookNoteSort.entries) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(option.labelRes())) },
                                     trailingIcon = if (sort == option) {
@@ -567,6 +614,7 @@ internal fun ReaderNotesSheet(
                                     text = { Text(stringResource(R.string.notes_clear_filter), color = colors.destructive) },
                                     onClick = {
                                         filterType = null
+                                        filterReviewOnly = false
                                         filterColors = emptySet()
                                         filterStyles = emptySet()
                                         showFilterMenu = false
@@ -576,23 +624,45 @@ internal fun ReaderNotesSheet(
                         }
                     }
 
-                    Text(
+                    if (!embedded) Text(
                         text = stringResource(R.string.notes_title),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.ink,
                     )
 
-                    BookdockCloseButton(
-                        contentDescription = stringResource(R.string.action_close),
-                        onClick = onDismiss,
-                    )
+                    if (embedded) {
+                        Box {
+                            Row(Modifier.clip(CircleShape).clickable { showSortMenu = true }
+                                .padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Outlined.SwapVert, null, Modifier.size(17.dp), tint = colors.inkSecondary)
+                                Text(stringResource(sort.labelRes()), fontSize = 15.sp, color = colors.inkSecondary)
+                            }
+                            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                                for (option in BookNoteSort.entries) {
+                                    DropdownMenuItem(text = { Text(stringResource(option.labelRes())) },
+                                        trailingIcon = if (sort == option) ({ Text("✓") }) else null,
+                                        onClick = {
+                                            sort = option
+                                            onSortChange(option)
+                                            showSortMenu = false
+                                        })
+                                }
+                            }
+                        }
+                    } else {
+                        BookdockCloseButton(
+                            contentDescription = stringResource(R.string.action_close),
+                            onClick = onDismiss,
+                        )
+                    }
                 }
             }
 
-            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+            if (!embedded) HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
 
-            if (filterSummary != null) {
+            if (filterSummary != null && (!embedded || filterColors.isNotEmpty() || filterStyles.isNotEmpty())) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -604,6 +674,7 @@ internal fun ReaderNotesSheet(
                             .background(colors.ink.copy(alpha = 0.12f))
                             .clickable(role = Role.Button) {
                                 filterType = null
+                                filterReviewOnly = false
                                 filterColors = emptySet()
                                 filterStyles = emptySet()
                             }
@@ -632,7 +703,7 @@ internal fun ReaderNotesSheet(
             }
 
             when {
-                marks.isEmpty() && !marksConfirmed -> {
+                marks.isEmpty() && reviews.isEmpty() && !marksConfirmed -> {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         if (loadFailed) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -644,7 +715,7 @@ internal fun ReaderNotesSheet(
                         }
                     }
                 }
-                marks.isEmpty() -> {
+                marks.isEmpty() && reviews.isEmpty() -> {
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -661,7 +732,7 @@ internal fun ReaderNotesSheet(
                                 modifier = Modifier.size(32.dp),
                             )
                             Text(
-                                text = stringResource(R.string.notes_empty_title),
+                                text = emptyTitle ?: stringResource(R.string.notes_empty_title),
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.ink,
@@ -674,7 +745,7 @@ internal fun ReaderNotesSheet(
                         }
                     }
                 }
-                filteredMarks.isEmpty() -> {
+                visibleMarks.isEmpty() && reviewsForDisplay.isEmpty() -> {
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -693,6 +764,7 @@ internal fun ReaderNotesSheet(
                             TextButton(
                                 onClick = {
                                     filterType = null
+                                    filterReviewOnly = false
                                     filterColors = emptySet()
                                     filterStyles = emptySet()
                                 },
@@ -749,6 +821,7 @@ internal fun ReaderNotesSheet(
                                         isSelected = mark.id in selectedIds,
                                         menuExpanded = actionMenuMark?.id == mark.id,
                                         canJump = mark.navigation(revisionId) != null,
+                                    canMutate = canMutate,
                                         onClick = {
                                             if (selecting) {
                                                 selectedIds = if (mark.id in selectedIds) selectedIds - mark.id else selectedIds + mark.id
@@ -815,6 +888,7 @@ internal fun ReaderNotesSheet(
                                     isSelected = mark.id in selectedIds,
                                     menuExpanded = actionMenuMark?.id == mark.id,
                                     canJump = mark.navigation(revisionId) != null,
+                                    canMutate = canMutate,
                                     onClick = {
                                         if (selecting) {
                                             selectedIds = if (mark.id in selectedIds) selectedIds - mark.id else selectedIds + mark.id
@@ -871,6 +945,27 @@ internal fun ReaderNotesSheet(
                                 )
                             }
                         }
+                    if (reviewsForDisplay.isNotEmpty()) {
+                        if (!filterReviewOnly && filteredMarks.isNotEmpty() && !selecting) {
+                            item(key = "review-section-header") {
+                                Text(
+                                    text = reviewsLabel,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.inkSecondary,
+                                    modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+                                )
+                            }
+                        }
+                        items(reviewsForDisplay, key = { "review:" + it.id }) { review ->
+                            ReviewNoteRow(
+                                review = review,
+                                onDelete = if (review.canDelete && onDeleteReview != null && !selecting) {
+                                    { onDeleteReview.invoke(review) }
+                                } else null,
+                            )
+                        }
+                    }
                     }
                 }
             }
@@ -951,6 +1046,18 @@ internal fun ReaderNotesSheet(
         }
     }
 
+    if (embedded) {
+        sheetBody()
+    } else {
+        BookdockSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            showDragHandle = false,
+        ) {
+            sheetBody()
+        }
+    }
+
     if (confirmBatchDelete) {
         val targets = marks.filter { it.id in selectedIds || it.clientId in selectedIds }
         val hasServerIdeas = isServerBook && targets.any { it.type == ReaderMarkType.NOTE }
@@ -992,6 +1099,7 @@ private fun NoteCardRow(
     isSelected: Boolean,
     menuExpanded: Boolean,
     canJump: Boolean,
+    canMutate: Boolean = true,
     isLifted: Boolean = false,
     onLongClickBounds: ((Rect) -> Unit)? = null,
     onClick: () -> Unit,
@@ -1129,7 +1237,7 @@ private fun NoteCardRow(
                         onClick = onCopy,
                     )
                 }
-                if (mark.type != ReaderMarkType.HIGHLIGHT) {
+                if (canMutate && mark.type != ReaderMarkType.HIGHLIGHT) {
                     DropdownMenuItem(
                         text = {
                             Text(
@@ -1142,16 +1250,84 @@ private fun NoteCardRow(
                         onClick = onEdit,
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.notes_multi_select)) },
-                    onClick = onStartMultiSelect,
-                )
-                BookdockMenuDivider()
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_delete), color = colors.destructive) },
-                    onClick = onDelete,
+                if (canMutate) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.notes_multi_select)) },
+                        onClick = onStartMultiSelect,
+                    )
+                    BookdockMenuDivider()
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_delete), color = colors.destructive) },
+                        onClick = onDelete,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReviewNoteRow(
+    review: ArchiveReviewItem,
+    onDelete: (() -> Unit)?,
+) {
+    val colors = BookdockTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(ContinuousRoundedCornerShape(11.dp))
+            .background(colors.surface)
+            .border(0.5.dp, colors.hairline, ContinuousRoundedCornerShape(11.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(BookdockShapeTokens.control)
+                .background(colors.ink.copy(alpha = 0.08f))
+                .padding(horizontal = 7.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.archive_kind_review),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.inkSecondary,
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val rating = review.rating
+            if (!review.title.isNullOrBlank()) {
+                Text(
+                    text = review.title.orEmpty(),
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.ink,
                 )
             }
+            if (review.body.isNotBlank()) {
+                ExpandableNoteText(review.body.trim(), 6, colors.ink, 14.0, 20)
+            }
+            val meta = buildList {
+                if (rating != null) add(stringResource(R.string.archive_review_rating_fmt, rating))
+                if (review.createdAt > 0L) add(formatMarkDate(review.createdAt))
+            }
+            if (meta.isNotEmpty()) {
+                Text(text = meta.joinToString(" · "), fontSize = 11.5.sp, color = colors.inkTertiary)
+            }
+        }
+        if (onDelete != null) {
+            Icon(
+                imageVector = Icons.Outlined.Delete,
+                contentDescription = stringResource(R.string.action_delete),
+                tint = colors.inkTertiary,
+                modifier = Modifier
+                    .size(18.dp)
+                    .clickable(role = Role.Button, onClick = onDelete),
+            )
         }
     }
 }

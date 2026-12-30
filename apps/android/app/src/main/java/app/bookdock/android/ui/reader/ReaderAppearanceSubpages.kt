@@ -76,6 +76,62 @@ internal enum class AppearanceSubpage {
     CHAPTER_TITLE,
     DISPLAY,
     THEME,
+    MORE_SETTINGS,
+}
+
+@Composable
+internal fun ReaderMoreSettingsSubpage(
+    automaticTimerEnabled: Boolean,
+    onAutomaticTimerChange: (Boolean) -> Unit,
+    singleHandMode: Boolean,
+    onSingleHandModeChange: (Boolean) -> Unit,
+    portraitLock: Boolean,
+    onPortraitLockChange: (Boolean) -> Unit,
+    onBack: () -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    SubpageScaffold(
+        title = stringResource(R.string.reader_more_settings_title),
+        onBack = onBack,
+    ) {
+        BookdockGroupedCard(shape = BookdockShapeTokens.card) {
+            ToggleSettingRow(
+                title = stringResource(R.string.reader_auto_reading_timer),
+                checked = automaticTimerEnabled,
+                onCheckedChange = onAutomaticTimerChange,
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            BookdockGroupedCard(shape = BookdockShapeTokens.card) {
+                ToggleSettingRow(
+                    title = stringResource(R.string.reader_single_hand_mode),
+                    checked = singleHandMode,
+                    onCheckedChange = onSingleHandModeChange,
+                )
+            }
+            Text(
+                text = stringResource(R.string.reader_single_hand_footer),
+                fontSize = 12.sp,
+                color = colors.inkSecondary,
+                modifier = Modifier.padding(horizontal = 10.dp),
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            BookdockGroupedCard(shape = BookdockShapeTokens.card) {
+                ToggleSettingRow(
+                    title = stringResource(R.string.reader_portrait_lock),
+                    checked = portraitLock,
+                    onCheckedChange = onPortraitLockChange,
+                )
+            }
+            Text(
+                text = stringResource(R.string.reader_portrait_lock_footer),
+                fontSize = 12.sp,
+                color = colors.inkSecondary,
+                modifier = Modifier.padding(horizontal = 10.dp),
+            )
+        }
+    }
 }
 
 @Composable

@@ -168,12 +168,21 @@ fun ReaderScreen(
     saveNoteSort: (BookNoteSort) -> Unit,
     onRetryOpen: () -> Unit,
     onClose: () -> Unit,
+    automaticTimerEnabled: Boolean = true,
+    singleHandMode: Boolean = false,
+    portraitLock: Boolean = false,
+    onAutomaticTimerChange: (Boolean) -> Unit = {},
+    onSingleHandModeChange: (Boolean) -> Unit = {},
+    onPortraitLockChange: (Boolean) -> Unit = {},
+    onTimerBodyVisibilityChange: (Long, Boolean, Boolean) -> Unit = { _, _, _ -> },
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val colors = BookdockTheme.colors
     val systemDark = isSystemInDarkTheme()
     val latestAppearance by rememberUpdatedState(appearance)
+    val latestSingleHandMode by rememberUpdatedState(singleHandMode)
+    val latestTimerBodyCallback by rememberUpdatedState(onTimerBodyVisibilityChange)
     var resolvedAppearance by remember(session.generation) { mutableStateOf(appearance) }
     var unavailableFontIds by remember(session.generation) { mutableStateOf<Set<String>>(emptySet()) }
     var resolvedThemeState by remember(session.generation) { mutableStateOf<ResolvedReaderThemeState?>(null) }
@@ -567,6 +576,35 @@ fun ReaderScreen(
 
     // System bars immersive toggle (matches iOS status bar & home indicator hiding).
     val failureMessage = session.openError ?: localFailure
+
+    DisposableEffect(portraitLock, activity) {
+        val act = activity
+        val previousOrientation = act?.requestedOrientation
+            ?: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (act != null) {
+            act.requestedOrientation = if (portraitLock) {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            } else {
+                previousOrientation
+            }
+        }
+        onDispose {
+            if (act != null) act.requestedOrientation = previousOrientation
+        }
+    }
+
+    fun timerPanelOpen() = showContentsSheet || showAppearanceSheet || showNotesSheet || searchNavigatorVisible
+    fun timerBodyVisible() = ready && session.openError == null && localFailure == null &&
+        !timerPanelOpen() && noteDraft == null
+
+    val bodyVisible = timerBodyVisible()
+    val panelOpen = timerPanelOpen()
+    androidx.compose.runtime.SideEffect {
+        latestTimerBodyCallback(session.generation, bodyVisible, panelOpen)
+    }
+    DisposableEffect(mountKey) {
+        onDispose { latestTimerBodyCallback(session.generation, false, false) }
+    }
     val hideSystemBars = ready && !chromeVisible && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && failureMessage == null
     LaunchedEffect(hideSystemBars) {
         val win = activity?.window ?: return@LaunchedEffect
@@ -682,6 +720,8 @@ fun ReaderScreen(
                                             activeIdeaHit = null
                                             webViewRef?.setFocusedAnnotation(null)
                                         }
+                                        // Ready and the first rendered position can arrive before recomposition.
+                                        if (ready) latestTimerBodyCallback(gen, timerBodyVisible(), timerPanelOpen())
                                         if (ready) onRelocate(
                                             gen,
                                             event.cfi,
@@ -712,7 +752,13 @@ fun ReaderScreen(
                                             chromeVisible = !chromeVisible
                                         } else {
                                             when (event.zone) {
-                                                TapZone.LEFT -> webViewRef?.turn(if (rtl) PageDirection.NEXT else PageDirection.PREVIOUS)
+                                                TapZone.LEFT -> {
+                                                    if (latestSingleHandMode) {
+                                                        webViewRef?.turn(if (rtl) PageDirection.PREVIOUS else PageDirection.NEXT)
+                                                    } else {
+                                                        webViewRef?.turn(if (rtl) PageDirection.NEXT else PageDirection.PREVIOUS)
+                                                    }
+                                                }
                                                 TapZone.RIGHT -> webViewRef?.turn(if (rtl) PageDirection.PREVIOUS else PageDirection.NEXT)
                                                 TapZone.CENTER -> chromeVisible = !chromeVisible
                                             }
@@ -1604,6 +1650,12 @@ fun ReaderScreen(
             fontController = fontController,
             unavailableFontIds = unavailableFontIds,
             onRetryFont = { transformRemount++ },
+            automaticTimerEnabled = automaticTimerEnabled,
+            onAutomaticTimerChange = onAutomaticTimerChange,
+            singleHandMode = singleHandMode,
+            onSingleHandModeChange = onSingleHandModeChange,
+            portraitLock = portraitLock,
+            onPortraitLockChange = onPortraitLockChange,
             onSelectTheme = { themeId ->
                 val book = themeSource.bookSettings?.let { runCatching { JSONObject(it) }.getOrNull() }
                 val forBook = book?.optJSONObject(ReaderOverrideGroup.THEME.key) != null

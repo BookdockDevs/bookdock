@@ -45,6 +45,34 @@ import app.bookdock.android.ui.OpenReaderRevalidation
 
 class ReadingRecoveryTest {
     @Test
+    fun `automatic claim and release bind the original account device and activity`() = runBlocking {
+        val account = ServerAccount("https://bookdock.example", "account")
+        val fixture: OkHttpClient.Builder.() -> Unit = {
+            addInterceptor { chain ->
+                val request = chain.request()
+                assertEquals("POST", request.method)
+                val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
+                assertEquals(account.userId, body.getString("expectedUserId"))
+                assertEquals("android", body.getString("deviceId"))
+                assertEquals(1234L, body.getLong("activityAt"))
+                when (request.url.encodedPath) {
+                    "/api/v1/reading-records/claim" -> {
+                        assertEquals("auto", body.getString("mode"))
+                        assertFalse(body.getBoolean("explicit"))
+                        chain.reply(200, """{"data":{"granted":false}}""")
+                    }
+                    "/api/v1/reading-records/release" -> chain.reply(200, """{"data":{"ok":true}}""")
+                    else -> error("Unexpected timer request")
+                }
+            }
+        }
+        val server = BookDockServer(BookDockServer.normalizeBaseUrl(account.instanceUrl), {}, { _, _ -> },
+            ServerSession(account, "fixture-token"), configureHttpClient = fixture)
+        assertFalse(server.claimReadingTimer(account.userId, "android", 1234L))
+        server.releaseReadingTimer(account.userId, "android", 1234L)
+    }
+
+    @Test
     fun `shared visibility saves return a server undo receipt and keep legacy patch support`() = runBlocking {
         val account = ServerAccount("https://bookdock.example", "account")
         val save = "/api/v1/libraries/library/books/work/save"
