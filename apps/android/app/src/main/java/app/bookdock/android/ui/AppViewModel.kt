@@ -39,6 +39,7 @@ import app.bookdock.android.data.device.ImportException
 import app.bookdock.android.data.device.OpeningReplacementRules
 import app.bookdock.android.data.device.ReadingReplacementStore
 import app.bookdock.android.data.server.BookDockServer
+import app.bookdock.android.data.server.dictionaryGateway
 import app.bookdock.android.data.server.BookTransfer
 import app.bookdock.android.data.server.CachedServerBookEntry
 import app.bookdock.android.data.server.CatalogSync
@@ -1106,6 +1107,19 @@ class AppViewModel(context: Context) {
     @Volatile
     var trialImages: Map<String, PublicationEntryBytes> = emptyMap()
     val themeCatalogBridge by lazy { app.bookdock.android.data.device.ThemeCatalogBridge(appContext) }
+    val nativeDomainBridge by lazy { app.bookdock.android.data.device.NativeDomainBridge(appContext) }
+    val deviceHistoryImport = app.bookdock.android.data.device.DeviceHistoryImport(
+        app.bookdock.android.data.device.DeviceHistoryImport.defaultFile(appContext.filesDir),
+    )
+    private val weReadCredentialStore by lazy { app.bookdock.android.data.device.DeviceWeReadCredentialStore(appContext) }
+    val deviceWeReadImport by lazy {
+        app.bookdock.android.data.device.DeviceWeReadImport(
+            credentialStore = weReadCredentialStore,
+            historyImport = deviceHistoryImport,
+            vault = vault,
+            domainBridge = nativeDomainBridge,
+        )
+    }
     private var lastThemeDeletion: app.bookdock.android.model.ReaderThemeDeletion? = null
     private val missingCovers = LruCache<String, Long>(256)
     private val coverCache = LruCache<String, ByteArray>(96)
@@ -5597,6 +5611,23 @@ class AppViewModel(context: Context) {
         scheduleArchiveListLoad(delayMs = if (immediate || !changed) 0L else 250L)
     }
 
+    private fun importedArchiveStats(entries: List<app.bookdock.android.data.device.DeviceHistoryImport.Entry>): List<ArchiveBookStat> =
+        entries.map { entry ->
+            val hl = entry.marks.count { it.type == app.bookdock.android.model.ReaderMarkType.HIGHLIGHT }
+            val idea = entry.marks.count { it.type == app.bookdock.android.model.ReaderMarkType.NOTE }
+            app.bookdock.android.model.ArchiveBookStat(
+                bookId = entry.id,
+                title = entry.title,
+                author = entry.author.orEmpty(),
+                durationSeconds = entry.durationSeconds,
+                isDevice = true,
+                highlights = hl,
+                ideas = idea,
+                lastActivityAt = entry.lastActivityAt ?: 0L,
+                imported = true,
+            )
+        }
+
     fun refreshArchiveBooksList() {
         lastDeviceArchiveAllBooks = emptyList()
         scheduleArchiveListLoad(delayMs = 0L)
@@ -5616,7 +5647,7 @@ class AppViewModel(context: Context) {
             if (delayMs > 0L) kotlinx.coroutines.delay(delayMs)
             _state.update { it.copy(archiveListLoading = true) }
             val deviceAll = withContext(Dispatchers.IO) {
-                if (lastDeviceArchiveAllBooks.isNotEmpty() || _state.value.deviceBooks.isEmpty()) {
+                if (lastDeviceArchiveAllBooks.isNotEmpty()) {
                     lastDeviceArchiveAllBooks
                 } else {
                     val books = _state.value.deviceBooks.filter { showHidden || !it.hidden }
@@ -5629,7 +5660,7 @@ class AppViewModel(context: Context) {
                         completions = completions,
                         range = app.bookdock.android.model.ArchiveStatsRange.ALL,
                         markCountsByBook = vault.listAllMarkCounts(),
-                    ).byBook
+                    ).byBook + importedArchiveStats(deviceHistoryImport.entries())
                 }
             }
             val deviceTags = _state.value.deviceCatalogSnapshot.membership.mapValues { it.value.tags }
@@ -5882,6 +5913,9 @@ class AppViewModel(context: Context) {
                     val sessions = vault.listReadingSessions()
                     val completions = vault.listReadingCompletions()
                     val markCounts = vault.listAllMarkCounts()
+                    val importedEntries = deviceHistoryImport.entries()
+                    val mountedSum = visibleDeviceBooks.sumOf { book -> vault.getMountedArchiveDurations(book.id).values.sum() }
+                    val importedSeconds = importedEntries.sumOf { it.durationSeconds }
                     val snap = app.bookdock.android.data.device.DeviceReadingStatistics.compute(
                         books = visibleDeviceBooks,
                         memberships = st.deviceCatalogSnapshot.membership,
@@ -5892,7 +5926,11 @@ class AppViewModel(context: Context) {
                         offset = offset,
                         markCountsByBook = markCounts,
                         customBounds = from to to,
-                    )
+                    ).let { base ->
+                        val extraTotal = mountedSum + importedSeconds
+                        if (extraTotal > 0) base.copy(summary = base.summary.copy(totalSeconds = base.summary.totalSeconds + extraTotal))
+                        else base
+                    }
                     val allTime = run {
                         app.bookdock.android.data.device.DeviceReadingStatistics.compute(
                             books = visibleDeviceBooks,
@@ -5903,7 +5941,7 @@ class AppViewModel(context: Context) {
                             today = today,
                             offset = 0,
                             markCountsByBook = markCounts,
-                        ).byBook
+                        ).byBook + importedArchiveStats(importedEntries)
                     }
                     snap to allTime
                 }
@@ -6134,10 +6172,22 @@ class AppViewModel(context: Context) {
         showHidden: Boolean,
     ): BookArchiveDetail {
         return when {
+            target.isDevice && target.imported -> withContext(Dispatchers.IO) {
+                val entry = deviceHistoryImport.entries().firstOrNull { it.id == target.bookId }
+                    ?: throw IllegalStateException(localizedContext.getString(R.string.archive_load_failed))
+                app.bookdock.android.model.BookArchiveDetail(
+                    bookId = entry.id,
+                    title = entry.title,
+                    author = entry.author.orEmpty(),
+                    totalSeconds = entry.durationSeconds,
+                    readingDays = 0,
+                )
+            }
             target.isDevice -> withContext(Dispatchers.IO) {
                 val bookId = target.bookId
                 val sessions = vault.listReadingSessions(bookId)
                 val completions = vault.listReadingCompletions(bookId)
+                val mountedRef = vault.getMountedArchiveDurations(bookId).values.sum()
                 val deviceBook = (libraryBook as? LibraryBookItem.Device)?.book
                     ?: _state.value.deviceBooks.firstOrNull { it.id == bookId }
                     ?: _state.value.trashedDeviceBooks.firstOrNull { it.id == bookId }
@@ -6161,6 +6211,7 @@ class AppViewModel(context: Context) {
                         completions = completions,
                         daily = snap.daily,
                         hourly = snap.hourly,
+                        referenceDurationSeconds = mountedRef,
                         earliestDate = snap.daily.firstOrNull()?.date,
                     )
                 } else {
@@ -6174,6 +6225,7 @@ class AppViewModel(context: Context) {
                         sessions = sessions.sortedByDescending { it.startedAt ?: it.createdAtMs },
                         completions = completions.sortedByDescending { it.completedAt },
                         daily = daily.entries.sortedBy { it.key }.map { (d, sec) -> app.bookdock.android.model.ArchiveDailyPoint(d, sec) },
+                        referenceDurationSeconds = mountedRef,
                         earliestDate = daily.keys.minOrNull(),
                     )
                 }
@@ -6274,7 +6326,12 @@ class AppViewModel(context: Context) {
         val generation = archiveGeneration
         val marks: List<app.bookdock.android.model.ReaderMark>
         val reviews: List<app.bookdock.android.model.ArchiveReviewItem>
-        if (target.isDevice) {
+        if (target.isDevice && target.imported) {
+            marks = withContext(Dispatchers.IO) {
+                deviceHistoryImport.entries().firstOrNull { it.id == target.bookId }?.marks.orEmpty()
+            }
+            reviews = emptyList()
+        } else if (target.isDevice) {
             marks = withContext(Dispatchers.IO) { vault.listMarks(target.bookId) }
             reviews = emptyList()
         } else {
@@ -6544,6 +6601,241 @@ class AppViewModel(context: Context) {
     }
 
     /** Clears archive data in scope (time / notes / all); returns whether any archive data remains. */
+    suspend fun exportArchiveData(
+        scope: app.bookdock.android.model.ArchiveScope,
+        format: app.bookdock.android.model.ArchiveExportFormat,
+        useInstance: Boolean,
+        bookId: String? = null,
+        importedId: String? = null,
+        language: String,
+    ): Pair<java.io.File, String> {
+        val jsonPayload = if (useInstance) {
+            val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", "Login required")
+            server.archiveDataExport(scope = scope, bookId = bookId)
+        } else {
+            withContext(Dispatchers.IO) {
+                val allDevice = vault.listBooks(includeHidden = true) + vault.listTrashedBooks()
+                val imported = deviceHistoryImport.entries()
+                app.bookdock.android.data.device.ArchiveTransfer.buildDeviceExportJson(
+                    books = allDevice,
+                    importedEntries = imported,
+                    marksForBook = { id -> vault.listMarks(id) },
+                    reviewForBook = { id -> vault.getBookReview(id) },
+                    sessionsForBook = { id -> vault.listReadingSessions(id) },
+                    mountedForBook = vault::getMountedArchiveDurations,
+                    scope = scope,
+                    bookId = bookId,
+                    importedId = importedId,
+                )
+            }
+        }
+        return app.bookdock.android.data.device.ArchiveTransfer.writeExportFile(
+            cacheDir = appContext.cacheDir,
+            jsonPayload = jsonPayload,
+            scope = scope,
+            format = format,
+            language = language,
+            formatViaBridge = themeCatalogBridge::formatArchive,
+        )
+    }
+
+    suspend fun fetchWeReadSkillConfigured(): Boolean {
+        val server = activeServer ?: return false
+        val account = _state.value.connectedAccount ?: return false
+        return runCatching {
+            val cfg = server.metadataConfiguration()
+            if (activeServer === server && _state.value.connectedAccount == account) cfg.weread else false
+        }.getOrDefault(false)
+    }
+
+    suspend fun verifyWeReadSession(usingServer: Boolean): app.bookdock.android.model.WeReadSessionStatus {
+        return if (usingServer) {
+            val server = activeServer ?: return app.bookdock.android.model.WeReadSessionStatus(false, valid = false)
+            runCatching { server.weReadSessionStatus() }
+                .getOrElse { app.bookdock.android.model.WeReadSessionStatus(false, valid = false) }
+        } else {
+            deviceWeReadImport.verifySession()
+        }
+    }
+
+    suspend fun disconnectWeReadSession(usingServer: Boolean) {
+        if (usingServer) {
+            activeServer?.disconnectWeReadSession()
+        } else {
+            deviceWeReadImport.disconnectSession()
+        }
+    }
+
+    suspend fun previewLegadoImport(
+        zipFile: java.io.File,
+        scope: app.bookdock.android.model.ArchiveScope,
+        usingServer: Boolean,
+    ): Pair<app.bookdock.android.model.ArchiveImportPreview?, app.bookdock.android.data.device.DeviceHistoryImport.Preview?> {
+        return if (usingServer) {
+            val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", "Login required")
+            server.previewLegadoImport(zipFile, scope) to null
+        } else {
+            null to app.bookdock.android.data.device.ThemePackageBridge.readLegado(appContext, zipFile, nativeDomainBridge)
+        }
+    }
+
+    suspend fun fetchWeReadCatalog(
+        channel: app.bookdock.android.model.WeReadImportChannel,
+        usingServer: Boolean,
+    ): Pair<app.bookdock.android.model.ArchiveImportPreview, app.bookdock.android.data.device.DeviceWeReadImport.Catalog?> {
+        return if (usingServer) {
+            val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", "Login required")
+            server.weReadImportBooks(channel, app.bookdock.android.model.ArchiveScope.ALL) to null
+        } else {
+            val catalog = deviceWeReadImport.fetchBookList(channel)
+            catalog.preview to catalog
+        }
+    }
+
+    suspend fun importServerReadingHistory(
+        source: app.bookdock.android.model.ReadingImportSource,
+        weReadChannel: app.bookdock.android.model.WeReadImportChannel,
+        scope: app.bookdock.android.model.ArchiveScope,
+        existingPreviewId: String?,
+        legadoFile: java.io.File?,
+        bookKeys: List<String>,
+        expectedAccount: ServerAccount,
+    ): Pair<app.bookdock.android.model.ArchiveImportPreview?, app.bookdock.android.model.ReadingImportResult> {
+        val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", "Login required")
+        if (_state.value.connectedAccount != expectedAccount) {
+            throw ServerException.Api(403, "FORBIDDEN", "Account changed")
+        }
+        var refreshedPreview: app.bookdock.android.model.ArchiveImportPreview? = null
+        var previewId = existingPreviewId
+        if (previewId == null) {
+            if (source == app.bookdock.android.model.ReadingImportSource.WEREAD) {
+                val p = server.previewWeReadImport(weReadChannel, scope, bookKeys)
+                previewId = p.previewId
+            } else if (legadoFile != null) {
+                val p = server.previewLegadoImport(legadoFile, scope)
+                refreshedPreview = p
+                previewId = p.previewId
+            }
+        }
+        val finalPreviewId = previewId ?: throw IllegalStateException(localizedContext.getString(R.string.archive_load_failed))
+        val result = server.importReadingHistory(source, finalPreviewId, bookKeys)
+        invalidateArchiveReads(discard = false)
+        refreshArchive()
+        return refreshedPreview to result
+    }
+
+    suspend fun applyDeviceHistoryEntries(
+        preview: app.bookdock.android.data.device.DeviceHistoryImport.Preview,
+        selectedIds: Set<String>,
+        scope: app.bookdock.android.model.ArchiveScope,
+    ): Int {
+        val changed = withContext(Dispatchers.IO) {
+            deviceHistoryImport.apply(preview, selectedIds, scope)
+        }
+        invalidateArchiveReads(discard = false)
+        refreshArchive()
+        return changed
+    }
+
+    suspend fun fetchImportedCoverBytes(rawUrl: String): ByteArray? {
+        val server = activeServer
+        val needsProxy = rawUrl.contains("_parsecover") || rawUrl.contains("qq.com") || rawUrl.contains("myqcloud.com")
+        return if (needsProxy && server != null) {
+            server.fetchArchiveCover("", rawUrl)
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    java.net.URL(rawUrl).openStream().use { it.readBytes() }
+                }.getOrNull()
+            }
+        }
+    }
+
+    suspend fun startServerWeReadLogin(): app.bookdock.android.model.WeReadLoginStart {
+        val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", "Login required")
+        return server.startWeReadLogin()
+    }
+
+    suspend fun pollServerWeReadLogin(id: String): app.bookdock.android.model.WeReadLoginStatus {
+        val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", "Login required")
+        return server.weReadLoginStatus(id)
+    }
+
+    suspend fun cancelServerWeReadLogin(id: String) {
+        activeServer?.cancelWeReadLogin(id)
+    }
+
+    suspend fun searchLocatorTargets(
+        query: String,
+        isLocal: Boolean,
+        excludeArchiveId: String?,
+    ): List<LibraryBookItem> {
+        val q = query.trim().lowercase()
+        return if (isLocal) {
+            withContext(Dispatchers.IO) {
+                vault.listBooks(includeHidden = true)
+                    .filter { book ->
+                        book.deletedAtMs == null && !book.removeReadingData && book.format in setOf("epub", "txt") &&
+                            (q.isEmpty() || book.title.lowercase().contains(q) || book.displayAuthor?.lowercase()?.contains(q) == true)
+                    }
+                    .map { LibraryBookItem.Device(it) }
+            }
+        } else {
+            val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", "Login required")
+            val (books, _) = server.listPersonalBooks(page = 1, pageSize = 50, search = query.trim())
+            books.filter { it.id != excludeArchiveId }.map { LibraryBookItem.Server(it) }
+        }
+    }
+
+    suspend fun computeLocatorReport(
+        archiveId: String,
+        target: LibraryBookItem,
+        isLocal: Boolean,
+    ): Pair<app.bookdock.android.model.ArchiveLocatorReport, app.bookdock.android.data.device.LocalArchiveMount.Preview?> {
+        return if (isLocal) {
+            val device = (target as? LibraryBookItem.Device)?.book
+                ?: throw IllegalArgumentException("Expected device book target")
+            val preview = app.bookdock.android.data.device.LocalArchiveMount.report(
+                context = appContext,
+                vault = vault,
+                historyImport = deviceHistoryImport,
+                entryId = archiveId,
+                targetBookId = device.id,
+            )
+            preview.toUiReport() to preview
+        } else {
+            val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", "Login required")
+            val targetBookId = when (target) {
+                is LibraryBookItem.Device -> target.book.id
+                is LibraryBookItem.Server -> target.book.id
+            }
+            val report = server.archiveLocatorReport(archiveId, targetBookId)
+            report to null
+        }
+    }
+
+    suspend fun mountArchiveTarget(
+        archiveId: String,
+        targetBookId: String,
+        report: app.bookdock.android.model.ArchiveLocatorReport,
+        localPreview: app.bookdock.android.data.device.LocalArchiveMount.Preview?,
+        isLocal: Boolean,
+    ) {
+        if (isLocal) {
+            val preview = localPreview ?: throw IllegalStateException("Missing local mount preview")
+            withContext(Dispatchers.IO) {
+                app.bookdock.android.data.device.LocalArchiveMount.mount(vault, deviceHistoryImport, preview)
+            }
+        } else {
+            val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", "Login required")
+            val mountedId = server.mountArchive(archiveId, targetBookId, report.previewVersion)
+            if (mountedId != targetBookId) throw ServerException.InvalidResponse()
+        }
+        invalidateArchiveReads(discard = true)
+        resetArchiveDetail()
+        refreshArchive()
+    }
+
     suspend fun clearArchiveData(
         target: app.bookdock.android.model.BookArchiveTarget,
         scope: String,
@@ -6559,7 +6851,11 @@ class AppViewModel(context: Context) {
         val remaining = lock.withLock {
             check(generation == archiveGeneration)
             withContext(kotlinx.coroutines.NonCancellable) {
-                val remains = if (target.isDevice) {
+                val remains = if (target.isDevice && target.imported) {
+                    withContext(Dispatchers.IO) {
+                        deviceHistoryImport.clear(target.bookId, app.bookdock.android.model.ArchiveScope.fromRaw(scope))
+                    }
+                } else if (target.isDevice) {
                     withContext(Dispatchers.IO) { vault.clearBookArchive(target.bookId, scope) }
                 } else {
                     check(server != null && server === activeServer && account == _state.value.connectedAccount)
@@ -6860,6 +7156,29 @@ class AppViewModel(context: Context) {
 
     fun currentServer(account: ServerAccount): BookDockServer? =
         activeServer?.takeIf { it.account == account && _state.value.connectedAccount == account }
+
+    val dictionaryExportDir: java.io.File
+        get() = java.io.File(appContext.cacheDir, "dictionary-exports")
+
+    fun dictionaryGateway(account: ServerAccount?): app.bookdock.android.data.device.DictionaryServerGateway? {
+        if (account == null) return null
+        val server = currentServer(account) ?: return null
+        val isOwner = _state.value.accountProfile?.role == "owner"
+        val allowUpload = _state.value.instanceInfo?.allowUserResourceUpload
+        return server.dictionaryGateway(isOwner, allowUpload)
+    }
+
+    fun createDictionaryStore(account: ServerAccount?): app.bookdock.android.data.device.DictionaryStore {
+        val root = java.io.File(appContext.filesDir, "dictionaries")
+        val gateway = dictionaryGateway(account)
+        return app.bookdock.android.data.device.DictionaryStore(
+            rootDir = root,
+            prefs = app.bookdock.android.data.device.AndroidDictionaryPrefsAccess(prefs),
+            server = gateway,
+            engineFactory = { source -> app.bookdock.android.data.device.DictionaryEngine(appContext, source) },
+            currentAccountProvider = { _state.value.connectedAccount },
+        )
+    }
 
     fun schedulePendingFlush(account: ServerAccount) {
         if (currentServer(account) != null) scheduleDebouncedFlush()

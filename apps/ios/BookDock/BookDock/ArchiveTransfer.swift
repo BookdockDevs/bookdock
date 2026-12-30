@@ -167,6 +167,14 @@ enum ArchiveTransfer {
                                          author: author, fallbackDate: book.createdAt ?? 0))
             }
             if scope != .notes {
+                for (entryID, seconds) in (records.mountedArchiveDurations ?? [:]).sorted(by: { $0.key < $1.key }) where seconds > 0 {
+                    facts.append([
+                        "archiveId": book.id.uuidString, "title": title, "author": author,
+                        "granularity": "book_total", "date": NSNull(), "durationSeconds": seconds,
+                        "aggregationRole": "reference", "overlapGroup": NSNull(),
+                        "source": entryID.hasPrefix("weread:") ? "weread" : "legado"
+                    ])
+                }
                 for time in records.sessions {
                     var row = try BookTransfer.session(time)
                     row.removeValue(forKey: "requestId")
@@ -204,7 +212,7 @@ enum ArchiveTransfer {
                     for fact in entry.time.values.sorted(by: { $0.seconds < $1.seconds }) {
                         facts.append(["archiveId": entry.id, "title": entry.title, "author": author,
                             "granularity": "book_total", "date": NSNull(), "durationSeconds": fact.seconds,
-                            "aggregationRole": "additive", "overlapGroup": NSNull(), "source": "legado"])
+                            "aggregationRole": "additive", "overlapGroup": NSNull(), "source": entry.id.hasPrefix("weread:") ? "weread" : "legado"])
                     }
                 }
             }

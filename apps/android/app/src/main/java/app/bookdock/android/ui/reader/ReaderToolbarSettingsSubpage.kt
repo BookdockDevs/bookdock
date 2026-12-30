@@ -14,11 +14,13 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FindReplace
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -302,6 +304,8 @@ private fun ReaderSelectionAction.labelRes(): Int = when (this) {
     ReaderSelectionAction.HIGHLIGHT -> R.string.reader_toolbar_sel_highlight
     ReaderSelectionAction.NOTE -> R.string.reader_toolbar_sel_note
     ReaderSelectionAction.COPY -> R.string.reader_toolbar_sel_copy
+    ReaderSelectionAction.DICTIONARY -> R.string.reader_toolbar_sel_dictionary
+    ReaderSelectionAction.TRANSLATE -> R.string.reader_toolbar_sel_translate
     ReaderSelectionAction.SEARCH -> R.string.reader_toolbar_sel_search
     ReaderSelectionAction.SHARE -> R.string.reader_toolbar_sel_share
     ReaderSelectionAction.REPLACE -> R.string.reader_toolbar_sel_replace
@@ -312,6 +316,8 @@ private fun ReaderSelectionAction.iconVector(): ImageVector = when (this) {
     ReaderSelectionAction.HIGHLIGHT -> Icons.Outlined.Edit
     ReaderSelectionAction.NOTE -> Icons.Outlined.Lightbulb
     ReaderSelectionAction.COPY -> Icons.Outlined.ContentCopy
+    ReaderSelectionAction.DICTIONARY -> Icons.AutoMirrored.Outlined.MenuBook
+    ReaderSelectionAction.TRANSLATE -> Icons.Outlined.Translate
     ReaderSelectionAction.SEARCH -> Icons.Outlined.Search
     ReaderSelectionAction.SHARE -> Icons.Outlined.Share
     ReaderSelectionAction.REPLACE -> Icons.Outlined.FindReplace

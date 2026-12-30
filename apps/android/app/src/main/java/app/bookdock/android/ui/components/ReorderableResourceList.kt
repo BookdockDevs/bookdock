@@ -50,12 +50,14 @@ fun <T> ReorderableResourceCard(
     modifier: Modifier = Modifier,
     scrollState: ScrollState? = null,
     dividerStartIndent: androidx.compose.ui.unit.Dp = 42.dp,
+    onDragEnd: () -> Unit = {},
     rowContent: @Composable (item: T, isDragging: Boolean, dragHandleModifier: Modifier) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val currentItems by rememberUpdatedState(items)
     val currentOnMove by rememberUpdatedState(onMove)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     val rowHeights = remember { mutableStateMapOf<String, Int>() }
     val rowOffsetsInRoot = remember { mutableStateMapOf<String, Float>() }
 
@@ -121,6 +123,7 @@ fun <T> ReorderableResourceCard(
                                 draggedKey = null
                                 activeIndex = -1
                                 dragOffsetY = 0f
+                                currentOnDragEnd()
                             },
                             onDragCancel = {
                                 draggedKey = null

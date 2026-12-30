@@ -608,6 +608,84 @@ class DevicePreferences(context: Context) {
     private fun fontPrefKey(scope: String, id: String, isServer: Boolean): String =
         if (isServer) "reader.font.$scope.$id" else "reader.font.device.$id"
 
+    fun readingImportSource(): String =
+        prefs.getString(KEY_READING_IMPORT_SOURCE, "weread") ?: "weread"
+
+    fun setReadingImportSource(raw: String) {
+        prefs.edit().putString(KEY_READING_IMPORT_SOURCE, raw).apply()
+    }
+
+    fun readingImportWeReadChannel(): String =
+        prefs.getString(KEY_READING_IMPORT_WEREAD_CHANNEL, "skill") ?: "skill"
+
+    fun setReadingImportWeReadChannel(raw: String) {
+        prefs.edit().putString(KEY_READING_IMPORT_WEREAD_CHANNEL, raw).apply()
+    }
+
+    fun readingImportScope(): String =
+        prefs.getString(KEY_READING_IMPORT_SCOPE, "all") ?: "all"
+
+    fun setReadingImportScope(raw: String) {
+        prefs.edit().putString(KEY_READING_IMPORT_SCOPE, raw).apply()
+    }
+
+    fun readingImportSort(channel: String): Pair<String, Boolean> {
+        val raw = prefs.getString("${KEY_READING_IMPORT_SORT_PREFIX}_$channel", null) ?: return "lastReadAt" to false
+        return runCatching {
+            val obj = JSONObject(raw)
+            val field = obj.optString("field", "lastReadAt").ifBlank { "lastReadAt" }
+            val asc = obj.optString("direction", "desc") == "asc"
+            field to asc
+        }.getOrElse { "lastReadAt" to false }
+    }
+
+    fun setReadingImportSort(channel: String, field: String, ascending: Boolean) {
+        val obj = JSONObject()
+            .put("field", field)
+            .put("direction", if (ascending) "asc" else "desc")
+        prefs.edit().putString("${KEY_READING_IMPORT_SORT_PREFIX}_$channel", obj.toString()).apply()
+    }
+
+    fun loadDictionaryLast(key: String): String? =
+        prefs.getString("dictionary.last.$key", null)
+
+    fun saveDictionaryLast(key: String, id: String?) {
+        prefs.edit { putString("dictionary.last.$key", id) }
+    }
+
+    fun loadDictionaryOrder(key: String): List<String> {
+        val raw = prefs.getString("dictionary.order.$key", null) ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotEmpty() } }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveDictionaryOrder(key: String, ids: List<String>) {
+        prefs.edit { putString("dictionary.order.$key", org.json.JSONArray(ids).toString()) }
+    }
+
+    fun loadDictionaryProxyRevision(key: String, itemId: String): String? =
+        prefs.getString("dictionary.proxy.$key.$itemId", null)
+
+    fun saveDictionaryProxyRevision(key: String, itemId: String, revision: String?) {
+        prefs.edit { putString("dictionary.proxy.$key.$itemId", revision) }
+    }
+
+    fun loadTranslationEngineId(): String =
+        prefs.getString(KEY_TRANSLATION_ENGINE_ID, "system") ?: "system"
+
+    fun saveTranslationEngineId(id: String) {
+        prefs.edit { putString(KEY_TRANSLATION_ENGINE_ID, id) }
+    }
+
+    fun loadTranslationTargetLang(): String =
+        prefs.getString(KEY_TRANSLATION_TARGET_LANG, "zh-Hans") ?: "zh-Hans"
+
+    fun saveTranslationTargetLang(lang: String) {
+        prefs.edit { putString(KEY_TRANSLATION_TARGET_LANG, lang) }
+    }
+
     private companion object {
         const val KEY_DEVICE_CONFIG = "bookdock.reader.deviceConfig"
         const val KEY_THEME_MODE = "reader_theme_mode"
@@ -663,5 +741,11 @@ class DevicePreferences(context: Context) {
         const val KEY_ARCHIVE_SUMMARY_COMPARISON = "archive_summary_comparison"
         const val KEY_BOOK_SUMMARY_CARD_ORDER = "book_summary_card_order"
         const val KEY_BOOK_ENABLED_SUMMARY_CARDS = "book_enabled_summary_cards"
+        const val KEY_READING_IMPORT_SOURCE = "bd-reading-import-source"
+        const val KEY_READING_IMPORT_WEREAD_CHANNEL = "bd-reading-import-weread-channel"
+        const val KEY_READING_IMPORT_SCOPE = "bd-reading-import-scope"
+        const val KEY_READING_IMPORT_SORT_PREFIX = "bd-reading-import-sort"
+        const val KEY_TRANSLATION_ENGINE_ID = "bookdock.reader.translationEngineID"
+        const val KEY_TRANSLATION_TARGET_LANG = "bookdock.reader.translationTargetLang"
     }
 }

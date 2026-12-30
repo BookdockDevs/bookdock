@@ -26,7 +26,7 @@ val stageReaderAssets by tasks.registering(Sync::class) {
     into(readerAssets)
     into("reader") {
         from(readerOutput) {
-            include("reader-core.js", "native-catalog.js", "native-theme-package.js", "native-book-export.js", "reader-highlight-worker.js", "reader-replacement-worker.js", "builtin-font-downloads.json", "BookDock-LICENSE.txt")
+            include("reader-core.js", "native-domain.js", "native-catalog.js", "native-dictionary.js", "native-theme-package.js", "native-reading-import.js", "native-book-export.js", "reader-highlight-worker.js", "reader-replacement-worker.js", "builtin-font-downloads.json", "BookDock-LICENSE.txt")
         }
         from(repositoryRoot.file("apps/ios/BookDock/BookDock/epub-sample.epub"))
         into("font-previews") {
@@ -88,6 +88,7 @@ dependencies {
     implementation("dev.chrisbanes.haze:haze-materials:1.7.3")
     implementation("io.github.kyant0:shapes:1.2.0")
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
+    implementation("com.google.zxing:core:3.5.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 

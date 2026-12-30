@@ -29,8 +29,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -72,6 +74,7 @@ import app.bookdock.android.model.ReadingGoals
 import app.bookdock.android.model.formatArchiveDuration
 import app.bookdock.android.ui.AppUiState
 import app.bookdock.android.ui.components.BookdockGroupedCard
+import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockShapeTokens
@@ -107,6 +110,8 @@ fun ArchiveScreen(
     onOpenAllBooks: () -> Unit,
     onOpenBookArchive: (LibraryBookItem) -> Unit,
     onOpenArchiveStat: ((ArchiveBookStat) -> Unit)? = null,
+    onOpenImport: (() -> Unit)? = null,
+    onOpenExport: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
@@ -197,6 +202,29 @@ fun ArchiveScreen(
                                 showModuleSheet = true
                             },
                         )
+                        if (onOpenImport != null || onOpenExport != null) {
+                            BookdockMenuDivider()
+                        }
+                        if (onOpenImport != null) {
+                            BookdockMenuItem(
+                                text = stringResource(R.string.archive_import_title),
+                                leadingIcon = { Icon(Icons.Outlined.Download, null, Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onOpenImport()
+                                },
+                            )
+                        }
+                        if (onOpenExport != null) {
+                            BookdockMenuItem(
+                                text = stringResource(R.string.archive_export_title),
+                                leadingIcon = { Icon(Icons.Outlined.Upload, null, Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onOpenExport()
+                                },
+                            )
+                        }
                     }
                 }
             }

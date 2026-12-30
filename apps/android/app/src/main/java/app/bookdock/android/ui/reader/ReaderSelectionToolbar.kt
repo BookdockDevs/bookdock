@@ -31,9 +31,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FindReplace
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -90,6 +92,8 @@ fun ReaderSelectionToolbar(
     onHighlight: (ReaderHighlightStyle, ReaderHighlightColor) -> Unit,
     onNote: () -> Unit,
     onCopy: () -> Unit,
+    onDictionary: (() -> Unit)? = null,
+    onTranslate: (() -> Unit)? = null,
     onShare: () -> Unit,
     onSearch: () -> Unit,
     onReplace: (() -> Unit)? = null,
@@ -188,6 +192,8 @@ fun ReaderSelectionToolbar(
                     },
                     onNote = onNote,
                     onCopy = onCopy,
+                    onDictionary = onDictionary,
+                    onTranslate = onTranslate,
                     onShare = onShare,
                     onSearch = onSearch,
                     onReplace = onReplace,
@@ -246,6 +252,8 @@ fun ReaderSelectionToolbar(
                     },
                     onNote = onNote,
                     onCopy = onCopy,
+                    onDictionary = onDictionary,
+                    onTranslate = onTranslate,
                     onShare = onShare,
                     onSearch = onSearch,
                     onReplace = onReplace,
@@ -264,6 +272,8 @@ private fun SelectionActionBubble(
     onHighlight: () -> Unit,
     onNote: () -> Unit,
     onCopy: () -> Unit,
+    onDictionary: (() -> Unit)? = null,
+    onTranslate: (() -> Unit)? = null,
     onShare: () -> Unit,
     onSearch: () -> Unit,
     onReplace: (() -> Unit)? = null,
@@ -316,6 +326,20 @@ private fun SelectionActionBubble(
                         label = stringResource(R.string.action_copy),
                         onClick = onCopy,
                     )
+                    app.bookdock.android.model.ReaderSelectionAction.DICTIONARY -> if (onDictionary != null) {
+                        SelectionActionItem(
+                            icon = Icons.AutoMirrored.Outlined.MenuBook,
+                            label = stringResource(R.string.reader_toolbar_sel_dictionary),
+                            onClick = onDictionary,
+                        )
+                    }
+                    app.bookdock.android.model.ReaderSelectionAction.TRANSLATE -> if (onTranslate != null) {
+                        SelectionActionItem(
+                            icon = Icons.Outlined.Translate,
+                            label = stringResource(R.string.reader_toolbar_sel_translate),
+                            onClick = onTranslate,
+                        )
+                    }
                     app.bookdock.android.model.ReaderSelectionAction.SHARE -> SelectionActionItem(
                         icon = Icons.Outlined.Share,
                         label = stringResource(R.string.action_share),

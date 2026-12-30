@@ -224,6 +224,13 @@ class BookDockServer internal constructor(
         private set
 
     private val fontPreferenceMutex = Mutex()
+    internal val translationPreferenceMutex = Mutex()
+
+    @Volatile
+    internal var cachedAIStatus: app.bookdock.android.model.InstanceAIStatus? = null
+
+    @Volatile
+    internal var cachedTranslationPreferences: app.bookdock.android.model.TranslationPreferences? = null
 
     @Volatile
     private var readerOpenUnavailableUntilMs: Long = 0L
@@ -2371,7 +2378,7 @@ class BookDockServer internal constructor(
     private fun readerSettings(): JSONObject =
         getJson(apiUrl("settings")).optJSONObject("data") ?: throw ServerException.InvalidResponse()
 
-    private fun apiUrl(vararg segments: String): HttpUrl {
+    internal fun apiUrl(vararg segments: String): HttpUrl {
         val builder = baseUrl.newBuilder()
             .addPathSegment("api")
             .addPathSegment("v1")
@@ -2384,12 +2391,12 @@ class BookDockServer internal constructor(
         return builder.build()
     }
 
-    private fun getJson(url: HttpUrl): JSONObject {
+    internal fun getJson(url: HttpUrl): JSONObject {
         val req = Request.Builder().url(url).get().build()
         return executeJson(req)
     }
 
-    private fun postJson(url: HttpUrl, json: String): JSONObject {
+    internal fun postJson(url: HttpUrl, json: String): JSONObject {
         val req = Request.Builder()
             .url(url)
             .post(json.toRequestBody(JSON_MEDIA_TYPE))
@@ -2397,7 +2404,7 @@ class BookDockServer internal constructor(
         return executeJson(req)
     }
 
-    private fun putJson(url: HttpUrl, json: String): JSONObject {
+    internal fun putJson(url: HttpUrl, json: String): JSONObject {
         val req = Request.Builder()
             .url(url)
             .put(json.toRequestBody(JSON_MEDIA_TYPE))
@@ -2405,7 +2412,7 @@ class BookDockServer internal constructor(
         return executeJson(req)
     }
 
-    private fun patchJson(url: HttpUrl, json: String): JSONObject {
+    internal fun patchJson(url: HttpUrl, json: String): JSONObject {
         val req = Request.Builder()
             .url(url)
             .patch(json.toRequestBody(JSON_MEDIA_TYPE))
@@ -2413,7 +2420,7 @@ class BookDockServer internal constructor(
         return executeJson(req)
     }
 
-    private fun deleteJson(url: HttpUrl): JSONObject {
+    internal fun deleteJson(url: HttpUrl): JSONObject {
         val req = Request.Builder()
             .url(url)
             .delete()
@@ -2454,7 +2461,7 @@ class BookDockServer internal constructor(
         }
     }
 
-    private fun <T> executeRaw(
+    internal fun <T> executeRaw(
         request: Request,
         allowPlainNotFound: Boolean = false,
         onCall: (Call) -> Unit = {},
@@ -2737,7 +2744,8 @@ class BookDockServer internal constructor(
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val bookId = obj.stringOrNull("bookVersionId") ?: continue
-                val secs = obj.optInt("durationSeconds", 0) + obj.optInt("referenceDurationSeconds", 0)
+                val secs = obj.optInt("durationSeconds", 0)
+                val refSecs = obj.optInt("referenceDurationSeconds", 0)
                 add(
                     app.bookdock.android.model.ArchiveBookStat(
                         bookId = bookId,
@@ -2756,6 +2764,7 @@ class BookDockServer internal constructor(
                         coverUrl = obj.stringOrNull("coverUrl"),
                         coverPaletteId = obj.stringOrNull("coverPaletteId"),
                         imported = obj.optBoolean("imported", false),
+                        referenceDurationSeconds = refSecs,
                         readStatus = obj.stringOrNull("readStatus"),
                     ),
                 )
@@ -3473,6 +3482,126 @@ class BookDockServer internal constructor(
         data?.getBoolean("remaining") ?: throw ServerException.InvalidResponse()
     }
 
+    suspend fun archiveDataExport(
+        scope: app.bookdock.android.model.ArchiveScope,
+        bookId: String? = null,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val url = apiUrl("archive", "data-export").newBuilder().apply {
+            addQueryParameter("scope", scope.rawValue)
+            if (!bookId.isNullOrBlank()) addQueryParameter("bookId", bookId)
+        }.build()
+        getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+    }
+
+    suspend fun weReadImportBooks(
+        channel: app.bookdock.android.model.WeReadImportChannel,
+        scope: app.bookdock.android.model.ArchiveScope,
+    ): app.bookdock.android.model.ArchiveImportPreview = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("channel", channel.rawValue)
+            .put("scope", scope.rawValue)
+        val data = postJson(apiUrl("reading-imports", "weread", "books"), body.toString())
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.model.ArchiveImportPreview.fromJson(data)
+    }
+
+    suspend fun previewWeReadImport(
+        channel: app.bookdock.android.model.WeReadImportChannel,
+        scope: app.bookdock.android.model.ArchiveScope,
+        bookKeys: List<String>? = null,
+    ): app.bookdock.android.model.ArchiveImportPreview = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("channel", channel.rawValue)
+            .put("scope", scope.rawValue)
+            .apply {
+                if (bookKeys != null) put("bookKeys", JSONArray(bookKeys))
+            }
+        val data = postJson(apiUrl("reading-imports", "weread", "preview"), body.toString())
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.model.ArchiveImportPreview.fromJson(data)
+    }
+
+    suspend fun previewLegadoImport(
+        zipFile: java.io.File,
+        scope: app.bookdock.android.model.ArchiveScope,
+    ): app.bookdock.android.model.ArchiveImportPreview = withContext(Dispatchers.IO) {
+        val url = apiUrl("reading-imports", "legado", "preview").newBuilder()
+            .addQueryParameter("scope", scope.rawValue)
+            .build()
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("file", zipFile.name, zipFile.asRequestBody("application/zip".toMediaType()))
+            .build()
+        val data = executeJson(Request.Builder().url(url).post(body).build())
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.model.ArchiveImportPreview.fromJson(data)
+    }
+
+    suspend fun importReadingHistory(
+        source: app.bookdock.android.model.ReadingImportSource,
+        previewId: String,
+        bookKeys: List<String>? = null,
+        overwrite: List<String> = emptyList(),
+    ): app.bookdock.android.model.ReadingImportResult = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("previewId", previewId)
+            .put("overwrite", JSONArray(overwrite))
+            .apply {
+                if (bookKeys != null) put("bookKeys", JSONArray(bookKeys))
+            }
+        val data = postJson(apiUrl("reading-imports", source.rawValue, "import"), body.toString())
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.model.ReadingImportResult.fromJson(data)
+    }
+
+    suspend fun startWeReadLogin(): app.bookdock.android.model.WeReadLoginStart = withContext(Dispatchers.IO) {
+        val data = postJson(apiUrl("reading-imports", "weread", "web-login"), "{}")
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.model.WeReadLoginStart.fromJson(data) ?: throw ServerException.InvalidResponse()
+    }
+
+    suspend fun weReadLoginStatus(id: String): app.bookdock.android.model.WeReadLoginStatus = withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("reading-imports", "weread", "web-login", id))
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.model.WeReadLoginStatus.fromJson(data)
+    }
+
+    suspend fun cancelWeReadLogin(id: String) = withContext(Dispatchers.IO) {
+        deleteJson(apiUrl("reading-imports", "weread", "web-login", id))
+    }
+
+    suspend fun weReadSessionStatus(): app.bookdock.android.model.WeReadSessionStatus = withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("reading-imports", "weread", "web-session"))
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.model.WeReadSessionStatus.fromJson(data)
+    }
+
+    suspend fun disconnectWeReadSession() = withContext(Dispatchers.IO) {
+        deleteJson(apiUrl("reading-imports", "weread", "web-session"))
+    }
+
+    suspend fun archiveLocatorReport(
+        archiveId: String,
+        targetBookVersionId: String,
+    ): app.bookdock.android.model.ArchiveLocatorReport = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("targetBookVersionId", targetBookVersionId)
+        val data = postJson(apiUrl("reading-imports", "archives", archiveId, "locator-report"), body.toString())
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        app.bookdock.android.model.ArchiveLocatorReport.fromJson(data)
+    }
+
+    suspend fun mountArchive(
+        archiveId: String,
+        targetBookVersionId: String,
+        previewVersion: String?,
+    ): String = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("targetBookVersionId", targetBookVersionId).apply {
+            if (!previewVersion.isNullOrBlank()) put("previewVersion", previewVersion)
+        }
+        val data = postJson(apiUrl("reading-imports", "archives", archiveId, "mount"), body.toString())
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        data.stringOrNull("targetBookVersionId") ?: throw ServerException.InvalidResponse()
+    }
+
     suspend fun claimReadingTimer(
         userId: String,
         deviceId: String,
@@ -3607,7 +3736,7 @@ class BookDockServer internal constructor(
 
     companion object {
         private const val MAX_READER_FILE_BYTES = 512L * 1024L * 1024L
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        internal val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         internal fun parseCatalogSyncPage(data: JSONObject): CatalogSyncPage {
             val mode = data.opt("mode") as? String

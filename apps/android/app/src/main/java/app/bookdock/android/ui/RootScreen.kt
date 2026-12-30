@@ -110,6 +110,7 @@ internal enum class RootTab(val route: String) {
 }
 
 private const val ROUTE_STORAGE = "storage"
+private const val ROUTE_DICTIONARIES = "dictionaries"
 private const val ROUTE_TOC_RULES = "toc_rules"
 private const val ROUTE_REPLACEMENTS = "replacements"
 private const val ROUTE_ABOUT = "about"
@@ -161,7 +162,7 @@ fun RootScreen(
     val focusManager = LocalFocusManager.current
     val selectedTab = when (currentRoute) {
         RootTab.ARCHIVE.route, ROUTE_ARCHIVE_STATS, ROUTE_ARCHIVE_BOOKS -> RootTab.ARCHIVE
-        RootTab.SETTINGS.route, ROUTE_STORAGE, ROUTE_TOC_RULES, ROUTE_REPLACEMENTS, ROUTE_ABOUT, ROUTE_LICENSES,
+        RootTab.SETTINGS.route, ROUTE_STORAGE, ROUTE_DICTIONARIES, ROUTE_TOC_RULES, ROUTE_REPLACEMENTS, ROUTE_ABOUT, ROUTE_LICENSES,
         ROUTE_PROFILE, ROUTE_ACCOUNT_PROFILE, ROUTE_NOTIFICATIONS -> RootTab.SETTINGS
         else -> RootTab.LIBRARY
     }
@@ -360,7 +361,7 @@ fun RootScreen(
                     modifier = Modifier.fillMaxSize(),
                     enterTransition = {
                         val target = targetState.destination.route
-                        if (target == ROUTE_STORAGE || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
+                        if (target == ROUTE_STORAGE || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
                             target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(200))
@@ -370,7 +371,7 @@ fun RootScreen(
                     },
                     exitTransition = {
                         val target = targetState.destination.route
-                        if (target == ROUTE_STORAGE || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
+                        if (target == ROUTE_STORAGE || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
                             target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideOutHorizontally(tween(240)) { -it / 6 } + fadeOut(tween(180))
@@ -380,7 +381,7 @@ fun RootScreen(
                     },
                     popEnterTransition = {
                         val initial = initialState.destination.route
-                        if (initial == ROUTE_STORAGE || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
+                        if (initial == ROUTE_STORAGE || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
                             initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideInHorizontally(tween(240)) { -it / 6 } + fadeIn(tween(180))
@@ -390,7 +391,7 @@ fun RootScreen(
                     },
                     popExitTransition = {
                         val initial = initialState.destination.route
-                        if (initial == ROUTE_STORAGE || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
+                        if (initial == ROUTE_STORAGE || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
                             initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideOutHorizontally(tween(240)) { it / 4 } + fadeOut(tween(180))
@@ -405,8 +406,44 @@ fun RootScreen(
                     composable(RootTab.ARCHIVE.route) {
                         var trash by remember(state.directorySession) { mutableStateOf<LibraryBookItem?>(null) }
                         var upload by remember(state.directorySession) { mutableStateOf<LibraryBookItem.Device?>(null) }
+                        var showImportSheet by remember { mutableStateOf(false) }
+                        var showExportSheet by remember { mutableStateOf(false) }
                         trash?.let { app.bookdock.android.ui.library.BookTrashConfirmation(it, viewModel::moveBookToTrash) { trash = null } }
                         upload?.let { app.bookdock.android.ui.library.BookUploadConfirmation(it, { id -> viewModel.migrateDeviceBook(id) }) { upload = null } }
+                        if (showExportSheet) {
+                            app.bookdock.android.ui.archive.ArchiveDataExportSheet(
+                                isConnected = state.connectedAccount != null,
+                                bookTarget = null,
+                                onExport = viewModel::exportArchiveData,
+                                onDismiss = { showExportSheet = false },
+                            )
+                        }
+                        if (showImportSheet) {
+                            app.bookdock.android.ui.archive.ArchiveImportSheet(
+                                isConnected = state.connectedAccount != null,
+                                connectedAccount = state.connectedAccount,
+                                prefs = viewModel.prefs,
+                                onFetchWeReadSkillConfigured = viewModel::fetchWeReadSkillConfigured,
+                                onVerifyWeReadSession = viewModel::verifyWeReadSession,
+                                onDisconnectWeReadSession = viewModel::disconnectWeReadSession,
+                                onStartServerWeReadLogin = viewModel::startServerWeReadLogin,
+                                onPollServerWeReadLogin = viewModel::pollServerWeReadLogin,
+                                onCancelServerWeReadLogin = viewModel::cancelServerWeReadLogin,
+                                onStartDeviceWeReadLogin = { viewModel.deviceWeReadImport.startQRLogin() },
+                                onFinishDeviceWeReadLogin = { challenge -> viewModel.deviceWeReadImport.finishQRLogin(challenge) },
+                                onPreviewLegado = viewModel::previewLegadoImport,
+                                onFetchWeReadCatalog = viewModel::fetchWeReadCatalog,
+                                onImportServer = viewModel::importServerReadingHistory,
+                                onImportDeviceWeRead = { catalog, scope, keys ->
+                                    val res = viewModel.deviceWeReadImport.importBooks(catalog, scope, keys)
+                                    if (res.imported.isNotEmpty()) viewModel.refreshArchive()
+                                    res
+                                },
+                                onApplyDeviceHistory = viewModel::applyDeviceHistoryEntries,
+                                onLoadCoverBytes = viewModel::fetchImportedCoverBytes,
+                                onDismiss = { showImportSheet = false },
+                            )
+                        }
                         ArchiveScreen(
                             state = state,
                             cover = archiveCover,
@@ -454,6 +491,8 @@ fun RootScreen(
                                 archiveTarget = app.bookdock.android.model.BookArchiveTarget.fromStat(stat).copy(accountScope = state.connectedAccount?.scopeKey)
                                 navController.navigate(ROUTE_BOOK_ARCHIVE) { launchSingleTop = true }
                             },
+                            onOpenImport = { showImportSheet = true },
+                            onOpenExport = { showExportSheet = true },
                         )
                     }
 
@@ -523,6 +562,36 @@ fun RootScreen(
                             val loaded = state.archiveOwner == target
                             val libraryBook = state.resolveBookByStableId(target.stableId)
                             val imageStore = remember(target.stableId) { viewModel.archiveIdeaImages(target) }
+                            var showBookExport by remember(target.stableId) { mutableStateOf(false) }
+                            var showLocator by remember(target.stableId) { mutableStateOf(false) }
+                            val canLink = when {
+                                target.isDevice && target.imported && libraryBook == null -> true
+                                !target.isDevice && (target.imported || !target.sourceAvailable || libraryBook == null) && state.connectedAccount != null -> true
+                                else -> false
+                            }
+                            if (showBookExport) {
+                                app.bookdock.android.ui.archive.ArchiveDataExportSheet(
+                                    isConnected = state.connectedAccount != null,
+                                    bookTarget = target,
+                                    onExport = viewModel::exportArchiveData,
+                                    onDismiss = { showBookExport = false },
+                                )
+                            }
+                            if (showLocator) {
+                                app.bookdock.android.ui.archive.ArchiveLocatorSheet(
+                                    archiveId = target.bookId,
+                                    initialTitle = target.title,
+                                    isLocal = target.isDevice,
+                                    cover = archiveCover,
+                                    onSearchTargets = viewModel::searchLocatorTargets,
+                                    onComputeReport = viewModel::computeLocatorReport,
+                                    onMount = viewModel::mountArchiveTarget,
+                                    onMounted = {
+                                        navController.popBackStack()
+                                    },
+                                    onDismiss = { showLocator = false },
+                                )
+                            }
                             BookArchiveScreen(
                                 target = target,
                                 cover = archiveCover,
@@ -583,6 +652,8 @@ fun RootScreen(
                                 onDeleteReview = { review -> viewModel.deleteArchiveBookReview(review.id, target) },
                                 onOpenBookAtCfi = { cfi -> libraryBook?.let { viewModel.openBookAtCfi(it, cfi) } },
                                 onShowToast = viewModel::showToast,
+                                onOpenExport = { showBookExport = true },
+                                onOpenLink = if (canLink) ({ showLocator = true }) else null,
                                 onBack = { navController.popBackStack() },
                             )
                         }
@@ -604,6 +675,11 @@ fun RootScreen(
                             onOpenSampleBook = viewModel::openSampleBook,
                             onOpenStorageManagement = {
                                 navController.navigate(ROUTE_STORAGE) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenDictionaries = {
+                                navController.navigate(ROUTE_DICTIONARIES) {
                                     launchSingleTop = true
                                 }
                             },
@@ -950,6 +1026,20 @@ fun RootScreen(
                                 )
                             }
                         }
+                    }
+
+                    composable(ROUTE_DICTIONARIES) {
+                        val dictAccount = state.connectedAccount
+                        val dictStore = remember(dictAccount) { viewModel.createDictionaryStore(dictAccount) }
+                        val dictGateway = remember(dictAccount, state.accountProfile?.role, state.instanceInfo?.allowUserResourceUpload) {
+                            viewModel.dictionaryGateway(dictAccount)
+                        }
+                        app.bookdock.android.ui.settings.DictionariesSettingsScreen(
+                            store = dictStore,
+                            exportTempRoot = viewModel.dictionaryExportDir,
+                            serverGateway = dictGateway,
+                            onBack = { navController.popBackStack() },
+                        )
                     }
 
                     composable(ROUTE_TOC_RULES) {
@@ -1717,6 +1807,20 @@ fun RootScreen(
                     orderSync = viewModel.readingOrderSync,
                     connectedAccount = themeAccount,
                     isOwner = state.accountProfile?.role == "owner",
+                    lookupHost = remember(themeAccount) {
+                        app.bookdock.android.ui.reader.ReaderLookupHost(
+                            dictionary = app.bookdock.android.ui.reader.ReaderDictionaryHost(
+                                storeFactory = { viewModel.createDictionaryStore(themeAccount) },
+                                gatewayProvider = { viewModel.dictionaryGateway(themeAccount) },
+                                exportRoot = viewModel.dictionaryExportDir,
+                            ),
+                            translation = app.bookdock.android.ui.reader.ReaderTranslationHost(
+                                prefs = viewModel.prefs,
+                                serverProvider = { themeAccount?.let(viewModel::currentServer) },
+                                account = themeAccount,
+                            ),
+                        )
+                    },
                     onReloadReplacements = viewModel::reloadReaderReplacements,
                     onRetryOpen = viewModel::retryOpenReader,
                     onClose = viewModel::closeReader,

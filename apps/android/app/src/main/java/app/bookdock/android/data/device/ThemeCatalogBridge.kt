@@ -208,6 +208,17 @@ class ThemeCatalogBridge(context: Context) : ThemeCatalogOps {
         return out.trim().toIntOrNull() ?: 0
     }
 
+    /** Formats a `bookdock-data-export` JSON payload via shared `BookDockCatalog.formatArchive`. */
+    suspend fun formatArchive(dataJson: String, formatWire: String, language: String): Pair<String, String> {
+        val out = callJs(
+            "globalThis.BookDockCatalog.formatArchive(JSON.parse(${JSONObject.quote(dataJson)}), ${JSONObject.quote(formatWire)}, ${JSONObject.quote(language)})",
+        )
+        val obj = JSONObject(out)
+        val text = obj.optString("text")
+        val suffix = obj.optString("suffix").ifBlank { formatWire }
+        return text to suffix
+    }
+
     fun dispose() {
         val old = webView
         webView = null

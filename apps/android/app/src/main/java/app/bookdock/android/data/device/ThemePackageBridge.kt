@@ -101,6 +101,46 @@ object ThemePackageBridge {
     private val ORIGIN_URI = ORIGIN.toUri()
     private const val TIMEOUT_MS = 120_000L
 
+    suspend fun readLegado(
+        context: Context,
+        zipFile: File,
+        domainBridge: NativeDomainBridge,
+    ): DeviceHistoryImport.Preview {
+        val stage = createStageDir(context)
+        try {
+            withContext(Dispatchers.IO) {
+                val size = zipFile.length()
+                if (!zipFile.isFile || size !in 1L..ThemePackageProtocol.MAX_LEGADO_ENTRY_BYTES) {
+                    throw ThemePackageException("Legado backup exceeds 64 MB limit or is empty")
+                }
+            }
+            runBridge(
+                context = context,
+                stage = stage,
+                operation = "legado",
+                inputFile = zipFile,
+                libraryRaw = null,
+                selection = null,
+                assetIds = emptyList(),
+                loadAsset = { null },
+            )
+            val args = withContext(Dispatchers.IO) {
+                listOf("bookshelf.json", "bookmark.json", "readRecord.json").map { name ->
+                    val f = File(stage, name)
+                    if (!f.isFile) return@map "[]"
+                    if (f.length() > ThemePackageProtocol.MAX_LEGADO_ENTRY_BYTES) {
+                        throw ThemePackageException("Legado entry exceeds 64 MB limit: $name")
+                    }
+                    f.readText(Charsets.UTF_8)
+                }
+            }
+            val previewJson = domainBridge.legadoPreview(args[0], args[1], args[2])
+            return DeviceHistoryImport.buildLegadoPreview(previewJson)
+        } finally {
+            stage.deleteRecursively()
+        }
+    }
+
     suspend fun importPackage(
         context: Context,
         uri: Uri,
@@ -301,6 +341,7 @@ object ThemePackageBridge {
         val deferred = CompletableDeferred<BridgeResult>()
         val writtenBytes = ConcurrentHashMap<String, Long>()
         val isExport = operation == "export"
+        val isLegado = operation == "legado"
         val appContext = context.applicationContext
         var webView: WebView? = null
         val ioExecutor = Executors.newSingleThreadExecutor()
@@ -423,7 +464,7 @@ object ThemePackageBridge {
                                 }
                                 val current = writtenBytes[name] ?: 0L
                                 if (start != current) throw ThemePackageException("Unexpected chunk offset")
-                                val limit = ThemePackageProtocol.allowedChunkLimit(name, isExport, isLegado = false)
+                                val limit = ThemePackageProtocol.allowedChunkLimit(name, isExport, isLegado = isLegado)
                                     ?: throw ThemePackageException("Disallowed package entry: $name")
                                 val chunk = Base64.getDecoder().decode(b64)
                                 if (chunk.isEmpty()) throw ThemePackageException("Empty chunk")

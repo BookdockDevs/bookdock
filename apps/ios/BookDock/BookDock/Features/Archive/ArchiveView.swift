@@ -1248,7 +1248,8 @@ struct ArchiveImportSheet: View {
                         account: account
                     )
                 } else if let fileURL = legadoFileURL {
-                    let preview = try await server.previewLegadoImport(fileURL, scope: .all)
+                    let saved = UserDefaults.standard.string(forKey: ArchiveImportPreviewView.scopeStorageKey).flatMap(ArchiveScope.init(rawValue:)) ?? .all
+                    let preview = try await server.previewLegadoImport(fileURL, scope: saved)
                     guard model.server === server, server.account == account, !Task.isCancelled else { return }
                     previewPayload = PreviewPayload(
                         source: .legado,
@@ -1577,7 +1578,7 @@ private struct ArchiveImportPreviewView: View {
     @State private var conflictsToShow: [ReadingImportResult.Conflict] = []
     @State private var showConflicts = false
 
-    private static let scopeStorageKey = "bd-reading-import-scope"
+    static let scopeStorageKey = "bd-reading-import-scope"
 
     private struct SavedSortPreference: Codable {
         let field: String
@@ -1597,7 +1598,7 @@ private struct ArchiveImportPreviewView: View {
 
         let savedScopeRaw = UserDefaults.standard.string(forKey: Self.scopeStorageKey)
         let savedScope = savedScopeRaw.flatMap(ArchiveScope.init(rawValue:)) ?? .all
-        _scope = State(initialValue: savedScope)
+        _scope = State(initialValue: payload.source == .legado ? (payload.serverPreview?.scope ?? savedScope) : savedScope)
 
         let sortKey = Self.sortStorageKey(for: payload)
         if let data = UserDefaults.standard.data(forKey: sortKey),
@@ -1731,7 +1732,7 @@ private struct ArchiveImportPreviewView: View {
     var body: some View {
         VStack(spacing: 0) {
             if showScopeControl {
-                Picker(bookDockText("导入范围"), selection: $scope) {
+                Picker(bookDockText("导入范围"), selection: Binding(get: { scope }, set: selectScope)) {
                     Text(bookDockText("全部")).tag(ArchiveScope.all)
                     Text(bookDockText("时长")).tag(ArchiveScope.time)
                     Text(bookDockText("笔记")).tag(ArchiveScope.notes)
@@ -1739,12 +1740,7 @@ private struct ArchiveImportPreviewView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
-                .onChange(of: scope) { _, newScope in
-                    UserDefaults.standard.set(newScope.rawValue, forKey: Self.scopeStorageKey)
-                    if isServerMode && payload.source == .legado, let fileURL = payload.legadoFileURL {
-                        Task { await refreshLegadoScopePreview(fileURL: fileURL, scope: newScope) }
-                    }
-                }
+                .disabled(busy)
             }
 
             if isServerMode {
@@ -2025,15 +2021,28 @@ private struct ArchiveImportPreviewView: View {
         }
     }
 
-    private func refreshLegadoScopePreview(fileURL: URL, scope: ArchiveScope) async {
-        guard let server = model.server else { return }
+    private func selectScope(_ next: ArchiveScope) {
+        guard !busy, next != scope else { return }
+        guard isServerMode, payload.source == .legado, let fileURL = payload.legadoFileURL else {
+            scope = next
+            UserDefaults.standard.set(next.rawValue, forKey: Self.scopeStorageKey)
+            return
+        }
         busy = true
-        defer { busy = false }
-        do {
-            serverPreview = try await server.previewLegadoImport(fileURL, scope: scope)
-            selectedKeys.removeAll()
-        } catch {
-            errorMessage = BookDockServer.userFacingMessage(for: error)
+        Task {
+            defer { busy = false }
+            do {
+                guard let server = model.server, server.account == payload.account else { throw ServerError.status(403) }
+                let preview = try await server.previewLegadoImport(fileURL, scope: next)
+                guard model.server === server, server.account == payload.account, !Task.isCancelled else { return }
+                guard preview.scope == next, preview.previewId != nil else { throw ReaderServiceError.unavailable }
+                serverPreview = preview
+                selectedKeys.removeAll()
+                scope = next
+                UserDefaults.standard.set(next.rawValue, forKey: Self.scopeStorageKey)
+            } catch {
+                errorMessage = BookDockServer.userFacingMessage(for: error)
+            }
         }
     }
 
@@ -2046,6 +2055,7 @@ private struct ArchiveImportPreviewView: View {
         do {
             if let account = payload.account {
                 guard let server = model.server, server.account == account else { throw ServerError.status(403) }
+                guard payload.source != .legado || serverPreview?.scope == activeScope else { throw ReaderServiceError.unavailable }
                 var previewID = serverPreview?.previewId
                 if previewID == nil {
                     if payload.source == .weread {

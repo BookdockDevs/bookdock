@@ -69,6 +69,10 @@ data class BookArchiveTarget(
     val title: String,
     val author: String = "",
     val accountScope: String? = null,
+    val imported: Boolean = false,
+    val coverUrl: String? = null,
+    val referenceDurationSeconds: Int = 0,
+    val sourceAvailable: Boolean = true,
 ) : java.io.Serializable {
     val stableId: String get() = (if (isDevice) "device:" else "server:") + bookId
 
@@ -88,6 +92,10 @@ data class BookArchiveTarget(
             isDevice = stat.isDevice,
             title = stat.title,
             author = stat.author,
+            imported = stat.imported,
+            coverUrl = stat.coverUrl,
+            referenceDurationSeconds = stat.referenceDurationSeconds,
+            sourceAvailable = !stat.imported,
         )
     }
 }

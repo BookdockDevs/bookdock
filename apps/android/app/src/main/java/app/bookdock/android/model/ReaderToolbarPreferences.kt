@@ -62,7 +62,7 @@ enum class ReaderSelectionAction(val rawValue: String) {
     ;
 
     val isSupportedOnAndroid: Boolean
-        get() = this == HIGHLIGHT || this == NOTE || this == COPY || this == SEARCH || this == SHARE || this == REPLACE
+        get() = this == HIGHLIGHT || this == NOTE || this == COPY || this == DICTIONARY || this == TRANSLATE || this == SEARCH || this == SHARE || this == REPLACE
 
     companion object {
         val defaultOrder: List<ReaderSelectionAction> = listOf(

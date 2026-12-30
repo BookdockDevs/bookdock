@@ -97,6 +97,8 @@ import app.bookdock.android.data.device.ReadingReplacementStore
 import app.bookdock.android.data.device.ReadingRuleValidationException
 import app.bookdock.android.data.device.ReadingRulesStore
 import app.bookdock.android.data.device.RuleResource
+import app.bookdock.android.data.server.fetchAIStatus
+import app.bookdock.android.data.server.fetchTranslationPreferences
 import app.bookdock.android.ui.settings.ReplacementRuleDraft
 import app.bookdock.android.ui.settings.ReplacementRuleEditorSheet
 import app.bookdock.android.ui.settings.ReplacementRuleScope
@@ -173,6 +175,17 @@ private data class NoteDraft(
     val overlappingHighlights: List<ReaderAnnotationHit> = emptyList(),
 )
 
+data class ReaderLookupHost(
+    val dictionary: ReaderDictionaryHost,
+    val translation: ReaderTranslationHost,
+)
+
+data class ReaderDictionaryHost(
+    val storeFactory: () -> app.bookdock.android.data.device.DictionaryStore,
+    val gatewayProvider: () -> app.bookdock.android.data.device.DictionaryServerGateway?,
+    val exportRoot: java.io.File,
+)
+
 @Composable
 fun ReaderScreen(
     shareAuthor: String,
@@ -212,6 +225,7 @@ fun ReaderScreen(
     orderSync: ReadingOrderSync? = null,
     connectedAccount: ServerAccount? = null,
     isOwner: Boolean = false,
+    lookupHost: ReaderLookupHost? = null,
     onReloadReplacements: suspend (Long, String?, Double?, List<ReaderReplacementRule>) -> Unit = { _, _, _, _ -> },
     onRetryOpen: () -> Unit,
     onClose: () -> Unit,
@@ -301,6 +315,8 @@ fun ReaderScreen(
     var showAutoReadingSheet by remember(session.generation) { mutableStateOf(false) }
     var showReplacementsSheet by remember(session.generation) { mutableStateOf(false) }
     var selectionReplacementTarget by remember(session.generation) { mutableStateOf<ReaderSelectionEvent?>(null) }
+    var dictionaryTarget by remember(session.generation, connectedAccount) { mutableStateOf<String?>(null) }
+    var translationTarget by remember(session.generation, connectedAccount) { mutableStateOf<String?>(null) }
     var replacementRules by remember(session.generation) { mutableStateOf<List<ReaderReplacementRule>>(emptyList()) }
     var replacementMatchCounts by remember(session.generation) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var replacementCountsKey by remember(session.generation) { mutableStateOf<String?>(null) }
@@ -1073,7 +1089,7 @@ fun ReaderScreen(
     }
 
     fun timerPanelOpen() = showContentsSheet || showAppearanceSheet || showNotesSheet || showDataSheet || showAutoReadingSheet ||
-        showReplacementsSheet || selectionReplacementTarget != null || searchNavigatorVisible || manualTimer != null || pendingManualTime != null
+        showReplacementsSheet || selectionReplacementTarget != null || dictionaryTarget != null || translationTarget != null || searchNavigatorVisible || manualTimer != null || pendingManualTime != null
     fun timerBodyVisible() = ready && session.openError == null && localFailure == null &&
         !timerPanelOpen() && noteDraft == null
 
@@ -1199,6 +1215,14 @@ fun ReaderScreen(
                 showAppearanceSheet = true
             }
             selectionReplacementTarget != null -> selectionReplacementTarget = null
+            dictionaryTarget != null -> {
+                dictionaryTarget = null
+                webViewRef?.clearSelection()
+            }
+            translationTarget != null -> {
+                translationTarget = null
+                webViewRef?.clearSelection()
+            }
             timerLocked -> Unit
             else -> onClose()
         }
@@ -2338,6 +2362,18 @@ fun ReaderScreen(
                     webViewRef?.clearSelection()
                     toastMessage = copiedText
                 },
+                onDictionary = if (lookupHost != null && selectedSearchTerm.isNotEmpty()) {
+                    {
+                        dictionaryTarget = currentSel.text
+                        activeSelection = null
+                    }
+                } else null,
+                onTranslate = if (lookupHost != null && selectedSearchTerm.isNotEmpty()) {
+                    {
+                        translationTarget = currentSel.text
+                        activeSelection = null
+                    }
+                } else null,
                 onSearch = {
                     activeSelection = null
                     webViewRef?.clearSelection()
@@ -2898,131 +2934,65 @@ fun ReaderScreen(
         )
     }
 
-    if (showReplacementsSheet && supportsReplacements) {
-        val store = rulesStore!!
-        ReaderBookReplacementsSheet(
-            bookId = replacementBookId,
-            isServerBook = session.content is ReadingContent.Server,
-            rules = replacementRules,
-            chapters = chapters,
-            matchCounts = replacementMatchCounts,
-            readerReady = ready,
-            canEditBookRules = true,
-            canPublishToInstance = connectedAccount != null && isOwner,
-            onToggleOverride = { rule, desired ->
-                val content = session.content
-                val server = connectedAccount?.let(serverForSession)
-                if (content is ReadingContent.Device) {
-                    withContext(Dispatchers.IO) {
-                        store.editDeviceRules { current ->
-                            val currentBook = current.overrides[content.bookKey].orEmpty()
-                            val nextBook = if (desired == null) currentBook - rule.id else currentBook + (rule.id to desired)
-                            val nextOverrides = if (nextBook.isEmpty()) current.overrides - content.bookKey else current.overrides + (content.bookKey to nextBook)
-                            current.copy(overrides = nextOverrides)
-                        }
-                    }
-                } else if (server != null) {
-                    server.setReplacementOverride(rule.id, replacementBookId, desired)
-                }
-                refreshReplacementList(triggerRemount = true)
-            },
-            onToggleBookRule = { rule, enabled ->
-                val content = session.content
-                val server = connectedAccount?.let(serverForSession)
-                if (content is ReadingContent.Device) {
-                    withContext(Dispatchers.IO) {
-                        store.editDeviceRules { current ->
-                            current.copy(
-                                replacements = current.replacements.map {
-                                    if (it.id == rule.id) it.copy(enabled = enabled) else it
-                                },
-                            )
-                        }
-                    }
-                } else if (server != null) {
-                    server.updateReplacementRule(rule.id, JSONObject().put("enabled", enabled))
-                }
-                refreshReplacementList(triggerRemount = true)
-            },
-            onSaveRule = { existing, draft -> saveReplacementDraft(existing, draft) },
-            onDeleteRule = { rule ->
-                val content = session.content
-                val server = connectedAccount?.let(serverForSession)
-                if (content is ReadingContent.Device && rule.mine == null) {
-                    withContext(Dispatchers.IO) {
-                        store.editDeviceRules { current ->
-                            current.copy(replacements = current.replacements.filterNot { it.id == rule.id })
-                        }
-                    }
-                } else if (server != null) {
-                    server.deleteReplacementRule(rule.id)
-                }
-                refreshReplacementList(triggerRemount = true)
-            },
-            onJumpToPoint = { href, textOffset, replacement ->
-                showReplacementsSheet = false
-                showAppearanceSheet = false
-                webViewRef?.jumpToReplacement(href, textOffset, replacement)
-            },
-            onLoadCounts = { loadReplacementMatchCounts() },
-            onDismiss = {
-                showReplacementsSheet = false
-                showAppearanceSheet = true
-            },
-        )
-    }
+    ReaderReplacementOverlays(
+        showReplacementsSheet = showReplacementsSheet && supportsReplacements,
+        selectionReplacementTarget = selectionReplacementTarget,
+        rulesStore = rulesStore,
+        replacementBookId = replacementBookId,
+        content = session.content,
+        replacementRules = replacementRules,
+        chapters = chapters,
+        replacementMatchCounts = replacementMatchCounts,
+        readerReady = ready,
+        connectedAccount = connectedAccount,
+        isOwner = isOwner,
+        serverForSession = serverForSession,
+        onRefreshList = { refreshReplacementList(triggerRemount = true) },
+        onSaveDraft = { existing, draft, selection -> saveReplacementDraft(existing, draft, selection = selection) },
+        onLoadCounts = { loadReplacementMatchCounts() },
+        onJumpToPoint = { href, textOffset, replacement ->
+            showReplacementsSheet = false
+            showAppearanceSheet = false
+            webViewRef?.jumpToReplacement(href, textOffset, replacement)
+        },
+        onDismissList = {
+            showReplacementsSheet = false
+            showAppearanceSheet = true
+        },
+        onDismissSelectionEditor = { selectionReplacementTarget = null },
+    )
 
-    selectionReplacementTarget?.let { targetSel ->
-        val existingGroups = replacementRules
-            .filter { it.matchType == "pattern" && it.bookId.isNullOrEmpty() }
-            .mapNotNull { it.group?.trim()?.takeIf(String::isNotEmpty) }
-            .distinct()
-            .sorted()
-        ReplacementRuleEditorSheet(
-            initial = null,
-            bookId = replacementBookId,
-            selection = targetSel,
-            existingGroups = existingGroups,
-            canPublishToInstance = connectedAccount != null && isOwner,
-            onDismiss = { selectionReplacementTarget = null },
-            onSave = { draft -> saveReplacementDraft(null, draft, selection = targetSel) },
+    if (lookupHost != null) {
+        ReaderLookupOverlays(
+            dictionaryTarget = dictionaryTarget,
+            translationTarget = translationTarget,
+            serverBookId = (session.content as? ReadingContent.Server)?.bookId,
+            sessionKey = session.generation to connectedAccount,
+            connectedAccount = connectedAccount,
+            host = lookupHost,
+            onDismissDictionary = {
+                dictionaryTarget = null
+                webViewRef?.clearSelection()
+            },
+            onDismissTranslation = {
+                translationTarget = null
+                webViewRef?.clearSelection()
+            },
         )
     }
 
     shareMark?.let { mark ->
-        val shareSystemLabel = stringResource(R.string.share_card_font_system)
-        val shareDefaultLabel = stringResource(R.string.reader_font_default)
-        val deviceFontMimes = remember(fontController, themeGeneration) {
-            fontController?.store?.deviceFonts()?.associate { it.id to it.mime.lowercase() }.orEmpty()
-        }
-        val visibleShareFonts = (themeSource.availableFonts - themeSource.hiddenFontIDs)
-            .filterNot { it in themeSource.fontAliases.keys }
-            .filterNot { id -> deviceFontMimes[id]?.contains("woff") == true }
-            .distinct()
-        ReaderShareSheet(
+        ReaderShareOverlay(
             title = session.title,
             author = session.author,
             mark = mark,
-            reader = shareAuthor,
-            loadAvatar = loadShareAvatar,
-            fonts = visibleShareFonts,
-            loadFont = { loadThemeResource("font", it, false)?.bytes },
-            loadFontFile = { id -> fontController?.store?.resolveLocalFontFile(id) },
-            fontLabel = { id ->
-                app.bookdock.android.model.ReaderFontOrdering.resolveDisplayName(
-                    rawId = id,
-                    systemLabel = shareSystemLabel,
-                    fallbackLabel = shareDefaultLabel,
-                    themeSource = themeSource,
-                    localAlias = { fid, isServer ->
-                        fontController?.let { it.prefs.loadFontDisplayName(it.orderScope, fid, isServer) }
-                    },
-                    builtinCatalogName = { fid ->
-                        fontController?.store?.builtinCatalog()?.firstOrNull { it.id == fid }?.name
-                    },
-                )
-            },
-            dismiss = { shareMark = null },
+            shareAuthor = shareAuthor,
+            loadShareAvatar = loadShareAvatar,
+            fontController = fontController,
+            themeGeneration = themeGeneration,
+            themeSource = themeSource,
+            loadThemeResource = loadThemeResource,
+            onDismiss = { shareMark = null },
         )
     }
 
@@ -3066,4 +3036,192 @@ private fun readCurrentBrightness(activity: Activity?, context: android.content.
         else -> 255f
     }
     return (sys / maxScale).coerceIn(0.05f, 1.0f)
+}
+
+@Composable
+private fun ReaderLookupOverlays(
+    dictionaryTarget: String?,
+    translationTarget: String?,
+    serverBookId: String?,
+    sessionKey: Pair<Long, ServerAccount?>,
+    connectedAccount: ServerAccount?,
+    host: ReaderLookupHost,
+    onDismissDictionary: () -> Unit,
+    onDismissTranslation: () -> Unit,
+) {
+    LaunchedEffect(connectedAccount, host.translation) {
+        val server = host.translation.serverProvider() ?: return@LaunchedEffect
+        launch { runCatching { server.fetchAIStatus(force = false) } }
+        launch { runCatching { server.fetchTranslationPreferences(force = false) } }
+    }
+    dictionaryTarget?.let { targetText ->
+        val dictStore = remember(sessionKey) { host.dictionary.storeFactory() }
+        val dictGateway = remember(sessionKey) { host.dictionary.gatewayProvider() }
+        ReaderDictionarySheet(
+            selection = targetText,
+            store = dictStore,
+            exportTempRoot = host.dictionary.exportRoot,
+            serverGateway = dictGateway,
+            onDismiss = onDismissDictionary,
+        )
+    }
+    translationTarget?.let { targetText ->
+        ReaderTranslationSheet(
+            selectionText = targetText,
+            serverBookId = serverBookId,
+            host = host.translation,
+            onDismiss = onDismissTranslation,
+        )
+    }
+}
+
+@Composable
+private fun ReaderShareOverlay(
+    title: String,
+    author: String?,
+    mark: ReaderMark,
+    shareAuthor: String,
+    loadShareAvatar: suspend () -> ByteArray?,
+    fontController: ReaderFontController?,
+    themeGeneration: Long,
+    themeSource: ReaderThemeSource,
+    loadThemeResource: suspend (String, String, Boolean) -> PublicationEntryBytes?,
+    onDismiss: () -> Unit,
+) {
+    val shareSystemLabel = stringResource(R.string.share_card_font_system)
+    val shareDefaultLabel = stringResource(R.string.reader_font_default)
+    val deviceFontMimes = remember(fontController, themeGeneration) {
+        fontController?.store?.deviceFonts()?.associate { it.id to it.mime.lowercase() }.orEmpty()
+    }
+    val visibleShareFonts = (themeSource.availableFonts - themeSource.hiddenFontIDs)
+        .filterNot { it in themeSource.fontAliases.keys }
+        .filterNot { id -> deviceFontMimes[id]?.contains("woff") == true }
+        .distinct()
+    ReaderShareSheet(
+        title = title,
+        author = author,
+        mark = mark,
+        reader = shareAuthor,
+        loadAvatar = loadShareAvatar,
+        fonts = visibleShareFonts,
+        loadFont = { loadThemeResource("font", it, false)?.bytes },
+        loadFontFile = { id -> fontController?.store?.resolveLocalFontFile(id) },
+        fontLabel = { id ->
+            app.bookdock.android.model.ReaderFontOrdering.resolveDisplayName(
+                rawId = id,
+                systemLabel = shareSystemLabel,
+                fallbackLabel = shareDefaultLabel,
+                themeSource = themeSource,
+                localAlias = { fid, isServer ->
+                    fontController?.let { it.prefs.loadFontDisplayName(it.orderScope, fid, isServer) }
+                },
+                builtinCatalogName = { fid ->
+                    fontController?.store?.builtinCatalog()?.firstOrNull { it.id == fid }?.name
+                },
+            )
+        },
+        dismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun ReaderReplacementOverlays(
+    showReplacementsSheet: Boolean,
+    selectionReplacementTarget: ReaderSelectionEvent?,
+    rulesStore: ReadingRulesStore?,
+    replacementBookId: String,
+    content: ReadingContent,
+    replacementRules: List<ReaderReplacementRule>,
+    chapters: List<ReaderChapter>,
+    replacementMatchCounts: Map<String, Int>,
+    readerReady: Boolean,
+    connectedAccount: ServerAccount?,
+    isOwner: Boolean,
+    serverForSession: (ServerAccount) -> BookDockServer?,
+    onRefreshList: suspend () -> Unit,
+    onSaveDraft: suspend (ReaderReplacementRule?, ReplacementRuleDraft, ReaderSelectionEvent?) -> Unit,
+    onLoadCounts: suspend () -> Unit,
+    onJumpToPoint: (String, Int?, String?) -> Unit,
+    onDismissList: () -> Unit,
+    onDismissSelectionEditor: () -> Unit,
+) {
+    if (showReplacementsSheet && rulesStore != null) {
+        ReaderBookReplacementsSheet(
+            bookId = replacementBookId,
+            isServerBook = content is ReadingContent.Server,
+            rules = replacementRules,
+            chapters = chapters,
+            matchCounts = replacementMatchCounts,
+            readerReady = readerReady,
+            canEditBookRules = true,
+            canPublishToInstance = connectedAccount != null && isOwner,
+            onToggleOverride = { rule, desired ->
+                val server = connectedAccount?.let(serverForSession)
+                if (content is ReadingContent.Device) {
+                    withContext(Dispatchers.IO) {
+                        rulesStore.editDeviceRules { current ->
+                            val currentBook = current.overrides[content.bookKey].orEmpty()
+                            val nextBook = if (desired == null) currentBook - rule.id else currentBook + (rule.id to desired)
+                            val nextOverrides = if (nextBook.isEmpty()) current.overrides - content.bookKey else current.overrides + (content.bookKey to nextBook)
+                            current.copy(overrides = nextOverrides)
+                        }
+                    }
+                } else if (server != null) {
+                    server.setReplacementOverride(rule.id, replacementBookId, desired)
+                }
+                onRefreshList()
+            },
+            onToggleBookRule = { rule, enabled ->
+                val server = connectedAccount?.let(serverForSession)
+                if (content is ReadingContent.Device) {
+                    withContext(Dispatchers.IO) {
+                        rulesStore.editDeviceRules { current ->
+                            current.copy(
+                                replacements = current.replacements.map {
+                                    if (it.id == rule.id) it.copy(enabled = enabled) else it
+                                },
+                            )
+                        }
+                    }
+                } else if (server != null) {
+                    server.updateReplacementRule(rule.id, JSONObject().put("enabled", enabled))
+                }
+                onRefreshList()
+            },
+            onSaveRule = { existing, draft -> onSaveDraft(existing, draft, null) },
+            onDeleteRule = { rule ->
+                val server = connectedAccount?.let(serverForSession)
+                if (content is ReadingContent.Device && rule.mine == null) {
+                    withContext(Dispatchers.IO) {
+                        rulesStore.editDeviceRules { current ->
+                            current.copy(replacements = current.replacements.filterNot { it.id == rule.id })
+                        }
+                    }
+                } else if (server != null) {
+                    server.deleteReplacementRule(rule.id)
+                }
+                onRefreshList()
+            },
+            onJumpToPoint = onJumpToPoint,
+            onLoadCounts = onLoadCounts,
+            onDismiss = onDismissList,
+        )
+    }
+
+    selectionReplacementTarget?.let { targetSel ->
+        val existingGroups = replacementRules
+            .filter { it.matchType == "pattern" && it.bookId.isNullOrEmpty() }
+            .mapNotNull { it.group?.trim()?.takeIf(String::isNotEmpty) }
+            .distinct()
+            .sorted()
+        ReplacementRuleEditorSheet(
+            initial = null,
+            bookId = replacementBookId,
+            selection = targetSel,
+            existingGroups = existingGroups,
+            canPublishToInstance = connectedAccount != null && isOwner,
+            onDismiss = onDismissSelectionEditor,
+            onSave = { draft -> onSaveDraft(null, draft, targetSel) },
+        )
+    }
 }

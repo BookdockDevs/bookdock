@@ -860,6 +860,13 @@ class DeviceVaultDatabase private constructor(
             if (scope != "notes") {
                 db.delete("device_reading_sessions", "book_id = ?", arrayOf(bookId))
                 db.delete("device_reading_completions", "book_id = ?", arrayOf(bookId))
+                if (scope == "time") {
+                    val obj = readBookRecordsLocked(db, bookId)
+                    if (obj.has("mountedArchiveDurations")) {
+                        obj.remove("mountedArchiveDurations")
+                        writeBookRecordsLocked(db, bookId, obj)
+                    }
+                }
             }
             if (scope != "time") {
                 db.delete("device_marks", "book_id = ?", arrayOf(bookId))
@@ -876,7 +883,7 @@ class DeviceVaultDatabase private constructor(
             }
             val remaining = listOf("device_marks", "device_reading_sessions", "device_reading_completions").any { table ->
                 db.rawQuery("SELECT 1 FROM $table WHERE book_id = ? LIMIT 1", arrayOf(bookId)).use { it.moveToFirst() }
-            } || getBookReviewLocked(db, bookId) != null
+            } || getBookReviewLocked(db, bookId) != null || getMountedArchiveDurationsLocked(db, bookId).isNotEmpty()
             db.setTransactionSuccessful()
             remaining
         } finally {
@@ -914,6 +921,104 @@ class DeviceVaultDatabase private constructor(
             review
         } finally {
             db.endTransaction()
+        }
+    }
+
+    fun getMountedArchiveDurations(bookId: String): Map<String, Int> = synchronized(lock) {
+        getMountedArchiveDurationsLocked(helper.readableDatabase, bookId)
+    }
+
+    fun getAllMountedArchiveIds(prefix: String? = null): Set<String> = synchronized(lock) {
+        val db = helper.readableDatabase
+        val result = mutableSetOf<String>()
+        db.rawQuery(
+            "SELECT r.payload, b.payload FROM device_book_records r INNER JOIN books b ON b.id = r.book_id WHERE b.pending_import = 0",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                if (JSONObject(cursor.getString(1)).optBoolean("removeReadingData")) continue
+                val obj = JSONObject(cursor.getString(0))
+                val mounted = obj.optJSONObject("mountedArchiveDurations") ?: continue
+                val keys = mounted.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (prefix == null || k.startsWith(prefix)) result.add(k)
+                }
+            }
+        }
+        result
+    }
+
+    /**
+     * Atomically applies an imported archive's marks and cumulative duration to a device book,
+     * mirroring iOS `DeviceReadingRecords.applyImportedArchive`.
+     */
+    fun applyImportedArchive(
+        bookId: String,
+        entryId: String,
+        marks: List<app.bookdock.android.model.ReaderMark>,
+        durationSeconds: Int,
+    ): Pair<Int, Int> = synchronized(lock) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val currentMarks = mutableListOf<app.bookdock.android.model.ReaderMark>()
+            db.rawQuery(
+                "SELECT payload FROM device_marks WHERE book_id = ? ORDER BY updated_at DESC, rowid DESC",
+                arrayOf(bookId),
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    app.bookdock.android.model.ReaderMark.fromJson(JSONObject(cursor.getString(0)))?.let(currentMarks::add)
+                }
+            }
+            val existingIds = currentMarks.map { it.id }.toMutableSet()
+            var inserted = 0
+            var positioned = 0
+            val nextMarks = currentMarks.toMutableList()
+            for (mark in marks) {
+                if (!existingIds.add(mark.id)) continue
+                nextMarks.add(mark)
+                inserted += 1
+                if (mark.locationAvailable == true && mark.cfiRange?.startsWith("epubcfi(") == true) {
+                    positioned += 1
+                }
+            }
+            if (inserted > 0) {
+                db.delete("device_marks", "book_id = ?", arrayOf(bookId))
+                for (mark in nextMarks) {
+                    val values = ContentValues().apply {
+                        put("book_id", bookId)
+                        put("id", mark.id)
+                        put("payload", mark.toJson().toString())
+                        put("updated_at", mark.updatedAt ?: mark.createdAt ?: System.currentTimeMillis())
+                    }
+                    db.insertOrThrow("device_marks", null, values)
+                }
+            }
+            // The key also prevents a notes-only archive from being imported again.
+            val payload = readBookRecordsLocked(db, bookId)
+            val mounted = payload.optJSONObject("mountedArchiveDurations") ?: JSONObject()
+            if (!mounted.has(entryId) || durationSeconds > mounted.optInt(entryId)) {
+                mounted.put(entryId, durationSeconds.coerceAtLeast(0))
+                payload.put("mountedArchiveDurations", mounted)
+                writeBookRecordsLocked(db, bookId, payload)
+            }
+            db.setTransactionSuccessful()
+            inserted to positioned
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun getMountedArchiveDurationsLocked(db: SQLiteDatabase, bookId: String): Map<String, Int> {
+        val mounted = readBookRecordsLocked(db, bookId).optJSONObject("mountedArchiveDurations") ?: return emptyMap()
+        return buildMap {
+            val keys = mounted.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = mounted.optInt(k, 0)
+                if (v > 0) put(k, v)
+            }
         }
     }
 

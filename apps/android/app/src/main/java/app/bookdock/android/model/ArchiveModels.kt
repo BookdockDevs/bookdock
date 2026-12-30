@@ -386,10 +386,12 @@ data class ArchiveBookStat(
     val format: String? = null,
     val days: Int = 0,
     val imported: Boolean = false,
+    val referenceDurationSeconds: Int = 0,
     val markTimes: Map<ArchiveRecordKind, LongRange> = emptyMap(),
     val readStatus: String? = null,
 ) {
     val totalNotes: Int get() = highlights + ideas + bookmarks
+    val displayDurationSeconds: Int get() = durationSeconds + referenceDurationSeconds
 }
 
 data class ArchiveCategoryStat(

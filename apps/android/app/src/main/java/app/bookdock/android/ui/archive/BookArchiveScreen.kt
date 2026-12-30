@@ -135,6 +135,8 @@ internal fun BookArchiveScreen(
     onDeleteReview: (ArchiveReviewItem) -> Unit,
     onOpenBookAtCfi: (String) -> Unit,
     onShowToast: (String) -> Unit,
+    onOpenExport: (() -> Unit)? = null,
+    onOpenLink: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
@@ -248,6 +250,19 @@ internal fun BookArchiveScreen(
                             BookdockMenuItem(text = stringResource(R.string.archive_add_time), onClick = {
                                 moreMenuExpanded = false
                                 showAddTime = true
+                            })
+                        }
+                        if (onOpenExport != null) {
+                            BookdockMenuItem(text = stringResource(R.string.archive_export_book_title), onClick = {
+                                moreMenuExpanded = false
+                                onOpenExport()
+                            })
+                        }
+                        if (onOpenLink != null) {
+                            val linkLabel = if (target.isDevice) R.string.archive_link_local_book else R.string.archive_link_book
+                            BookdockMenuItem(text = stringResource(linkLabel), onClick = {
+                                moreMenuExpanded = false
+                                onOpenLink()
                             })
                         }
                         if (canClearArchive) {
