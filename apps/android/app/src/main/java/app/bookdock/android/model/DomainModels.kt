@@ -996,9 +996,15 @@ data class BookShareContext(
             .joinToString(" · ")
 }
 
+data class MetadataLookupKeys(
+    val googlebooks: String? = null,
+    val weread: String? = null,
+)
+
 data class MetadataLookupConfiguration(
     val googlebooks: Boolean = false,
     val weread: Boolean = false,
+    val keys: MetadataLookupKeys? = null,
 )
 
 data class MetadataLookupProvider(
@@ -1007,6 +1013,7 @@ data class MetadataLookupProvider(
     val isPersonal: Boolean = false,
     val hasDetail: Boolean = false,
     val hasIcon: Boolean = false,
+    val isDevicePersonal: Boolean = false,
 )
 
 data class MetadataSearchCandidate(
@@ -1026,6 +1033,7 @@ data class MetadataSearchCandidate(
     val subjects: List<String> = emptyList(),
     val category: String? = null,
     val tags: List<String> = emptyList(),
+    val execution: MetadataExecution? = null,
 ) {
     fun merging(detail: MetadataSearchCandidate): MetadataSearchCandidate {
         fun pick(primary: String?, fallback: String?): String? =

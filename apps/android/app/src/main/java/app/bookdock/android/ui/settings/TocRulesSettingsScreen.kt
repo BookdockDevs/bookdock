@@ -57,7 +57,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -82,6 +84,7 @@ import app.bookdock.android.data.device.RuleResource
 import app.bookdock.android.data.server.BookDockServer
 import app.bookdock.android.data.server.ServerException
 import app.bookdock.android.model.ServerAccount
+import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockGroupedCard
@@ -99,6 +102,9 @@ import app.bookdock.android.ui.components.BookdockSwipeActionRow
 import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.components.BookdockTextField
 import app.bookdock.android.ui.components.BookdockToastBanner
+import app.bookdock.android.ui.components.ContextMenuAnchorBounds
+import app.bookdock.android.ui.components.LocalBookdockContextMenu
+import app.bookdock.android.ui.components.contextMenuAnchor
 import app.bookdock.android.ui.components.ReorderableResourceCard
 import app.bookdock.android.ui.components.ResourceDragHandle
 import app.bookdock.android.ui.components.ResourceOrderEditButton
@@ -138,6 +144,8 @@ fun TocRulesSettingsScreen(
 ) {
     val colors = BookdockTheme.colors
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val contextMenu = LocalBookdockContextMenu.current
     val resources = androidx.compose.ui.platform.LocalResources.current
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
@@ -741,6 +749,57 @@ fun TocRulesSettingsScreen(
                                 var rowMenuExpanded by remember(item.id) { mutableStateOf(false) }
                                 val canUpload = item.isDevice && account != null
                                 val hasRowMenu = item.mine || canUpload
+                                val anchorKey = "toc:${item.id}"
+                                val rowBounds = remember(item.id) { ContextMenuAnchorBounds() }
+                                val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
+                                val tocRowBody: @Composable () -> Unit = {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 54.dp)
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = item.name,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = colors.ink,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (!item.mine || item.availability == "instance") {
+                                                    Text(
+                                                        text = stringResource(R.string.reader_font_instance_shared),
+                                                        fontSize = 11.sp,
+                                                        color = colors.inkSecondary,
+                                                        modifier = Modifier
+                                                            .clip(CircleShape)
+                                                            .background(colors.surfaceMuted)
+                                                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = stringResource(R.string.toc_rule_levels_fmt, item.patterns.size),
+                                                fontSize = 12.sp,
+                                                color = colors.inkSecondary,
+                                            )
+                                        }
+                                        BookdockSwitch(
+                                            checked = item.enabled,
+                                            onCheckedChange = { checked -> toggleRule(item, checked) },
+                                            enabled = item.mine && !busy,
+                                        )
+                                    }
+                                }
                                 BookdockSwipeActionRow(
                                     leadingAction = if (canUpload) {
                                         BookdockSwipeAction(
@@ -760,59 +819,64 @@ fun TocRulesSettingsScreen(
                                     } else null,
                                     enabled = !busy,
                                 ) {
-                                    Box(modifier = Modifier.fillMaxWidth()) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 54.dp)
-                                                .combinedClickable(
-                                                    enabled = hasRowMenu && !busy,
-                                                    role = Role.Button,
-                                                    onClick = { if (item.mine) editingRule = item },
-                                                    onLongClick = { if (hasRowMenu) rowMenuExpanded = true },
-                                                )
-                                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                ) {
-                                                    Text(
-                                                        text = item.name,
-                                                        fontSize = 15.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                        color = colors.ink,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f, fill = false),
-                                                    )
-                                                    if (!item.mine || item.availability == "instance") {
-                                                        Text(
-                                                            text = stringResource(R.string.reader_font_instance_shared),
-                                                            fontSize = 11.sp,
-                                                            color = colors.inkSecondary,
-                                                            modifier = Modifier
-                                                                .clip(CircleShape)
-                                                                .background(colors.surfaceMuted)
-                                                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .alpha(if (isLifted) 0f else 1f)
+                                            .contextMenuAnchor(rowBounds)
+                                            .combinedClickable(
+                                                enabled = hasRowMenu && !busy,
+                                                role = Role.Button,
+                                                onClick = { if (item.mine) editingRule = item },
+                                                onLongClick = {
+                                                    if (!hasRowMenu) return@combinedClickable
+                                                    if (contextMenu != null && !rowBounds.rect.isEmpty) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        contextMenu.show(
+                                                            BookdockContextMenuRequest(
+                                                                anchorKey = anchorKey,
+                                                                anchorBounds = rowBounds.rect,
+                                                                previewScale = 1.03f,
+                                                                previewShadowShape = BookdockShapeTokens.card,
+                                                                preview = {
+                                                                    Box(Modifier.background(colors.surface, BookdockShapeTokens.card)) {
+                                                                        tocRowBody()
+                                                                    }
+                                                                },
+                                                                menuContent = { _, runAfterDismiss ->
+                                                                    if (item.mine) {
+                                                                        BookdockMenuItem(
+                                                                            text = stringResource(R.string.resource_edit),
+                                                                            onClick = { runAfterDismiss { editingRule = item } },
+                                                                        )
+                                                                    }
+                                                                    if (canUpload) {
+                                                                        BookdockMenuItem(
+                                                                            text = stringResource(R.string.upload_book_to_server),
+                                                                            leadingIcon = {
+                                                                                Icon(Icons.Outlined.CloudUpload, null, tint = colors.ink, modifier = Modifier.size(18.dp))
+                                                                            },
+                                                                            onClick = { runAfterDismiss { uploadDeviceRule(item) } },
+                                                                        )
+                                                                    }
+                                                                    if (item.mine) {
+                                                                        if (canUpload) BookdockMenuDivider()
+                                                                        BookdockMenuItem(
+                                                                            text = deleteLabel,
+                                                                            destructive = true,
+                                                                            onClick = { runAfterDismiss { pendingDelete = item } },
+                                                                        )
+                                                                    }
+                                                                },
+                                                            ),
                                                         )
+                                                    } else {
+                                                        rowMenuExpanded = true
                                                     }
-                                                }
-                                                Text(
-                                                    text = stringResource(R.string.toc_rule_levels_fmt, item.patterns.size),
-                                                    fontSize = 12.sp,
-                                                    color = colors.inkSecondary,
-                                                )
-                                            }
-                                            BookdockSwitch(
-                                                checked = item.enabled,
-                                                onCheckedChange = { checked -> toggleRule(item, checked) },
-                                                enabled = item.mine && !busy,
-                                            )
-                                        }
+                                                },
+                                            ),
+                                    ) {
+                                        tocRowBody()
                                         BookdockPopupMenu(
                                             expanded = rowMenuExpanded,
                                             onDismissRequest = { rowMenuExpanded = false },

@@ -122,13 +122,14 @@ class DeviceWeReadCredentialStore(context: Context) {
 
 /**
  * Device-local WeRead QR login, book list, and reading-history import mirroring
- * iOS `DeviceWeReadImport.swift`. (Device-side Skill API key is wired once Third-Party Services lands.)
+ * iOS `DeviceWeReadImport.swift`.
  */
 class DeviceWeReadImport(
     private val credentialStore: DeviceWeReadCredentialStore,
     private val historyImport: DeviceHistoryImport,
     private val vault: DeviceVaultDatabase,
     private val domainBridge: NativeDomainBridge,
+    private val skillKeyProvider: () -> String? = { null },
 ) {
     data class QRChallenge(
         val uid: String,
@@ -290,7 +291,7 @@ class DeviceWeReadImport(
             val params = JSONObject().put("api_name", "/user/notebooks").put("count", 100).apply {
                 if (cursor != null) put("lastSort", cursor)
             }
-            val page = callWebApi(params)
+            val page = callApi(identity, params)
             val notebooks = page.optJSONArray("books")
                 ?: throw DeviceWeReadException("invalid_response")
             for (i in 0 until notebooks.length()) {
@@ -464,7 +465,7 @@ class DeviceWeReadImport(
 
         if (scope != ArchiveScope.TIME && hasNotebook) {
             val chapterTitles = mutableMapOf<Int, String>()
-            val bmPayload = callWebApi(JSONObject().put("api_name", "/book/bookmarklist").put("bookId", bookId))
+            val bmPayload = callApi(identity, JSONObject().put("api_name", "/book/bookmarklist").put("bookId", bookId))
             val chapters = bmPayload.optJSONArray("chapters")
             if (chapters != null) {
                 for (i in 0 until chapters.length()) {
@@ -516,7 +517,7 @@ class DeviceWeReadImport(
                     .put("bookid", bookId)
                     .put("count", 50)
                     .apply { if (cursor != null) put("synckey", cursor) }
-                val page = callWebApi(params)
+                val page = callApi(identity, params)
                 val reviews = page.optJSONArray("reviews")
                     ?: throw DeviceWeReadException("invalid_response")
                 for (i in 0 until reviews.length()) {
@@ -576,11 +577,48 @@ class DeviceWeReadImport(
     }
 
     private suspend fun currentIdentity(channel: WeReadImportChannel): ImportIdentity = when (channel) {
-        WeReadImportChannel.SKILL -> throw DeviceWeReadException("missing_key")
+        WeReadImportChannel.SKILL -> {
+            val key = skillKeyProvider()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: throw DeviceWeReadException("missing_key")
+            ImportIdentity(channel = channel, dataset = DeviceHistoryImport.hashParts(listOf(key)))
+        }
         WeReadImportChannel.WEB -> {
             val cred = credentialStore.load()
                 ?: throw DeviceWeReadException("auth_expired")
             ImportIdentity(channel = channel, dataset = DeviceHistoryImport.hashParts(listOf(cred.vid)))
+        }
+    }
+
+    private suspend fun callApi(identity: ImportIdentity, params: JSONObject): JSONObject {
+        ensureCurrent(identity)
+        val payload = when (identity.channel) {
+            WeReadImportChannel.SKILL -> {
+                val key = skillKeyProvider()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: throw DeviceWeReadException("missing_key")
+                callGateway(key, params)
+            }
+            WeReadImportChannel.WEB -> callWebApi(params)
+        }
+        ensureCurrent(identity)
+        return payload
+    }
+
+    private fun callGateway(key: String, params: JSONObject): JSONObject {
+        val request = Request.Builder()
+            .url("https://i.weread.qq.com/api/agent/gateway")
+            .header("Content-Type", "application/json")
+            .header("Authorization", "Bearer $key")
+            .post(params.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        client.newCall(request).execute().use { res ->
+            if (res.code == 401 || res.code == 403) throw DeviceWeReadException("invalid_key")
+            val raw = res.body?.string().orEmpty()
+            if (!res.isSuccessful) throw DeviceWeReadException("invalid_response")
+            val json = runCatching { JSONObject(raw) }.getOrNull()
+                ?: throw DeviceWeReadException("invalid_response")
+            val code = errCode(json)
+            if (code != 0) throw DeviceWeReadException("api_error", code)
+            return json
         }
     }
 

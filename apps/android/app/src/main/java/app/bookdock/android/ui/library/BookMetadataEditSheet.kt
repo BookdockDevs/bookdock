@@ -89,6 +89,7 @@ import app.bookdock.android.model.MetadataLookupDraft
 import app.bookdock.android.model.MetadataLookupProvider
 import app.bookdock.android.model.MetadataLookupSelection
 import app.bookdock.android.model.MetadataSearchCandidate
+import app.bookdock.android.model.MetadataSearchResult
 import app.bookdock.android.model.MorandiPalette
 import app.bookdock.android.model.ServerBook
 import app.bookdock.android.ui.components.BookdockDialog
@@ -139,9 +140,10 @@ fun BookMetadataEditSheet(
     onLoadSharedTaxonomy: (suspend () -> Result<Pair<List<ServerCategory>, List<ServerTag>>>)? = null,
     onLoadProviderIcon: suspend (String) -> ByteArray?,
     onLoadLookupProviders: suspend () -> List<MetadataLookupProvider>,
-    onSearchMetadata: suspend (String, String, String?) -> List<MetadataSearchCandidate>,
-    onFetchMetadataDetail: suspend (String, String) -> MetadataSearchCandidate?,
-    onFetchMetadataCover: suspend (String, String) -> ByteArray?,
+    onSearchMetadata: suspend (String, String, String?) -> MetadataSearchResult,
+    formatLookupError: (Throwable) -> String,
+    onFetchMetadataDetail: suspend (MetadataSearchCandidate) -> MetadataSearchCandidate?,
+    onFetchMetadataCover: suspend (MetadataSearchCandidate, String) -> ByteArray?,
     onSave: suspend (
         title: String,
         authors: List<String>,
@@ -206,17 +208,15 @@ fun BookMetadataEditSheet(
     var selectedPaletteId by remember { mutableStateOf(item.customPaletteId) }
     var coverMenuExpanded by remember { mutableStateOf(false) }
     var showPalettePicker by remember { mutableStateOf(false) }
-    var lookupProvider by remember { mutableStateOf<String?>(null) }
+    var lookupProvider by remember(classificationState.connectedAccount) { mutableStateOf<String?>(null) }
     var providers by remember { mutableStateOf<List<MetadataLookupProvider>>(emptyList()) }
     val icons = remember(classificationState.connectedAccount) { androidx.compose.runtime.mutableStateMapOf<String, ByteArray>() }
     LaunchedEffect(connectedToServer, classificationState.connectedAccount) {
         lookupProvider = null
         providers = emptyList()
-        if (connectedToServer) {
-            providers = onLoadLookupProviders()
-            providers.filter { it.isPersonal && it.hasIcon }.forEach { provider ->
-                launch { onLoadProviderIcon(provider.id)?.let { icons[provider.id] = it } }
-            }
+        providers = onLoadLookupProviders()
+        providers.filter { it.isPersonal && it.hasIcon }.forEach { provider ->
+            launch { onLoadProviderIcon(provider.id)?.let { icons[provider.id] = it } }
         }
     }
     var metadataSource by remember { mutableStateOf<BookMetadataSource?>(null) }
@@ -754,9 +754,7 @@ fun BookMetadataEditSheet(
                                 }
                             }
 
-                            if (connectedToServer) {
-                                LookupSourceMenu(providers, icons, initialLookupProvider, !saving, compact = false) { openLookup(it) }
-                            }
+                            LookupSourceMenu(providers, icons, initialLookupProvider, !saving, compact = false) { openLookup(it) }
                         }
 
                         if (showPalettePicker && !hasActiveImageCover && !isSharedWork) {
@@ -1084,6 +1082,7 @@ fun BookMetadataEditSheet(
             providers = providers,
             icons = icons,
             onSearch = onSearchMetadata,
+            formatLookupError = formatLookupError,
             onFetchDetail = onFetchMetadataDetail,
             onFetchCover = onFetchMetadataCover,
             onPrefsChanged = onLookupPrefsChanged,

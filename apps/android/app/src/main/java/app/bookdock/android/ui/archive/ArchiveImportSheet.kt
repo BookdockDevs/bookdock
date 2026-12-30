@@ -150,7 +150,8 @@ internal fun android.content.res.Resources.archiveTransferError(error: Exception
     }
     return when (code) {
         "api_error" -> getString(R.string.archive_err_api_error, (error as DeviceWeReadException).apiCode)
-        "missing_key" -> getString(R.string.archive_import_skill_missing)
+        "missing_key" -> getString(R.string.archive_err_missing_key)
+        "invalid_key" -> getString(R.string.archive_err_invalid_key)
         "positions_changed" -> getString(R.string.archive_err_archive_changed)
         "archive_not_found" -> getString(R.string.archive_err_archive_not_found)
         "target_unavailable" -> getString(R.string.archive_err_target_unavailable)
@@ -174,7 +175,7 @@ private enum class ImportBookFilter { ALL, NEW, IMPORTED, MOUNTED }
  * Matches iOS `ArchiveImportSheet` + `WeReadWebLoginSection` + `ArchiveImportPreviewView` +
  * `ArchiveImportConflictsSheet`:
  * - Choose source (WeRead / Legado backup zip), remembered in [DevicePreferences].
- * - WeRead supports Server Skill channel (device Skill key waits for Third-Party Services)
+ * - WeRead supports Server Skill channel and device Skill key (configured in Third-Party Services)
  *   and Web QR login (both server-proxied and device-local Keystore credential).
  * - Legado picks a .zip via SAF and previews locally or on the connected instance.
  */
@@ -184,6 +185,7 @@ fun ArchiveImportSheet(
     isConnected: Boolean,
     connectedAccount: ServerAccount?,
     prefs: DevicePreferences,
+    usesDeviceWeReadSkill: () -> Boolean = { false },
     onFetchWeReadSkillConfigured: suspend () -> Boolean,
     onVerifyWeReadSession: suspend (usingServer: Boolean) -> WeReadSessionStatus,
     onDisconnectWeReadSession: suspend (usingServer: Boolean) -> Unit,
@@ -227,7 +229,8 @@ fun ArchiveImportSheet(
     var previewPayload by remember { mutableStateOf<ImportPreviewPayload?>(null) }
     var conflictsToShow by remember { mutableStateOf<List<ReadingImportConflict>>(emptyList()) }
 
-    val usingServer = isConnected && connectedAccount != null
+    val usingServer = isConnected && connectedAccount != null &&
+        (source != ReadingImportSource.WEREAD || weReadChannel != WeReadImportChannel.SKILL || !usesDeviceWeReadSkill())
 
     DisposableEffect(Unit) {
         onDispose {
@@ -235,8 +238,12 @@ fun ArchiveImportSheet(
         }
     }
 
-    LaunchedEffect(connectedAccount, usingServer) {
-        skillConfigured = if (usingServer) onFetchWeReadSkillConfigured() else false
+    LaunchedEffect(connectedAccount, usingServer, source, weReadChannel) {
+        skillConfigured = when {
+            source == ReadingImportSource.WEREAD && weReadChannel == WeReadImportChannel.SKILL && usesDeviceWeReadSkill() -> true
+            usingServer -> onFetchWeReadSkillConfigured()
+            else -> false
+        }
     }
 
     val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -275,7 +282,7 @@ fun ArchiveImportSheet(
 
     val isSkillBlocked = source == ReadingImportSource.WEREAD &&
         weReadChannel == WeReadImportChannel.SKILL &&
-        (!usingServer || skillConfigured == false)
+        skillConfigured == false
 
     val canPreview = !busy && when (source) {
         ReadingImportSource.LEGADO -> legadoFile != null
@@ -525,13 +532,6 @@ private fun ArchiveImportConfigPage(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             when {
-                                !usingServer -> {
-                                    Text(
-                                        text = stringResource(R.string.archive_import_skill_device_hint),
-                                        fontSize = 13.sp,
-                                        color = colors.inkSecondary,
-                                    )
-                                }
                                 skillConfigured == false -> {
                                     Icon(
                                         imageVector = Icons.Outlined.Warning,
@@ -543,6 +543,13 @@ private fun ArchiveImportConfigPage(
                                         text = stringResource(R.string.archive_import_skill_missing),
                                         fontSize = 13.sp,
                                         color = ArchiveTheme.amberAccent(colors.isDark),
+                                    )
+                                }
+                                !usingServer -> {
+                                    Text(
+                                        text = stringResource(R.string.archive_import_skill_device_hint),
+                                        fontSize = 13.sp,
+                                        color = colors.inkSecondary,
                                     )
                                 }
                                 else -> {

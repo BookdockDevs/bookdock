@@ -55,8 +55,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -84,6 +87,7 @@ import app.bookdock.android.model.ReaderThemeResourceScope
 import app.bookdock.android.model.ReaderThemeSelectionIndex
 import app.bookdock.android.model.ReaderTrial
 import app.bookdock.android.model.ResolvedReaderThemeState
+import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockGroupedCard
@@ -95,6 +99,9 @@ import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSwipeAction
 import app.bookdock.android.ui.components.BookdockSwipeActionRow
+import app.bookdock.android.ui.components.ContextMenuAnchorBounds
+import app.bookdock.android.ui.components.LocalBookdockContextMenu
+import app.bookdock.android.ui.components.contextMenuAnchor
 import app.bookdock.android.ui.components.ReorderableResourceCard
 import app.bookdock.android.ui.components.ResourceDragHandle
 import app.bookdock.android.ui.components.ResourceOrderEditButton
@@ -147,6 +154,8 @@ internal fun ReaderThemeSubpage(
     val context = LocalContext.current
     val resourcesCfg = androidx.compose.ui.platform.LocalResources.current
     val colors = BookdockTheme.colors
+    val haptics = LocalHapticFeedback.current
+    val contextMenu = LocalBookdockContextMenu.current
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
@@ -647,14 +656,54 @@ internal fun ReaderThemeSubpage(
                     sortedThemes.forEach { option ->
                         val label = displayThemeName(option)
                         var menuOpen by remember { mutableStateOf(false) }
-                        Box(modifier = Modifier.width(82.dp)) {
+                        val anchorKey = "theme-tile:${option.id}"
+                        val tileBounds = remember(option.id) { ContextMenuAnchorBounds() }
+                        val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
+                        Box(
+                            modifier = Modifier
+                                .width(82.dp)
+                                .alpha(if (isLifted) 0f else 1f)
+                                .contextMenuAnchor(tileBounds),
+                        ) {
                             ThemeGalleryTile(
                                 option = option,
                                 label = label,
                                 selected = themeState.selectedThemeId == option.id,
                                 loadImage = controller?.loadImageBytes,
                                 onClick = { onSelectTheme(option.id) },
-                                onLongClick = if (controller != null) ({ menuOpen = true }) else null,
+                                onLongClick = if (controller != null) ({
+                                    if (contextMenu != null && !tileBounds.rect.isEmpty) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        contextMenu.show(
+                                            BookdockContextMenuRequest(
+                                                anchorKey = anchorKey,
+                                                anchorBounds = tileBounds.rect,
+                                                previewScale = 1.06f,
+                                                previewShadowShape = BookdockShapeTokens.card,
+                                                preview = {
+                                                    ThemeGalleryTile(
+                                                        option = option,
+                                                        label = label,
+                                                        selected = themeState.selectedThemeId == option.id,
+                                                        loadImage = controller.loadImageBytes,
+                                                        onClick = null,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    )
+                                                },
+                                                menuContent = { _, runAfterDismiss ->
+                                                    ThemeResourceMenuItems(
+                                                        kind = "themes",
+                                                        id = option.id,
+                                                        resources = resources,
+                                                        onOperation = { op -> runAfterDismiss { openEditor("themes", option.id, label, op) } },
+                                                    )
+                                                },
+                                            ),
+                                        )
+                                    } else {
+                                        menuOpen = true
+                                    }
+                                }) else null,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             if (controller != null) {
@@ -709,15 +758,12 @@ internal fun ReaderThemeSubpage(
                         val label = displayThemeName(option)
                         val selected = themeState.effectivePaletteId == option.id
                         var menuOpen by remember { mutableStateOf(false) }
-                        Box {
+                        val anchorKey = "palette-tile:${option.id}"
+                        val tileBounds = remember(option.id) { ContextMenuAnchorBounds() }
+                        val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
+                        val paletteBody: @Composable () -> Unit = {
                             Column(
-                                modifier = Modifier
-                                    .width(56.dp)
-                                    .clip(BookdockShapeTokens.control)
-                                    .combinedClickable(
-                                        onClick = { if (!selected) onSelectPalette(option.id) },
-                                        onLongClick = if (controller != null) ({ menuOpen = true }) else null,
-                                    ),
+                                modifier = Modifier.width(56.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
@@ -760,6 +806,40 @@ internal fun ReaderThemeSubpage(
                                 }
                                 Text(label, fontSize = 11.5.sp, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .alpha(if (isLifted) 0f else 1f)
+                                .contextMenuAnchor(tileBounds)
+                                .clip(BookdockShapeTokens.control)
+                                .combinedClickable(
+                                    onClick = { if (!selected) onSelectPalette(option.id) },
+                                    onLongClick = if (controller != null) ({
+                                        if (contextMenu != null && !tileBounds.rect.isEmpty) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            contextMenu.show(
+                                                BookdockContextMenuRequest(
+                                                    anchorKey = anchorKey,
+                                                    anchorBounds = tileBounds.rect,
+                                                    previewScale = 1.08f,
+                                                    preview = { paletteBody() },
+                                                    menuContent = { _, runAfterDismiss ->
+                                                        ThemeResourceMenuItems(
+                                                            kind = "palettes",
+                                                            id = option.id,
+                                                            resources = resources,
+                                                            onOperation = { op -> runAfterDismiss { openEditor("palettes", option.id, label, op) } },
+                                                        )
+                                                    },
+                                                ),
+                                            )
+                                        } else {
+                                            menuOpen = true
+                                        }
+                                    }) else null,
+                                ),
+                        ) {
+                            paletteBody()
                             if (controller != null) {
                                 ThemeResourcePopupMenu(
                                     expanded = menuOpen,
@@ -816,26 +896,62 @@ internal fun ReaderThemeSubpage(
                         val selected = themeState.effectiveCssId == item.id && themeState.cssMode == ReaderCssMode.CARD
                         val editable = resources.editableScope("css", item.id) != null
                         var menuOpen by remember { mutableStateOf(false) }
+                        val anchorKey = "css-row:${item.id}"
+                        val rowBounds = remember(item.id) { ContextMenuAnchorBounds() }
+                        val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
+                        val cssBody: @Composable () -> Unit = {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .background(colors.surface)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(item.name, fontSize = 14.sp, color = colors.ink, modifier = Modifier.weight(1f))
+                                if (selected) Icon(Icons.Outlined.Check, null, tint = colors.ink, modifier = Modifier.size(16.dp))
+                            }
+                        }
                         val rowContent: @Composable () -> Unit = {
-                            Box {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 44.dp)
-                                        .background(colors.surface)
-                                        .combinedClickable(
-                                            onClick = {
-                                                if (selected) onSetCss(ReaderCssMode.OFF, null)
-                                                else onSetCss(ReaderCssMode.CARD, item.id)
-                                            },
-                                            onLongClick = if (controller != null) ({ menuOpen = true }) else null,
-                                        )
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(item.name, fontSize = 14.sp, color = colors.ink, modifier = Modifier.weight(1f))
-                                    if (selected) Icon(Icons.Outlined.Check, null, tint = colors.ink, modifier = Modifier.size(16.dp))
-                                }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .alpha(if (isLifted) 0f else 1f)
+                                    .contextMenuAnchor(rowBounds)
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (selected) onSetCss(ReaderCssMode.OFF, null)
+                                            else onSetCss(ReaderCssMode.CARD, item.id)
+                                        },
+                                        onLongClick = if (controller != null) ({
+                                            if (contextMenu != null && !rowBounds.rect.isEmpty) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                contextMenu.show(
+                                                    BookdockContextMenuRequest(
+                                                        anchorKey = anchorKey,
+                                                        anchorBounds = rowBounds.rect,
+                                                        previewScale = 1.03f,
+                                                        previewShadowShape = BookdockShapeTokens.card,
+                                                        preview = {
+                                                            Box(Modifier.clip(BookdockShapeTokens.card)) { cssBody() }
+                                                        },
+                                                        menuContent = { _, runAfterDismiss ->
+                                                            ThemeResourceMenuItems(
+                                                                kind = "css",
+                                                                id = item.id,
+                                                                resources = resources,
+                                                                onOperation = { op -> runAfterDismiss { openEditor("css", item.id, item.name, op) } },
+                                                            )
+                                                        },
+                                                    ),
+                                                )
+                                            } else {
+                                                menuOpen = true
+                                            }
+                                        }) else null,
+                                    ),
+                            ) {
+                                cssBody()
                                 if (controller != null) {
                                     ThemeResourcePopupMenu(
                                         expanded = menuOpen,
@@ -914,25 +1030,61 @@ internal fun ReaderThemeSubpage(
                             ruleStyleOf(item.id)
                         }
                         var menuOpen by remember { mutableStateOf(false) }
+                        val anchorKey = "hl-row:${item.id}"
+                        val rowBounds = remember(item.id) { ContextMenuAnchorBounds() }
+                        val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
+                        val hlBody: @Composable () -> Unit = {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .background(colors.surface)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ReaderRuleSample(style)
+                                Text(item.name, fontSize = 14.sp, color = colors.ink, modifier = Modifier.weight(1f))
+                                if (selected) Icon(Icons.Outlined.Check, null, tint = colors.ink, modifier = Modifier.size(16.dp))
+                            }
+                        }
                         val rowContent: @Composable () -> Unit = {
-                            Box {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 44.dp)
-                                        .background(colors.surface)
-                                        .combinedClickable(
-                                            onClick = { onToggleHighlight(item.id) },
-                                            onLongClick = if (controller != null) ({ menuOpen = true }) else null,
-                                        )
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    ReaderRuleSample(style)
-                                    Text(item.name, fontSize = 14.sp, color = colors.ink, modifier = Modifier.weight(1f))
-                                    if (selected) Icon(Icons.Outlined.Check, null, tint = colors.ink, modifier = Modifier.size(16.dp))
-                                }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .alpha(if (isLifted) 0f else 1f)
+                                    .contextMenuAnchor(rowBounds)
+                                    .combinedClickable(
+                                        onClick = { onToggleHighlight(item.id) },
+                                        onLongClick = if (controller != null) ({
+                                            if (contextMenu != null && !rowBounds.rect.isEmpty) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                contextMenu.show(
+                                                    BookdockContextMenuRequest(
+                                                        anchorKey = anchorKey,
+                                                        anchorBounds = rowBounds.rect,
+                                                        previewScale = 1.03f,
+                                                        previewShadowShape = BookdockShapeTokens.card,
+                                                        preview = {
+                                                            Box(Modifier.clip(BookdockShapeTokens.card)) { hlBody() }
+                                                        },
+                                                        menuContent = { _, runAfterDismiss ->
+                                                            ThemeResourceMenuItems(
+                                                                kind = "highlights",
+                                                                id = item.id,
+                                                                resources = resources,
+                                                                onOperation = { op -> runAfterDismiss { openEditor("highlights", item.id, item.name, op) } },
+                                                            )
+                                                        },
+                                                    ),
+                                                )
+                                            } else {
+                                                menuOpen = true
+                                            }
+                                        }) else null,
+                                    ),
+                            ) {
+                                hlBody()
                                 if (controller != null) {
                                     ThemeResourcePopupMenu(
                                         expanded = menuOpen,
@@ -1153,6 +1305,50 @@ private fun ReorderableCardSection(
 }
 
 @Composable
+internal fun ThemeResourceMenuItems(
+    kind: String,
+    id: String,
+    resources: ReaderThemeSelectionIndex,
+    onOperation: (ThemeMenuOperation) -> Unit,
+) {
+    val builtin = kind in setOf("themes", "palettes") && id in ReaderThemeLibraryHelper.builtInPaletteIDs
+    val editable = resources.editableScope(kind, id) != null || builtin
+    if (editable) {
+        BookdockMenuItem(
+            text = stringResource(R.string.resource_edit),
+            leadingIcon = { Icon(Icons.Outlined.Edit, null, modifier = Modifier.size(16.dp)) },
+            onClick = { onOperation(ThemeMenuOperation.EDIT) },
+        )
+        BookdockMenuItem(
+            text = stringResource(R.string.resource_export),
+            leadingIcon = { Icon(Icons.Outlined.IosShare, null, modifier = Modifier.size(16.dp)) },
+            onClick = { onOperation(ThemeMenuOperation.EXPORT) },
+        )
+    }
+    BookdockMenuItem(
+        text = stringResource(R.string.reader_theme_copy),
+        leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(16.dp)) },
+        onClick = { onOperation(ThemeMenuOperation.COPY) },
+    )
+    if (builtin) {
+        BookdockMenuDivider()
+        BookdockMenuItem(
+            text = stringResource(R.string.reader_theme_reset_default),
+            leadingIcon = { Icon(Icons.Outlined.RestartAlt, null, modifier = Modifier.size(16.dp)) },
+            onClick = { onOperation(ThemeMenuOperation.RESET) },
+        )
+    } else if (editable) {
+        BookdockMenuDivider()
+        BookdockMenuItem(
+            text = stringResource(R.string.resource_delete),
+            destructive = true,
+            leadingIcon = { Icon(Icons.Outlined.Delete, null, modifier = Modifier.size(16.dp)) },
+            onClick = { onOperation(ThemeMenuOperation.DELETE) },
+        )
+    }
+}
+
+@Composable
 internal fun ThemeResourcePopupMenu(
     expanded: Boolean,
     kind: String,
@@ -1161,56 +1357,15 @@ internal fun ThemeResourcePopupMenu(
     onDismiss: () -> Unit,
     onOperation: (ThemeMenuOperation) -> Unit,
 ) {
-    val builtin = kind in setOf("themes", "palettes") && id in ReaderThemeLibraryHelper.builtInPaletteIDs
-    val editable = resources.editableScope(kind, id) != null || builtin
     BookdockPopupMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        if (editable) {
-            BookdockMenuItem(
-                text = stringResource(R.string.resource_edit),
-                leadingIcon = { Icon(Icons.Outlined.Edit, null, modifier = Modifier.size(16.dp)) },
-                onClick = {
-                    onDismiss()
-                    onOperation(ThemeMenuOperation.EDIT)
-                },
-            )
-            BookdockMenuItem(
-                text = stringResource(R.string.resource_export),
-                leadingIcon = { Icon(Icons.Outlined.IosShare, null, modifier = Modifier.size(16.dp)) },
-                onClick = {
-                    onDismiss()
-                    onOperation(ThemeMenuOperation.EXPORT)
-                },
-            )
-        }
-        BookdockMenuItem(
-            text = stringResource(R.string.reader_theme_copy),
-            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(16.dp)) },
-            onClick = {
+        ThemeResourceMenuItems(
+            kind = kind,
+            id = id,
+            resources = resources,
+            onOperation = { op ->
                 onDismiss()
-                onOperation(ThemeMenuOperation.COPY)
+                onOperation(op)
             },
         )
-        if (builtin) {
-            BookdockMenuDivider()
-            BookdockMenuItem(
-                text = stringResource(R.string.reader_theme_reset_default),
-                leadingIcon = { Icon(Icons.Outlined.RestartAlt, null, modifier = Modifier.size(16.dp)) },
-                onClick = {
-                    onDismiss()
-                    onOperation(ThemeMenuOperation.RESET)
-                },
-            )
-        } else if (editable) {
-            BookdockMenuDivider()
-            BookdockMenuItem(
-                text = stringResource(R.string.resource_delete),
-                destructive = true,
-                leadingIcon = { Icon(Icons.Outlined.Delete, null, modifier = Modifier.size(16.dp)) },
-                onClick = {
-                    onDismiss()
-                    onOperation(ThemeMenuOperation.DELETE)
-                },
-            )
-        }
     }
 }

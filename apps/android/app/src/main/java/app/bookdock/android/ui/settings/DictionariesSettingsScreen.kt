@@ -55,8 +55,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -73,6 +76,7 @@ import app.bookdock.android.data.device.DictionaryStore
 import app.bookdock.android.model.DictionaryExport
 import app.bookdock.android.model.DictionaryFailure
 import app.bookdock.android.model.DictionaryItem
+import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockGroupedCard
@@ -86,6 +90,9 @@ import app.bookdock.android.ui.components.BookdockSwipeAction
 import app.bookdock.android.ui.components.BookdockSwipeActionRow
 import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.components.BookdockToastBanner
+import app.bookdock.android.ui.components.ContextMenuAnchorBounds
+import app.bookdock.android.ui.components.LocalBookdockContextMenu
+import app.bookdock.android.ui.components.contextMenuAnchor
 import app.bookdock.android.ui.components.ReorderableResourceCard
 import app.bookdock.android.ui.components.ResourceDragHandle
 import app.bookdock.android.ui.components.ResourceOrderEditButton
@@ -118,6 +125,8 @@ fun DictionariesSettingsScreen(
 ) {
     val offlineBannerText = stringResource(R.string.dict_offline_banner)
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val contextMenu = LocalBookdockContextMenu.current
     val colors = BookdockTheme.colors
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
@@ -644,54 +653,109 @@ fun DictionariesSettingsScreen(
                                             if (index > 0) BookdockInsetDivider(startIndent = 14.dp)
                                             val locked = !item.isBundle && isOffline
                                             val deletable = !locked && canDelete(item)
-                                            val rowContent: @Composable () -> Unit = {
-                                                Box {
+                                            val anchorKey = "dict:${item.id}"
+                                            val rowBounds = remember(item.id) { ContextMenuAnchorBounds() }
+                                            val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
+                                            val dictRowBody: @Composable () -> Unit = {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 50.dp)
+                                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                ) {
                                                     Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .heightIn(min = 50.dp)
-                                                            .combinedClickable(
-                                                                enabled = !busy,
-                                                                onClick = { if (!locked) draft = EditorDraft(item) },
-                                                                onLongClick = { contextItem = item },
-                                                            )
-                                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                        modifier = Modifier.weight(1f),
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     ) {
-                                                        Row(
-                                                            modifier = Modifier.weight(1f),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                        ) {
-                                                            Text(
-                                                                text = item.name,
-                                                                fontSize = 15.sp,
-                                                                color = if (locked) colors.inkSecondary else colors.ink,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f, fill = false),
-                                                            )
-                                                            if (item.scope == "instance") {
-                                                                Text(
-                                                                    text = stringResource(R.string.dict_instance_shared),
-                                                                    fontSize = 11.sp,
-                                                                    color = colors.inkSecondary,
-                                                                    modifier = Modifier
-                                                                        .clip(CircleShape)
-                                                                        .background(colors.surfaceMuted)
-                                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                                                )
-                                                            }
-                                                        }
-                                                        val toggleDesc = item.name
-                                                        BookdockSwitch(
-                                                            checked = item.enabled,
-                                                            enabled = !locked && !busy,
-                                                            onCheckedChange = { perform { store.toggle(item) } },
-                                                            modifier = Modifier.semantics { contentDescription = toggleDesc },
+                                                        Text(
+                                                            text = item.name,
+                                                            fontSize = 15.sp,
+                                                            color = if (locked) colors.inkSecondary else colors.ink,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false),
                                                         )
+                                                        if (item.scope == "instance") {
+                                                            Text(
+                                                                text = stringResource(R.string.dict_instance_shared),
+                                                                fontSize = 11.sp,
+                                                                color = colors.inkSecondary,
+                                                                modifier = Modifier
+                                                                    .clip(CircleShape)
+                                                                    .background(colors.surfaceMuted)
+                                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                            )
+                                                        }
                                                     }
+                                                    val toggleDesc = item.name
+                                                    BookdockSwitch(
+                                                        checked = item.enabled,
+                                                        enabled = !locked && !busy,
+                                                        onCheckedChange = { perform { store.toggle(item) } },
+                                                        modifier = Modifier.semantics { contentDescription = toggleDesc },
+                                                    )
+                                                }
+                                            }
+                                            val rowContent: @Composable () -> Unit = {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .alpha(if (isLifted) 0f else 1f)
+                                                        .contextMenuAnchor(rowBounds)
+                                                        .combinedClickable(
+                                                            enabled = !busy,
+                                                            onClick = { if (!locked) draft = EditorDraft(item) },
+                                                            onLongClick = {
+                                                                if (contextMenu != null && !rowBounds.rect.isEmpty) {
+                                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                    contextMenu.show(
+                                                                        BookdockContextMenuRequest(
+                                                                            anchorKey = anchorKey,
+                                                                            anchorBounds = rowBounds.rect,
+                                                                            previewScale = 1.03f,
+                                                                            previewShadowShape = BookdockShapeTokens.card,
+                                                                            preview = {
+                                                                                Box(Modifier.background(colors.surface, BookdockShapeTokens.card)) {
+                                                                                    dictRowBody()
+                                                                                }
+                                                                            },
+                                                                            menuContent = { _, runAfterDismiss ->
+                                                                                if (!locked) {
+                                                                                    BookdockMenuItem(
+                                                                                        text = stringResource(R.string.dict_edit),
+                                                                                        leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
+                                                                                        onClick = { runAfterDismiss { draft = EditorDraft(item) } },
+                                                                                    )
+                                                                                }
+                                                                                if (item.mine) {
+                                                                                    BookdockMenuItem(
+                                                                                        text = stringResource(R.string.dict_export),
+                                                                                        leadingIcon = { Icon(Icons.Outlined.IosShare, null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
+                                                                                        onClick = { runAfterDismiss { shareExport(listOf(item)) } },
+                                                                                    )
+                                                                                }
+                                                                                if (deletable) {
+                                                                                    BookdockMenuDivider()
+                                                                                    BookdockMenuItem(
+                                                                                        text = stringResource(R.string.action_delete),
+                                                                                        leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = colors.destructive, modifier = Modifier.size(18.dp)) },
+                                                                                        destructive = true,
+                                                                                        onClick = { runAfterDismiss { deleting = item } },
+                                                                                    )
+                                                                                }
+                                                                            },
+                                                                        ),
+                                                                    )
+                                                                } else {
+                                                                    contextItem = item
+                                                                }
+                                                            },
+                                                        ),
+                                                ) {
+                                                    dictRowBody()
                                                     BookdockPopupMenu(
                                                         expanded = contextItem?.id == item.id,
                                                         onDismissRequest = { contextItem = null },

@@ -42,10 +42,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -59,10 +62,14 @@ import app.bookdock.android.model.DirectoryKind
 import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.LibraryListDensity
 import app.bookdock.android.model.MorandiPalette
+import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
+import app.bookdock.android.ui.components.ContextMenuAnchorBounds
 import app.bookdock.android.ui.components.ContinuousRoundedCornerShape
+import app.bookdock.android.ui.components.LocalBookdockContextMenu
+import app.bookdock.android.ui.components.contextMenuAnchor
 import app.bookdock.android.ui.reader.formatRelativeIdeaTime
 import app.bookdock.android.ui.theme.BookdockTheme
 import java.util.Date
@@ -107,8 +114,13 @@ fun BookListRow(
 ) {
     val colors = BookdockTheme.colors
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val contextMenu = LocalBookdockContextMenu.current
     var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item)) }
     var menuExpanded by remember { mutableStateOf(false) }
+    val rowBounds = remember(item.stableId) { ContextMenuAnchorBounds() }
+    val anchorKey = "book-row:${item.stableId}"
+    val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
 
     LaunchedEffect(coverIdentity) {
         if (coverBytes == null) {
@@ -178,21 +190,65 @@ fun BookListRow(
         }
     }
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(rowBackgroundModifier)
-            .combinedClickable(
-                onClick = onRowClick,
-                onLongClick = if (!isSelecting) ({ menuExpanded = true }) else null,
-            )
-            .padding(
-                horizontal = if (isEditorial) 14.dp else 12.dp,
-                vertical = verticalPadding,
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    @Composable
+    fun RowBody(forPreview: Boolean) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(rowBackgroundModifier)
+                .then(
+                    if (forPreview) Modifier
+                    else Modifier.combinedClickable(
+                        onClick = onRowClick,
+                        onLongClick = if (!isSelecting) ({
+                            if (contextMenu != null && !rowBounds.rect.isEmpty) {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                contextMenu.show(
+                                    BookdockContextMenuRequest(
+                                        anchorKey = anchorKey,
+                                        anchorBounds = rowBounds.rect,
+                                        previewScale = 1.03f,
+                                        previewShadowShape = cardShape,
+                                        preview = {
+                                            Box(Modifier.background(colors.surface, cardShape)) {
+                                                RowBody(forPreview = true)
+                                            }
+                                        },
+                                        menuContent = { _, runAfterDismiss ->
+                                            BookListMenuItems(
+                                                onAction = { action -> runAfterDismiss(action) },
+                                                item = item,
+                                                isTrash = isTrash,
+                                                canOrganize = canOrganize,
+                                                canUploadToServer = canUploadToServer,
+                                                onOpenDetail = onOpenDetail,
+                                                onOrganize = onOrganize,
+                                                shelfMenu = shelfMenu,
+                                                onTogglePin = onTogglePin,
+                                                onToggleHide = onToggleHide,
+                                                onMoveToTrash = onMoveToTrash,
+                                                onRestore = onRestore,
+                                                onPurge = onPurge,
+                                                onDownload = onDownload,
+                                                onRemoveDownload = onRemoveDownload,
+                                                onUploadToServer = onUploadToServer,
+                                            )
+                                        },
+                                    ),
+                                )
+                            } else {
+                                menuExpanded = true
+                            }
+                        }) else null,
+                    ),
+                )
+                .padding(
+                    horizontal = if (isEditorial) 14.dp else 12.dp,
+                    vertical = verticalPadding,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
         if (isSelecting) {
             Icon(
                 imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
@@ -485,6 +541,16 @@ fun BookListRow(
                 }
             }
         }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (isLifted) 0f else 1f)
+            .contextMenuAnchor(rowBounds),
+    ) {
+        RowBody(forPreview = false)
     }
 }
 
@@ -528,12 +594,56 @@ private fun BookListMoreMenu(
             expanded = expanded,
             onDismissRequest = { onExpandChange(false) },
         ) {
+            BookListMenuItems(
+                onAction = { action ->
+                    onExpandChange(false)
+                    action()
+                },
+                item = item,
+                isTrash = isTrash,
+                canOrganize = canOrganize,
+                canUploadToServer = canUploadToServer,
+                onOpenDetail = onOpenDetail,
+                onOrganize = onOrganize,
+                shelfMenu = shelfMenu,
+                onTogglePin = onTogglePin,
+                onToggleHide = onToggleHide,
+                onMoveToTrash = onMoveToTrash,
+                onRestore = onRestore,
+                onPurge = onPurge,
+                onDownload = onDownload,
+                onRemoveDownload = onRemoveDownload,
+                onUploadToServer = onUploadToServer,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BookListMenuItems(
+    onAction: (() -> Unit) -> Unit,
+    item: LibraryBookItem,
+    isTrash: Boolean,
+    canOrganize: Boolean,
+    canUploadToServer: Boolean,
+    onOpenDetail: () -> Unit,
+    onOrganize: ((DirectoryKind) -> Unit)?,
+    shelfMenu: ShelfMenu?,
+    onTogglePin: (() -> Unit)?,
+    onToggleHide: (() -> Unit)?,
+    onMoveToTrash: (() -> Unit)?,
+    onRestore: (() -> Unit)?,
+    onPurge: (() -> Unit)?,
+    onDownload: (() -> Unit)?,
+    onRemoveDownload: (() -> Unit)?,
+    onUploadToServer: (() -> Unit)?,
+) {
             if (isTrash) {
                 onRestore?.let { action ->
                     BookdockMenuItem(
                         text = stringResource(R.string.trash_restore),
                         leadingIcon = { Icon(Icons.Outlined.RestoreFromTrash, null, Modifier.size(17.dp)) },
-                        onClick = { onExpandChange(false); action() },
+                        onClick = { onAction(action) },
                     )
                 }
                 onPurge?.let { action ->
@@ -542,36 +652,36 @@ private fun BookListMoreMenu(
                         text = stringResource(R.string.trash_delete_permanently),
                         destructive = true,
                         leadingIcon = { Icon(Icons.Outlined.Delete, null, Modifier.size(17.dp)) },
-                        onClick = { onExpandChange(false); action() },
+                        onClick = { onAction(action) },
                     )
                 }
             } else {
                 BookdockMenuItem(
                     text = stringResource(R.string.book_detail),
                     leadingIcon = { Icon(Icons.Outlined.Info, null, Modifier.size(17.dp)) },
-                    onClick = { onExpandChange(false); onOpenDetail() },
+                    onClick = { onAction(onOpenDetail) },
                 )
                 if (canOrganize && onOrganize != null) {
                     BookdockMenuItem(
                         text = stringResource(R.string.directory_move),
                         leadingIcon = { Icon(Icons.Outlined.Inbox, null, Modifier.size(17.dp)) },
-                        onClick = { onExpandChange(false); onOrganize(DirectoryKind.SHELF) },
+                        onClick = { onAction { onOrganize(DirectoryKind.SHELF) } },
                     )
                 } else if (canOrganize && shelfMenu != null) {
-                    shelfMenu(item, { open -> open() }, { onExpandChange(false) })
+                    shelfMenu(item, { open -> open() }, { onAction {} })
                 }
                 if (item is LibraryBookItem.Server) {
                     if (item.isDownloaded && onRemoveDownload != null) {
                         BookdockMenuItem(
                             text = stringResource(R.string.remove_offline_copy),
                             leadingIcon = { Icon(Icons.Outlined.CloudOff, null, Modifier.size(17.dp)) },
-                            onClick = { onExpandChange(false); onRemoveDownload() },
+                            onClick = { onAction(onRemoveDownload) },
                         )
                     } else if (!item.isDownloaded && onDownload != null) {
                         BookdockMenuItem(
                             text = stringResource(R.string.cache_for_offline),
                             leadingIcon = { Icon(Icons.Outlined.CloudDownload, null, Modifier.size(17.dp)) },
-                            onClick = { onExpandChange(false); onDownload() },
+                            onClick = { onAction(onDownload) },
                         )
                     }
                 }
@@ -579,7 +689,7 @@ private fun BookListMoreMenu(
                     BookdockMenuItem(
                         text = stringResource(R.string.upload_book_to_server),
                         leadingIcon = { Icon(Icons.Outlined.CloudUpload, null, Modifier.size(17.dp)) },
-                        onClick = { onExpandChange(false); onUploadToServer() },
+                        onClick = { onAction(onUploadToServer) },
                     )
                 }
                 if (canOrganize && (onTogglePin != null || onToggleHide != null)) {
@@ -588,7 +698,7 @@ private fun BookListMoreMenu(
                         BookdockMenuItem(
                             text = stringResource(if (item.pinned) R.string.action_unpin else R.string.action_pin),
                             leadingIcon = { Icon(Icons.Outlined.PushPin, null, Modifier.size(17.dp)) },
-                            onClick = { onExpandChange(false); action() },
+                            onClick = { onAction(action) },
                         )
                     }
                     onToggleHide?.let { action ->
@@ -601,7 +711,7 @@ private fun BookListMoreMenu(
                                     Modifier.size(17.dp),
                                 )
                             },
-                            onClick = { onExpandChange(false); action() },
+                            onClick = { onAction(action) },
                         )
                     }
                 }
@@ -611,10 +721,8 @@ private fun BookListMoreMenu(
                         text = stringResource(R.string.action_delete),
                         destructive = true,
                         leadingIcon = { Icon(Icons.Outlined.Delete, null, Modifier.size(17.dp)) },
-                        onClick = { onExpandChange(false); action() },
+                        onClick = { onAction(action) },
                     )
                 }
             }
-        }
-    }
 }

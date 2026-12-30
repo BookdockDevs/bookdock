@@ -36,12 +36,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
@@ -52,6 +58,8 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -118,6 +126,66 @@ class BookdockContextMenuController {
 }
 
 val LocalBookdockContextMenu = staticCompositionLocalOf<BookdockContextMenuController?> { null }
+val LocalBookdockContextMenuOrigin = staticCompositionLocalOf { Offset.Zero }
+
+class ContextMenuAnchorBounds {
+    var rect: Rect = Rect.Zero
+}
+
+@Composable
+fun Modifier.contextMenuAnchor(bounds: ContextMenuAnchorBounds): Modifier {
+    val origin = LocalBookdockContextMenuOrigin.current
+    return this.onGloballyPositioned { coords ->
+        val topLeft = coords.positionInRoot() - origin
+        bounds.rect = Rect(topLeft, Size(coords.size.width.toFloat(), coords.size.height.toFloat()))
+    }
+}
+
+/**
+ * Provides a sheet-scoped [BookdockContextMenuController] and renders its overlay with
+ * `matchParentSize()` so wrap-content modal sheets keep their natural height.
+ */
+@Composable
+fun BookdockLocalContextMenuHost(
+    modifier: Modifier = Modifier,
+    includeWindowInsets: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val hazeState = rememberHazeState()
+    val controller = remember { BookdockContextMenuController() }
+    var originInRoot by remember { mutableStateOf(Offset.Zero) }
+    CompositionLocalProvider(
+        LocalBookdockContextMenu provides controller,
+        LocalBookdockContextMenuOrigin provides originInRoot,
+    ) {
+        Box(
+            modifier = modifier.onGloballyPositioned { coords ->
+                originInRoot = coords.positionInRoot()
+            },
+        ) {
+            Box(
+                modifier = Modifier
+                    .then(if (controller.activeRequest != null) Modifier.clearAndSetSemantics {} else Modifier)
+                    .hazeSource(hazeState),
+            ) {
+                content()
+            }
+            val active = controller.activeRequest
+            if (active != null) {
+                BookdockContextMenuOverlay(
+                    request = active,
+                    hazeState = hazeState,
+                    isDismissing = controller.isDismissing,
+                    includeWindowInsets = includeWindowInsets,
+                    modifier = Modifier.matchParentSize(),
+                    onDismiss = controller::dismiss,
+                    onRunAfterDismiss = controller::dismissAndRun,
+                    onDismissFinished = controller::finishDismiss,
+                )
+            }
+        }
+    }
+}
 
 /**
  * Full-screen in-window context menu overlay mirroring iOS `.contextMenu`:
@@ -132,6 +200,7 @@ fun BookdockContextMenuOverlay(
     hazeState: HazeState,
     isDismissing: Boolean = false,
     includeWindowInsets: Boolean = true,
+    modifier: Modifier = Modifier.fillMaxSize(),
     onDismiss: () -> Unit,
     onRunAfterDismiss: (() -> Unit) -> Unit = { action ->
         onDismiss()
@@ -206,8 +275,7 @@ fun BookdockContextMenuOverlay(
     }
 
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
+        modifier = modifier
             .semantics { isTraversalGroup = true }
             .clickable(
                 enabled = !isDismissing,

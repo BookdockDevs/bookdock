@@ -57,7 +57,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -81,6 +83,7 @@ import app.bookdock.android.data.server.BookDockServer
 import app.bookdock.android.data.server.ServerException
 import app.bookdock.android.model.ReaderSelectionEvent
 import app.bookdock.android.model.ServerAccount
+import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockGroupedCard
@@ -97,6 +100,9 @@ import app.bookdock.android.ui.components.BookdockSwipeActionRow
 import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.components.BookdockTextField
 import app.bookdock.android.ui.components.BookdockToastBanner
+import app.bookdock.android.ui.components.ContextMenuAnchorBounds
+import app.bookdock.android.ui.components.LocalBookdockContextMenu
+import app.bookdock.android.ui.components.contextMenuAnchor
 import app.bookdock.android.ui.components.ReorderableResourceCard
 import app.bookdock.android.ui.components.ResourceDragHandle
 import app.bookdock.android.ui.components.ResourceOrderEditButton
@@ -243,6 +249,8 @@ fun ReplacementsSettingsScreen(
 ) {
     val colors = BookdockTheme.colors
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val contextMenu = LocalBookdockContextMenu.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
@@ -750,6 +758,75 @@ fun ReplacementsSettingsScreen(
                                 var rowMenuExpanded by remember(item.id) { mutableStateOf(false) }
                                 val canUpload = item.isDevice && account != null
                                 val hasRowMenu = item.mine || canUpload
+                                val anchorKey = "repl:${item.id}"
+                                val rowBounds = remember(item.id) { ContextMenuAnchorBounds() }
+                                val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
+                                val replacementRowBody: @Composable () -> Unit = {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 58.dp)
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f).alpha(if (r.enabled) 1f else 0.55f),
+                                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            if (title != null) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = title,
+                                                        fontSize = 14.5.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = colors.ink,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                    if (isShared) {
+                                                        ReplacementRuleBadge(stringResource(R.string.reader_font_instance_shared))
+                                                    }
+                                                    if (groupName != null) {
+                                                        ReplacementRuleBadge(groupName)
+                                                    }
+                                                }
+                                                ReplacementRuleMatchPreview(
+                                                    original = r.pattern.orEmpty(),
+                                                    replacement = r.replacement,
+                                                    effective = r.enabled,
+                                                    monospaced = true,
+                                                )
+                                            } else {
+                                                ReplacementRuleMatchPreview(
+                                                    original = r.pattern.orEmpty(),
+                                                    replacement = r.replacement,
+                                                    effective = r.enabled,
+                                                    monospaced = true,
+                                                )
+                                                if (isShared || groupName != null) {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                        if (isShared) {
+                                                            ReplacementRuleBadge(stringResource(R.string.reader_font_instance_shared))
+                                                        }
+                                                        if (groupName != null) {
+                                                            ReplacementRuleBadge(groupName)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        BookdockSwitch(
+                                            checked = r.enabled,
+                                            onCheckedChange = { checked -> toggleRule(item, checked) },
+                                            enabled = item.mine && !busy,
+                                        )
+                                    }
+                                }
                                 BookdockSwipeActionRow(
                                     leadingAction = if (canUpload) {
                                         BookdockSwipeAction(
@@ -769,77 +846,64 @@ fun ReplacementsSettingsScreen(
                                     } else null,
                                     enabled = !busy,
                                 ) {
-                                    Box(modifier = Modifier.fillMaxWidth()) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 58.dp)
-                                                .combinedClickable(
-                                                    enabled = hasRowMenu && !busy,
-                                                    role = Role.Button,
-                                                    onClick = { if (item.mine) editingRule = item },
-                                                    onLongClick = { if (hasRowMenu) rowMenuExpanded = true },
-                                                )
-                                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        ) {
-                                            Column(
-                                                modifier = Modifier.weight(1f).alpha(if (r.enabled) 1f else 0.55f),
-                                                verticalArrangement = Arrangement.spacedBy(5.dp),
-                                            ) {
-                                                if (title != null) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                    ) {
-                                                        Text(
-                                                            text = title,
-                                                            fontSize = 14.5.sp,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = colors.ink,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f, fill = false),
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .alpha(if (isLifted) 0f else 1f)
+                                            .contextMenuAnchor(rowBounds)
+                                            .combinedClickable(
+                                                enabled = hasRowMenu && !busy,
+                                                role = Role.Button,
+                                                onClick = { if (item.mine) editingRule = item },
+                                                onLongClick = {
+                                                    if (!hasRowMenu) return@combinedClickable
+                                                    if (contextMenu != null && !rowBounds.rect.isEmpty) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        contextMenu.show(
+                                                            BookdockContextMenuRequest(
+                                                                anchorKey = anchorKey,
+                                                                anchorBounds = rowBounds.rect,
+                                                                previewScale = 1.03f,
+                                                                previewShadowShape = BookdockShapeTokens.card,
+                                                                preview = {
+                                                                    Box(Modifier.background(colors.surface, BookdockShapeTokens.card)) {
+                                                                        replacementRowBody()
+                                                                    }
+                                                                },
+                                                                menuContent = { _, runAfterDismiss ->
+                                                                    if (item.mine) {
+                                                                        BookdockMenuItem(
+                                                                            text = stringResource(R.string.resource_edit),
+                                                                            onClick = { runAfterDismiss { editingRule = item } },
+                                                                        )
+                                                                    }
+                                                                    if (canUpload) {
+                                                                        BookdockMenuItem(
+                                                                            text = stringResource(R.string.upload_book_to_server),
+                                                                            leadingIcon = {
+                                                                                Icon(Icons.Outlined.CloudUpload, null, tint = colors.ink, modifier = Modifier.size(18.dp))
+                                                                            },
+                                                                            onClick = { runAfterDismiss { uploadDeviceRule(item) } },
+                                                                        )
+                                                                    }
+                                                                    if (item.mine) {
+                                                                        if (canUpload) BookdockMenuDivider()
+                                                                        BookdockMenuItem(
+                                                                            text = deleteLabel,
+                                                                            destructive = true,
+                                                                            onClick = { runAfterDismiss { pendingDelete = item } },
+                                                                        )
+                                                                    }
+                                                                },
+                                                            ),
                                                         )
-                                                        if (isShared) {
-                                                            ReplacementRuleBadge(stringResource(R.string.reader_font_instance_shared))
-                                                        }
-                                                        if (groupName != null) {
-                                                            ReplacementRuleBadge(groupName)
-                                                        }
+                                                    } else {
+                                                        rowMenuExpanded = true
                                                     }
-                                                    ReplacementRuleMatchPreview(
-                                                        original = r.pattern.orEmpty(),
-                                                        replacement = r.replacement,
-                                                        effective = r.enabled,
-                                                        monospaced = true,
-                                                    )
-                                                } else {
-                                                    ReplacementRuleMatchPreview(
-                                                        original = r.pattern.orEmpty(),
-                                                        replacement = r.replacement,
-                                                        effective = r.enabled,
-                                                        monospaced = true,
-                                                    )
-                                                    if (isShared || groupName != null) {
-                                                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                            if (isShared) {
-                                                                ReplacementRuleBadge(stringResource(R.string.reader_font_instance_shared))
-                                                            }
-                                                            if (groupName != null) {
-                                                                ReplacementRuleBadge(groupName)
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            BookdockSwitch(
-                                                checked = r.enabled,
-                                                onCheckedChange = { checked -> toggleRule(item, checked) },
-                                                enabled = item.mine && !busy,
-                                            )
-                                        }
+                                                },
+                                            ),
+                                    ) {
+                                        replacementRowBody()
                                         BookdockPopupMenu(
                                             expanded = rowMenuExpanded,
                                             onDismissRequest = { rowMenuExpanded = false },

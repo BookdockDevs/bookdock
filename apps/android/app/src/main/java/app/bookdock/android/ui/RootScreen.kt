@@ -44,6 +44,7 @@ import app.bookdock.android.ui.archive.BookArchiveScreen
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import app.bookdock.android.data.server.cachedPersonalSourceIcon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -110,6 +111,7 @@ internal enum class RootTab(val route: String) {
 }
 
 private const val ROUTE_STORAGE = "storage"
+private const val ROUTE_THIRD_PARTY_SERVICES = "third_party_services"
 private const val ROUTE_DICTIONARIES = "dictionaries"
 private const val ROUTE_TOC_RULES = "toc_rules"
 private const val ROUTE_REPLACEMENTS = "replacements"
@@ -162,7 +164,7 @@ fun RootScreen(
     val focusManager = LocalFocusManager.current
     val selectedTab = when (currentRoute) {
         RootTab.ARCHIVE.route, ROUTE_ARCHIVE_STATS, ROUTE_ARCHIVE_BOOKS -> RootTab.ARCHIVE
-        RootTab.SETTINGS.route, ROUTE_STORAGE, ROUTE_DICTIONARIES, ROUTE_TOC_RULES, ROUTE_REPLACEMENTS, ROUTE_ABOUT, ROUTE_LICENSES,
+        RootTab.SETTINGS.route, ROUTE_STORAGE, ROUTE_THIRD_PARTY_SERVICES, ROUTE_DICTIONARIES, ROUTE_TOC_RULES, ROUTE_REPLACEMENTS, ROUTE_ABOUT, ROUTE_LICENSES,
         ROUTE_PROFILE, ROUTE_ACCOUNT_PROFILE, ROUTE_NOTIFICATIONS -> RootTab.SETTINGS
         else -> RootTab.LIBRARY
     }
@@ -361,7 +363,7 @@ fun RootScreen(
                     modifier = Modifier.fillMaxSize(),
                     enterTransition = {
                         val target = targetState.destination.route
-                        if (target == ROUTE_STORAGE || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
+                        if (target == ROUTE_STORAGE || target == ROUTE_THIRD_PARTY_SERVICES || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
                             target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(200))
@@ -371,7 +373,7 @@ fun RootScreen(
                     },
                     exitTransition = {
                         val target = targetState.destination.route
-                        if (target == ROUTE_STORAGE || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
+                        if (target == ROUTE_STORAGE || target == ROUTE_THIRD_PARTY_SERVICES || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
                             target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideOutHorizontally(tween(240)) { -it / 6 } + fadeOut(tween(180))
@@ -381,7 +383,7 @@ fun RootScreen(
                     },
                     popEnterTransition = {
                         val initial = initialState.destination.route
-                        if (initial == ROUTE_STORAGE || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
+                        if (initial == ROUTE_STORAGE || initial == ROUTE_THIRD_PARTY_SERVICES || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
                             initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideInHorizontally(tween(240)) { -it / 6 } + fadeIn(tween(180))
@@ -391,7 +393,7 @@ fun RootScreen(
                     },
                     popExitTransition = {
                         val initial = initialState.destination.route
-                        if (initial == ROUTE_STORAGE || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
+                        if (initial == ROUTE_STORAGE || initial == ROUTE_THIRD_PARTY_SERVICES || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
                             initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideOutHorizontally(tween(240)) { it / 4 } + fadeOut(tween(180))
@@ -423,6 +425,7 @@ fun RootScreen(
                                 isConnected = state.connectedAccount != null,
                                 connectedAccount = state.connectedAccount,
                                 prefs = viewModel.prefs,
+                                usesDeviceWeReadSkill = viewModel::usesDeviceWeReadSkill,
                                 onFetchWeReadSkillConfigured = viewModel::fetchWeReadSkillConfigured,
                                 onVerifyWeReadSession = viewModel::verifyWeReadSession,
                                 onDisconnectWeReadSession = viewModel::disconnectWeReadSession,
@@ -675,6 +678,11 @@ fun RootScreen(
                             onOpenSampleBook = viewModel::openSampleBook,
                             onOpenStorageManagement = {
                                 navController.navigate(ROUTE_STORAGE) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenThirdPartyServices = {
+                                navController.navigate(ROUTE_THIRD_PARTY_SERVICES) {
                                     launchSingleTop = true
                                 }
                             },
@@ -1028,6 +1036,44 @@ fun RootScreen(
                         }
                     }
 
+                    composable(ROUTE_THIRD_PARTY_SERVICES) {
+                        val tpAccount = state.connectedAccount
+                        val tpServer = tpAccount?.let(viewModel::currentServer)
+                        app.bookdock.android.ui.settings.ThirdPartyServicesSettingsScreen(
+                            connectedAccount = tpAccount,
+                            cachedConfig = tpServer?.cachedMetadataConfig,
+                            cachedAccountSources = tpServer?.cachedPersonalSources,
+                            deviceSourcesProvider = { viewModel.devicePersonalMetadataStore.list() },
+                            deviceSourceIcon = { id -> runCatching { viewModel.devicePersonalMetadataStore.load(id).icon }.getOrNull() },
+                            serverSourceIconCached = { id -> tpServer?.personalSourceIconCache?.get(id) },
+                            onLoadServerSourceIcon = { id, force -> tpServer?.cachedPersonalSourceIcon(id, force) },
+                            hasDeviceKey = viewModel.metadataCredentials::hasKey,
+                            deviceMaskedKey = viewModel.metadataCredentials::maskedKey,
+                            usesDeviceKey = { provider -> viewModel.metadataSourceOwner.usesDeviceKey(provider, tpAccount) },
+                            usesDeviceSource = { sourceId, accountSources ->
+                                viewModel.metadataSourceOwner.usesDeviceSource(sourceId, tpAccount, accountSources)
+                            },
+                            onRefreshServer = { force -> viewModel.refreshThirdPartyServices(force) },
+                            onTestConnection = viewModel::testThirdPartyConnection,
+                            onSaveApiKey = viewModel::saveThirdPartyApiKey,
+                            onTransferKeyToServer = viewModel::transferThirdPartyKeyToServer,
+                            onPreferAccountSource = { sourceId ->
+                                tpAccount?.let { viewModel.metadataSourceOwner.preferAccount("personal:$sourceId", it) }
+                            },
+                            onPreferDeviceSource = { sourceId ->
+                                tpAccount?.let { viewModel.metadataSourceOwner.preferDeviceSource(sourceId, it) }
+                            },
+                            onInstallGitHub = viewModel::installPersonalSourceFromGitHub,
+                            onInstallZip = viewModel::installPersonalSourceFromZip,
+                            onTransferSourceToServer = viewModel::transferPersonalSourceToServer,
+                            onRemoveSource = viewModel::removePersonalSource,
+                            onLoadSourceVariables = viewModel::loadPersonalSourceVariables,
+                            onSaveSourceVariables = viewModel::savePersonalSourceVariables,
+                            formatError = viewModel::formatMetadataError,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+
                     composable(ROUTE_DICTIONARIES) {
                         val dictAccount = state.connectedAccount
                         val dictStore = remember(dictAccount) { viewModel.createDictionaryStore(dictAccount) }
@@ -1366,8 +1412,9 @@ fun RootScreen(
                                     onLoadProviderIcon = viewModel::lookupProviderIcon,
                                     onLoadLookupProviders = { viewModel.loadMetadataLookupProviders() },
                                     onSearchMetadata = { p, q, s -> viewModel.searchMetadata(p, q, s) },
-                                    onFetchMetadataDetail = { p, id -> viewModel.fetchMetadataDetail(p, id) },
-                                    onFetchMetadataCover = { p, url -> viewModel.fetchMetadataCover(p, url) },
+                                    onFetchMetadataDetail = viewModel::fetchMetadataDetail,
+                                    formatLookupError = viewModel::formatMetadataError,
+                                    onFetchMetadataCover = viewModel::fetchMetadataCover,
                                     onSave = { title, authors, meta, nextCatPath, nextTags, taxChanged, catChanged, tagsChanged, coverChange, paletteId, paletteChanged, descChanged, vName, makeDef ->
                                         when (detailItem) {
                                             is LibraryBookItem.Device -> viewModel.saveDeviceBookMetadata(

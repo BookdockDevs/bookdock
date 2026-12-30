@@ -63,7 +63,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -94,11 +96,13 @@ import app.bookdock.android.model.ResolvedReaderThemeState
 import app.bookdock.android.model.ThemeGallerySlot
 import app.bookdock.android.model.ThemeMode
 import app.bookdock.android.ui.components.BookdockCloseButton
+import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
+import app.bookdock.android.ui.components.BookdockLocalContextMenuHost
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPickerChevron
@@ -106,7 +110,10 @@ import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockShadowPreset
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
+import app.bookdock.android.ui.components.ContextMenuAnchorBounds
+import app.bookdock.android.ui.components.LocalBookdockContextMenu
 import app.bookdock.android.ui.components.bookdockShadow
+import app.bookdock.android.ui.components.contextMenuAnchor
 import app.bookdock.android.ui.theme.BookdockTheme
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -160,42 +167,44 @@ fun ReaderAppearanceSheet(
         containerColor = BookdockTheme.colors.groupedCanvas,
         showDragHandle = true,
     ) {
-        ReaderAppearanceContent(
-            config = config,
-            isFixedLayout = isFixedLayout,
-            isReflowableEpub = isReflowableEpub,
-            brightness = brightness,
-            onBrightnessChange = onBrightnessChange,
-            onUpdateConfig = onUpdateConfig,
-            onDismiss = onDismiss,
-            themeSource = themeSource,
-            themeState = themeState,
-            onSelectTheme = onSelectTheme,
-            onSelectPalette = onSelectPalette,
-            onSetCss = onSetCss,
-            onToggleHighlight = onToggleHighlight,
-            onStartTrial = onStartTrial,
-            onSelectPreset = onSelectPreset,
-            onCreatePreset = onCreatePreset,
-            onDeletePreset = onDeletePreset,
-            onSetBookOverride = onSetBookOverride,
-            fontController = fontController,
-            themeController = themeController,
-            unavailableFontIds = unavailableFontIds,
-            onRetryFont = onRetryFont,
-            automaticTimerEnabled = automaticTimerEnabled,
-            onAutomaticTimerChange = onAutomaticTimerChange,
-            chromePrefs = chromePrefs,
-            selectionPrefs = selectionPrefs,
-            onChromePrefsChange = onChromePrefsChange,
-            onSelectionPrefsChange = onSelectionPrefsChange,
-            singleHandMode = singleHandMode,
-            onSingleHandModeChange = onSingleHandModeChange,
-            portraitLock = portraitLock,
-            onPortraitLockChange = onPortraitLockChange,
-            onOpenReplacements = onOpenReplacements,
-            replacementCount = replacementCount,
-        )
+        BookdockLocalContextMenuHost {
+            ReaderAppearanceContent(
+                config = config,
+                isFixedLayout = isFixedLayout,
+                isReflowableEpub = isReflowableEpub,
+                brightness = brightness,
+                onBrightnessChange = onBrightnessChange,
+                onUpdateConfig = onUpdateConfig,
+                onDismiss = onDismiss,
+                themeSource = themeSource,
+                themeState = themeState,
+                onSelectTheme = onSelectTheme,
+                onSelectPalette = onSelectPalette,
+                onSetCss = onSetCss,
+                onToggleHighlight = onToggleHighlight,
+                onStartTrial = onStartTrial,
+                onSelectPreset = onSelectPreset,
+                onCreatePreset = onCreatePreset,
+                onDeletePreset = onDeletePreset,
+                onSetBookOverride = onSetBookOverride,
+                fontController = fontController,
+                themeController = themeController,
+                unavailableFontIds = unavailableFontIds,
+                onRetryFont = onRetryFont,
+                automaticTimerEnabled = automaticTimerEnabled,
+                onAutomaticTimerChange = onAutomaticTimerChange,
+                chromePrefs = chromePrefs,
+                selectionPrefs = selectionPrefs,
+                onChromePrefsChange = onChromePrefsChange,
+                onSelectionPrefsChange = onSelectionPrefsChange,
+                singleHandMode = singleHandMode,
+                onSingleHandModeChange = onSingleHandModeChange,
+                portraitLock = portraitLock,
+                onPortraitLockChange = onPortraitLockChange,
+                onOpenReplacements = onOpenReplacements,
+                replacementCount = replacementCount,
+            )
+        }
     }
 }
 
@@ -1144,6 +1153,8 @@ private fun ThemeGallery(
             ownedInstance = controller?.ownedInstanceThemes,
         )
     }
+    val haptics = LocalHapticFeedback.current
+    val contextMenu = LocalBookdockContextMenu.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1160,14 +1171,54 @@ private fun ThemeGallery(
                             val builtInLabel = ReaderThemePalette.fromId(option.id)?.labelRes
                             val label = if (builtInLabel != null) stringResource(builtInLabel) else option.name
                             var menuOpen by remember { mutableStateOf(false) }
-                            Box(modifier = Modifier.weight(1f)) {
+                            val anchorKey = "gallery-theme:${option.id}"
+                            val tileBounds = remember(option.id) { ContextMenuAnchorBounds() }
+                            val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .alpha(if (isLifted) 0f else 1f)
+                                    .contextMenuAnchor(tileBounds),
+                            ) {
                                 ThemeGalleryTile(
                                     option = option,
                                     label = label,
                                     selected = selected,
                                     loadImage = controller?.loadImageBytes,
                                     onClick = { onSelectTheme(option.id) },
-                                    onLongClick = if (controller != null && onThemeAction != null) ({ menuOpen = true }) else null,
+                                    onLongClick = if (controller != null && onThemeAction != null) ({
+                                        if (contextMenu != null && !tileBounds.rect.isEmpty) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            contextMenu.show(
+                                                BookdockContextMenuRequest(
+                                                    anchorKey = anchorKey,
+                                                    anchorBounds = tileBounds.rect,
+                                                    previewScale = 1.06f,
+                                                    previewShadowShape = AppearanceCardShape,
+                                                    preview = {
+                                                        ThemeGalleryTile(
+                                                            option = option,
+                                                            label = label,
+                                                            selected = selected,
+                                                            loadImage = controller.loadImageBytes,
+                                                            onClick = null,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                        )
+                                                    },
+                                                    menuContent = { _, runAfterDismiss ->
+                                                        ThemeResourceMenuItems(
+                                                            kind = "themes",
+                                                            id = option.id,
+                                                            resources = resources,
+                                                            onOperation = { op -> runAfterDismiss { onThemeAction(option, label, op) } },
+                                                        )
+                                                    },
+                                                ),
+                                            )
+                                        } else {
+                                            menuOpen = true
+                                        }
+                                    }) else null,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 if (controller != null && onThemeAction != null) {

@@ -53,8 +53,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -74,6 +77,7 @@ import app.bookdock.android.model.ReaderAppearanceConfig
 import app.bookdock.android.model.ReaderFontOption
 import app.bookdock.android.model.ReaderFontOrdering
 import app.bookdock.android.model.ReaderThemeSource
+import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockGroupedCard
@@ -85,6 +89,9 @@ import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.components.BookdockTextField
+import app.bookdock.android.ui.components.ContextMenuAnchorBounds
+import app.bookdock.android.ui.components.LocalBookdockContextMenu
+import app.bookdock.android.ui.components.contextMenuAnchor
 import app.bookdock.android.ui.components.ReorderableResourceCard
 import app.bookdock.android.ui.components.ResourceDragHandle
 import app.bookdock.android.ui.components.ResourceOrderEditButton
@@ -139,6 +146,8 @@ internal fun ReaderFontSubpage(
 ) {
     val context = LocalContext.current
     val colors = BookdockTheme.colors
+    val haptics = LocalHapticFeedback.current
+    val contextMenu = LocalBookdockContextMenu.current
     val scope = rememberCoroutineScope()
     val systemLabel = stringResource(R.string.reader_font_system)
     val errSizeLimit = stringResource(R.string.reader_font_import_size_limit)
@@ -662,22 +671,12 @@ internal fun ReaderFontSubpage(
                                         null
                                     }
                                 var menuExpanded by remember { mutableStateOf(false) }
-
-                                Box(modifier = Modifier.weight(1f)) {
+                                val fontAnchorKey = "font:${option.id}"
+                                val fontBounds = remember(option.id) { ContextMenuAnchorBounds() }
+                                val isFontLifted = contextMenu?.activeRequest?.anchorKey == fontAnchorKey
+                                val fontChipBody: @Composable () -> Unit = {
                                     Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 42.dp)
-                                            .clip(BookdockShapeTokens.card)
-                                            .combinedClickable(
-                                                role = Role.RadioButton,
-                                                onClick = { selectFont(option) },
-                                                onLongClick = if (controller != null) {
-                                                    { menuExpanded = true }
-                                                } else {
-                                                    null
-                                                },
-                                            ),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
                                         shape = BookdockShapeTokens.card,
                                         color = if (selected) colors.ink.copy(alpha = 0.06f) else colors.surface,
                                         border = BorderStroke(
@@ -761,6 +760,107 @@ internal fun ReaderFontSubpage(
                                             }
                                         }
                                     }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .alpha(if (isFontLifted) 0f else 1f)
+                                        .contextMenuAnchor(fontBounds)
+                                        .clip(BookdockShapeTokens.card)
+                                        .combinedClickable(
+                                            role = Role.RadioButton,
+                                            onClick = { selectFont(option) },
+                                            onLongClick = if (controller != null) {
+                                                {
+                                                    if (contextMenu != null && !fontBounds.rect.isEmpty) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        contextMenu.show(
+                                                            BookdockContextMenuRequest(
+                                                                anchorKey = fontAnchorKey,
+                                                                anchorBounds = fontBounds.rect,
+                                                                previewScale = 1.04f,
+                                                                previewShadowShape = BookdockShapeTokens.card,
+                                                                preview = { fontChipBody() },
+                                                                menuContent = { _, runAfterDismiss ->
+                                                                    BookdockMenuItem(
+                                                                        text = stringResource(R.string.resource_edit),
+                                                                        leadingIcon = { Icon(Icons.Outlined.Edit, null, modifier = Modifier.size(16.dp)) },
+                                                                        onClick = {
+                                                                            runAfterDismiss {
+                                                                                proposedName = displayNameOf(option)
+                                                                                proposedShared = option.isInstance
+                                                                                renaming = option
+                                                                            }
+                                                                        },
+                                                                    )
+                                                                    if (isUnavailable) {
+                                                                        BookdockMenuItem(
+                                                                            text = stringResource(R.string.reader_font_retry),
+                                                                            leadingIcon = { Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp)) },
+                                                                            onClick = { runAfterDismiss { (onRetryFont ?: controller.onRetryFont)() } },
+                                                                        )
+                                                                    }
+                                                                    if (option.builtin != null && option.isDownloaded) {
+                                                                        BookdockMenuItem(
+                                                                            text = stringResource(R.string.reader_font_remove_download),
+                                                                            destructive = true,
+                                                                            leadingIcon = { Icon(Icons.Outlined.Delete, null, modifier = Modifier.size(16.dp)) },
+                                                                            onClick = {
+                                                                                runAfterDismiss {
+                                                                                    controller.store.removeBuiltinDownload(option.builtin)
+                                                                                    controller.onLocalFontsChanged()
+                                                                                    if (selected) {
+                                                                                        onUpdateConfig { it.copy(fontFamily = ReaderFontOption.SYSTEM_FONT_ID) }
+                                                                                    }
+                                                                                    revision++
+                                                                                }
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                    if (option.isDevice && controller.canManageServerResources && controller.canUploadServerResources) {
+                                                                        BookdockMenuItem(
+                                                                            text = stringResource(R.string.reader_font_upload_to_server),
+                                                                            leadingIcon = { Icon(Icons.Outlined.CloudUpload, null, modifier = Modifier.size(16.dp)) },
+                                                                            onClick = {
+                                                                                runAfterDismiss {
+                                                                                    runAction {
+                                                                                        controller.onUploadDeviceFont(option.id)
+                                                                                        revision++
+                                                                                    }
+                                                                                }
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                    if (option.isDevice || option.isServer) {
+                                                                        BookdockMenuItem(
+                                                                            text = stringResource(R.string.reader_font_export),
+                                                                            leadingIcon = { Icon(Icons.Outlined.IosShare, null, modifier = Modifier.size(16.dp)) },
+                                                                            onClick = { runAfterDismiss { exportFonts(listOf(option)) } },
+                                                                        )
+                                                                    }
+                                                                    if (option.isDevice || option.canDelete) {
+                                                                        BookdockMenuDivider()
+                                                                        BookdockMenuItem(
+                                                                            text = stringResource(R.string.reader_font_delete),
+                                                                            destructive = true,
+                                                                            leadingIcon = { Icon(Icons.Outlined.Delete, null, modifier = Modifier.size(16.dp)) },
+                                                                            onClick = { runAfterDismiss { pendingDelete = option } },
+                                                                        )
+                                                                    }
+                                                                },
+                                                            ),
+                                                        )
+                                                    } else {
+                                                        menuExpanded = true
+                                                    }
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                        ),
+                                ) {
+                                    fontChipBody()
 
                                     if (controller != null) {
                                         BookdockPopupMenu(

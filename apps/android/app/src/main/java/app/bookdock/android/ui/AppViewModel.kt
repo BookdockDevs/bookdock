@@ -8,6 +8,9 @@ import kotlinx.coroutines.ensureActive
 import app.bookdock.android.data.device.DeviceReadingStatistics
 import app.bookdock.android.model.ArchiveStatsRange
 import app.bookdock.android.model.ArchiveReadCache
+import app.bookdock.android.model.MetadataExecution
+import app.bookdock.android.model.MetadataSearchCandidate
+import app.bookdock.android.model.MetadataSearchResult
 import app.bookdock.android.model.ArchiveBookStat
 import app.bookdock.android.model.ArchiveStatsSnapshot
 import app.bookdock.android.model.ArchiveDailyPoint
@@ -39,7 +42,19 @@ import app.bookdock.android.data.device.ImportException
 import app.bookdock.android.data.device.OpeningReplacementRules
 import app.bookdock.android.data.device.ReadingReplacementStore
 import app.bookdock.android.data.server.BookDockServer
+import app.bookdock.android.data.server.cachedMetadataConfiguration
+import app.bookdock.android.data.server.cachedPersonalMetadataSources
+import app.bookdock.android.data.server.cachedPersonalSourceIcon
 import app.bookdock.android.data.server.dictionaryGateway
+import app.bookdock.android.data.server.installMetadataSourceFromGitHub
+import app.bookdock.android.data.server.installMetadataSourceFromZip
+import app.bookdock.android.data.server.metadataDeviceGrant
+import app.bookdock.android.data.server.metadataSourceVariables
+import app.bookdock.android.data.server.removeMetadataSource
+import app.bookdock.android.data.server.saveMetadataSourceVariables
+import app.bookdock.android.data.server.testMetadataConnection
+import app.bookdock.android.data.server.transferMetadataSource
+import app.bookdock.android.data.server.updateMetadataConfiguration
 import app.bookdock.android.data.server.BookTransfer
 import app.bookdock.android.data.server.CachedServerBookEntry
 import app.bookdock.android.data.server.CatalogSync
@@ -1112,12 +1127,39 @@ class AppViewModel(context: Context) {
         app.bookdock.android.data.device.DeviceHistoryImport.defaultFile(appContext.filesDir),
     )
     private val weReadCredentialStore by lazy { app.bookdock.android.data.device.DeviceWeReadCredentialStore(appContext) }
+    private val metadataSecretStore by lazy { app.bookdock.android.data.device.KeystoreSecretBlobStore(appContext) }
+    val metadataCredentials by lazy { app.bookdock.android.data.device.DeviceMetadataCredentials(metadataSecretStore) }
+    val metadataSecrets by lazy {
+        app.bookdock.android.data.device.MetadataSecrets(
+            store = metadataSecretStore,
+            grantsRootDir = File(appContext.filesDir, "MetadataGrants"),
+        )
+    }
+    val metadataSourceOwner by lazy {
+        app.bookdock.android.data.device.MetadataSourceOwner(prefs, metadataCredentials)
+    }
+    private val personalSourceHttp by lazy { app.bookdock.android.data.device.PersonalSourceHttp() }
+    val deviceMetadataLookup by lazy {
+        app.bookdock.android.data.device.DeviceMetadataLookup(appContext, metadataCredentials)
+    }
+    val personalMetadataEngine by lazy {
+        app.bookdock.android.data.device.PersonalMetadataEngine(appContext, personalSourceHttp)
+    }
+    val devicePersonalMetadataStore by lazy {
+        app.bookdock.android.data.device.DevicePersonalMetadataStore(
+            rootDir = File(appContext.filesDir, "MetadataSources"),
+            secrets = metadataSecrets,
+            engine = personalMetadataEngine,
+            http = personalSourceHttp,
+        )
+    }
     val deviceWeReadImport by lazy {
         app.bookdock.android.data.device.DeviceWeReadImport(
             credentialStore = weReadCredentialStore,
             historyImport = deviceHistoryImport,
             vault = vault,
             domainBridge = nativeDomainBridge,
+            skillKeyProvider = { metadataCredentials.key(app.bookdock.android.data.device.DeviceMetadataCredentials.PROVIDER_WEREAD) },
         )
     }
     private var lastThemeDeletion: app.bookdock.android.model.ReaderThemeDeletion? = null
@@ -2939,34 +2981,99 @@ class AppViewModel(context: Context) {
     }
 
     suspend fun lookupProviderIcon(provider: String): ByteArray? {
-        val server = activeServer ?: return null
-        val account = server.account ?: return null
+        val sourceId = provider.removePrefix("personal:")
+        val server = activeServer
+        val account = server?.account
+        val accountSources = server?.cachedPersonalSources.orEmpty()
+        if (metadataSourceOwner.usesDeviceSource(sourceId, account, accountSources)) {
+            runCatching { devicePersonalMetadataStore.load(sourceId).icon }.getOrNull()?.let { return it }
+        }
+        if (server == null || account == null) return null
         val bytes = try {
-            server.personalSourceIcon(provider.removePrefix("personal:"))
+            server.cachedPersonalSourceIcon(sourceId)
         } catch (_: IOException) {
             null
         }
         return bytes?.takeIf { server === activeServer && server.account == account }
     }
 
-    suspend fun loadMetadataLookupProviders(): List<app.bookdock.android.model.MetadataLookupProvider> {
-        val server = activeServer ?: return emptyList()
-        val account = _state.value.connectedAccount ?: return emptyList()
-        val config = runCatching { server.metadataConfiguration() }.getOrDefault(app.bookdock.android.model.MetadataLookupConfiguration())
-        val personal = runCatching { server.metadataSources() }.getOrDefault(emptyList())
-        if (activeServer !== server || _state.value.connectedAccount != account) return emptyList()
+    private fun resolveCombinedMetadataProviders(
+        server: BookDockServer?,
+        config: app.bookdock.android.model.MetadataLookupConfiguration?,
+        accountSources: List<app.bookdock.android.model.PersonalMetadataSource>,
+    ): List<app.bookdock.android.model.MetadataLookupProvider> {
+        val usingServer = server != null && server.account != null
+        val localConfig = metadataCredentials.configuration()
+        val hasWeRead = localConfig.weread || (usingServer && config?.weread == true)
+        val hasGoogleBooks = localConfig.googlebooks || (usingServer && config?.googlebooks == true)
+        val deviceSources = devicePersonalMetadataStore.list().filter {
+            metadataSourceOwner.usesDeviceSource(it.sourceId, server?.account, accountSources)
+        }
+        val deviceIds = deviceSources.mapTo(mutableSetOf()) { it.sourceId }
+        val mergedPersonal = deviceSources + accountSources.filter { it.sourceId !in deviceIds }
         return buildList {
             add(app.bookdock.android.model.MetadataLookupProvider("douban", localizedContext.getString(R.string.metadata_source_douban), hasDetail = true))
-            if (config.weread) {
+            if (hasWeRead) {
                 add(app.bookdock.android.model.MetadataLookupProvider("weread", localizedContext.getString(R.string.metadata_source_weread), hasDetail = true))
             }
             add(app.bookdock.android.model.MetadataLookupProvider("qidian", localizedContext.getString(R.string.metadata_source_qidian), hasDetail = true))
-            if (config.googlebooks) {
+            if (hasGoogleBooks) {
                 add(app.bookdock.android.model.MetadataLookupProvider("googlebooks", "Google Books", hasDetail = false))
             }
-            add(app.bookdock.android.model.MetadataLookupProvider("openlibrary", "Open Library", hasDetail = false))
-            add(app.bookdock.android.model.MetadataLookupProvider("bangumi", "Bangumi", hasDetail = false))
-            addAll(personal)
+            add(app.bookdock.android.model.MetadataLookupProvider("openlibrary", "Open Library", hasDetail = true))
+            add(app.bookdock.android.model.MetadataLookupProvider("bangumi", "Bangumi", hasDetail = true))
+            mergedPersonal.forEach { src ->
+                add(
+                    app.bookdock.android.model.MetadataLookupProvider(
+                        id = "personal:${src.sourceId}",
+                        label = src.name,
+                        isPersonal = true,
+                        hasDetail = src.hasDetail,
+                        hasIcon = src.hasIcon,
+                        isDevicePersonal = src.sourceId in deviceIds,
+                    ),
+                )
+            }
+        }
+    }
+
+    suspend fun loadMetadataLookupProviders(): List<app.bookdock.android.model.MetadataLookupProvider> {
+        val server = activeServer
+        val account = _state.value.connectedAccount
+        if (server == null || account == null) {
+            return resolveCombinedMetadataProviders(null, null, emptyList())
+        }
+        val config = runCatching { server.cachedMetadataConfiguration() }
+            .getOrElse { server.cachedMetadataConfig ?: app.bookdock.android.model.MetadataLookupConfiguration() }
+        val personal = runCatching { server.cachedPersonalMetadataSources() }
+            .getOrElse { server.cachedPersonalSources.orEmpty() }
+        if (activeServer !== server || _state.value.connectedAccount != account) return emptyList()
+        return resolveCombinedMetadataProviders(server, config, personal)
+    }
+
+    private suspend fun fetchAccountMetadataGrant(
+        provider: String,
+        server: BookDockServer,
+    ): app.bookdock.android.model.MetadataDeviceGrant? {
+        val account = server.account ?: return null
+        val scope = metadataSecrets.accountScope(account)
+        return try {
+            val grant = server.metadataDeviceGrant(provider)
+            if (activeServer !== server || server.account != account) throw CancellationException("account_changed")
+            currentCoroutineContext().ensureActive()
+            if (!grant.isValid()) throw app.bookdock.android.model.DeviceMetadataException.InvalidResponse()
+            runCatching { metadataSecrets.cacheGrant(grant, scope, provider) }
+            grant
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (activeServer !== server || server.account != account) throw CancellationException("account_changed")
+            if (e is ServerException.Transport || e is java.net.UnknownHostException || e is java.net.SocketTimeoutException) {
+                return metadataSecrets.cachedGrant(scope, provider)
+            }
+            metadataSecrets.clear(scope, provider)
+            if (e is ServerException.Api && (e.httpStatus == 401 || e.httpStatus == 403)) throw e
+            null
         }
     }
 
@@ -2974,33 +3081,281 @@ class AppViewModel(context: Context) {
         provider: String,
         query: String,
         weReadScope: String? = null,
-    ): List<app.bookdock.android.model.MetadataSearchCandidate> {
-        val server = activeServer ?: throw ServerException.InvalidAddress()
-        val account = _state.value.connectedAccount ?: throw ServerException.InvalidAddress()
-        val results = server.searchMetadata(provider, query, weReadScope)
-        if (activeServer !== server || _state.value.connectedAccount != account) throw CancellationException("account_changed")
-        return results
+    ): MetadataSearchResult {
+        val trimmed = query.trim()
+        val server = activeServer
+        val account = _state.value.connectedAccount
+        suspend fun checkSession() {
+            currentCoroutineContext().ensureActive()
+            if (server !== activeServer || _state.value.connectedAccount != account || server?.account != account) {
+                throw CancellationException("account_changed")
+            }
+        }
+        checkSession()
+        val execution: MetadataExecution
+        val found: List<MetadataSearchCandidate>
+        if (provider in app.bookdock.android.data.device.DeviceMetadataLookup.BUILT_IN_PROVIDERS) {
+            val needsGrant = (provider == "weread" || provider == "googlebooks") &&
+                !metadataSourceOwner.usesDeviceKey(provider, account)
+            val grant = if (needsGrant && server != null && account != null) {
+                fetchAccountMetadataGrant(provider, server)
+            } else null
+            checkSession()
+            execution = MetadataExecution(account, !needsGrant || grant != null, grant)
+            found = when {
+                execution.direct -> deviceMetadataLookup.search(trimmed, provider, weReadScope, grant = grant).map { it.candidate }
+                server != null && account != null -> server.searchMetadata(provider, trimmed, weReadScope)
+                else -> throw app.bookdock.android.model.DeviceMetadataException.MissingKey(provider)
+            }
+        } else if (provider.startsWith("personal:")) {
+            val sourceId = provider.removePrefix("personal:")
+            val local = metadataSourceOwner.usesDeviceSource(sourceId, account, server?.cachedPersonalSources.orEmpty()) &&
+                devicePersonalMetadataStore.list().any { it.sourceId == sourceId }
+            val grant = if (local) {
+                val pkg = devicePersonalMetadataStore.load(sourceId)
+                app.bookdock.android.model.MetadataDeviceGrant(
+                    expiresAt = Double.MAX_VALUE,
+                    variables = pkg.resolvedVariables,
+                    entry = pkg.entry,
+                    repository = pkg.source.repository,
+                )
+            } else if (server != null && account != null) {
+                fetchAccountMetadataGrant(provider, server)?.takeIf { it.entry != null }
+            } else null
+            checkSession()
+            execution = MetadataExecution(account, grant != null, grant)
+            found = when {
+                grant != null -> personalMetadataEngine.search(grant, provider, trimmed)
+                server != null && account != null -> server.searchMetadata(provider, trimmed)
+                else -> throw app.bookdock.android.model.DeviceMetadataException.Unavailable()
+            }
+        } else {
+            throw app.bookdock.android.model.DeviceMetadataException.InvalidInput()
+        }
+        checkSession()
+        return MetadataSearchResult(found.map { it.copy(execution = execution) }, execution)
     }
 
-    suspend fun fetchMetadataDetail(
-        provider: String,
-        id: String,
-    ): app.bookdock.android.model.MetadataSearchCandidate? {
-        val server = activeServer ?: return null
-        val account = _state.value.connectedAccount ?: return null
-        val detail = server.metadataDetail(provider, id)
-        if (activeServer !== server || _state.value.connectedAccount != account) return null
-        return detail
+    suspend fun fetchMetadataDetail(candidate: MetadataSearchCandidate): MetadataSearchCandidate? {
+        val server = activeServer
+        val execution = candidate.execution ?: return null
+        if (!execution.isCurrent(_state.value.connectedAccount)) return null
+        val provider = candidate.provider
+        val resolved = when {
+            !execution.direct -> server?.metadataDetail(provider, candidate.id)
+            provider.startsWith("personal:") ->
+                personalMetadataEngine.detail(execution.grant ?: return null, provider, candidate.id)
+            else -> deviceMetadataLookup.detail(provider, candidate.id, grant = execution.grant, fallbackCandidate = candidate)
+        }
+        currentCoroutineContext().ensureActive()
+        if (server !== activeServer || !execution.isCurrent(_state.value.connectedAccount)) return null
+        return resolved
     }
 
-    suspend fun fetchMetadataCover(provider: String, url: String): ByteArray? {
-        val server = activeServer ?: return null
-        val account = _state.value.connectedAccount ?: return null
+    suspend fun fetchMetadataCover(candidate: MetadataSearchCandidate, url: String): ByteArray? {
+        val server = activeServer
+        val execution = candidate.execution ?: return null
+        if (!execution.isCurrent(_state.value.connectedAccount)) return null
         return try {
-            val bytes = server.metadataCover(provider, url)
-            if (activeServer !== server || _state.value.connectedAccount != account) null else bytes
+            val bytes = when {
+                !execution.direct -> server?.metadataCover(candidate.provider, url)
+                candidate.provider.startsWith("personal:") -> personalMetadataEngine.cover(url)
+                else -> deviceMetadataLookup.cover(candidate.provider, url)
+            }
+            currentCoroutineContext().ensureActive()
+            if (server !== activeServer || !execution.isCurrent(_state.value.connectedAccount)) null else bytes
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Third-Party Services Settings helpers
+    // -----------------------------------------------------------------------
+
+    fun usesDeviceWeReadSkill(): Boolean =
+        metadataSourceOwner.usesDeviceKey(
+            app.bookdock.android.data.device.DeviceMetadataCredentials.PROVIDER_WEREAD,
+            _state.value.connectedAccount,
+        )
+
+    fun formatMetadataError(error: Throwable): String {
+        val res = localizedContext.resources
+        return when (error) {
+            is app.bookdock.android.model.DeviceMetadataException.MissingKey -> when (error.provider) {
+                "googlebooks" -> res.getString(R.string.metadata_err_missing_google)
+                "weread" -> res.getString(R.string.metadata_err_missing_weread)
+                else -> res.getString(R.string.metadata_err_missing_key)
+            }
+            is app.bookdock.android.model.DeviceMetadataException.InvalidKey -> res.getString(R.string.metadata_err_invalid_key)
+            is app.bookdock.android.model.DeviceMetadataException.InvalidInput -> res.getString(R.string.metadata_err_invalid_input)
+            is app.bookdock.android.model.DeviceMetadataException.Unavailable -> res.getString(R.string.metadata_err_unavailable)
+            is app.bookdock.android.model.DeviceMetadataException.InvalidResponse -> res.getString(R.string.metadata_err_invalid_response)
+            is app.bookdock.android.model.DeviceMetadataException.ResponseTooLarge -> res.getString(R.string.metadata_err_too_large)
+            is app.bookdock.android.model.DeviceMetadataException.HttpStatus -> res.getString(R.string.metadata_err_http, error.status)
+            is app.bookdock.android.model.DeviceMetadataException.Network -> res.getString(R.string.metadata_err_network)
+            is app.bookdock.android.model.DeviceMetadataException.Timeout -> res.getString(R.string.metadata_err_timeout)
+            is app.bookdock.android.model.DeviceMetadataException.Source ->
+                if (error.detail == "weread_error") res.getString(R.string.metadata_err_weread_source)
+                else res.getString(R.string.metadata_err_source_generic)
+            is ServerException.Api -> error.serverMessage?.takeIf { it.isNotBlank() } ?: res.getString(R.string.metadata_err_source_generic)
+            is ServerException.Transport, is java.io.IOException -> res.getString(R.string.metadata_err_network)
+            else -> res.getString(R.string.metadata_err_source_generic)
+        }
+    }
+
+    suspend fun refreshThirdPartyServices(force: Boolean): Pair<app.bookdock.android.model.MetadataLookupConfiguration?, List<app.bookdock.android.model.PersonalMetadataSource>> {
+        val server = activeServer ?: return null to emptyList()
+        val account = server.account ?: return null to emptyList()
+        val cfg = runCatching { server.cachedMetadataConfiguration(force) }.getOrNull()
+        val sources = server.cachedPersonalMetadataSources(force)
+        if (activeServer !== server || server.account != account) throw CancellationException("account_changed")
+        return cfg to sources
+    }
+
+    suspend fun testThirdPartyConnection(provider: String, usesServer: Boolean, key: String?): Boolean {
+        return if (usesServer) {
+            val server = activeServer ?: throw CancellationException("disconnected")
+            val account = server.account ?: throw CancellationException("disconnected")
+            val ok = server.testMetadataConnection(provider, key)
+            if (activeServer !== server || server.account != account) throw CancellationException("account_changed")
+            ok
+        } else {
+            deviceMetadataLookup.testConnection(provider, key)
+        }
+    }
+
+    suspend fun saveThirdPartyApiKey(
+        provider: String,
+        usesServer: Boolean,
+        key: String?,
+    ): app.bookdock.android.model.MetadataLookupConfiguration? {
+        return if (usesServer) {
+            val server = activeServer ?: throw CancellationException("disconnected")
+            val account = server.account ?: throw CancellationException("disconnected")
+            val updated = server.updateMetadataConfiguration(provider, key)
+            metadataSecrets.clear(metadataSecrets.accountScope(account), provider)
+            if (activeServer !== server || server.account != account) throw CancellationException("account_changed")
+            updated
+        } else {
+            metadataCredentials.setKey(key, provider)
+            null
+        }
+    }
+
+    suspend fun transferThirdPartyKeyToServer(provider: String): app.bookdock.android.model.MetadataLookupConfiguration? {
+        val server = activeServer ?: return null
+        val account = server.account ?: return null
+        val key = metadataCredentials.key(provider) ?: return null
+        val current = server.cachedMetadataConfiguration(force = true)
+        if (activeServer !== server || server.account != account) return null
+        val alreadyConfigured = if (provider == "weread") current.weread else current.googlebooks
+        val result = if (!alreadyConfigured) server.updateMetadataConfiguration(provider, key) else current
+        if (activeServer !== server || server.account != account || metadataCredentials.key(provider) != key) return result
+        if (alreadyConfigured) {
+            metadataSourceOwner.preferAccount(provider, account)
+        } else {
+            metadataCredentials.setKey(null, provider)
+        }
+        return result
+    }
+
+    suspend fun installPersonalSourceFromGitHub(url: String): app.bookdock.android.model.PersonalMetadataSource {
+        val server = activeServer
+        val account = server?.account
+        return if (server != null && account != null) {
+            val installed = server.installMetadataSourceFromGitHub(url)
+            if (activeServer !== server || server.account != account) throw CancellationException("account_changed")
+            installed
+        } else {
+            devicePersonalMetadataStore.installGitHub(url)
+        }
+    }
+
+    suspend fun installPersonalSourceFromZip(bytes: ByteArray, fileName: String): app.bookdock.android.model.PersonalMetadataSource {
+        val server = activeServer
+        val account = server?.account
+        return if (server != null && account != null) {
+            val temp = File.createTempFile("bd-src-upload-", ".zip", appContext.cacheDir)
+            try {
+                withContext(Dispatchers.IO) { temp.writeBytes(bytes) }
+                val installed = server.installMetadataSourceFromZip(temp)
+                if (activeServer !== server || server.account != account) throw CancellationException("account_changed")
+                installed
+            } finally {
+                temp.delete()
+            }
+        } else {
+            devicePersonalMetadataStore.installZip(bytes, originRef = fileName)
+        }
+    }
+
+    suspend fun transferPersonalSourceToServer(source: app.bookdock.android.model.PersonalMetadataSource) {
+        val server = activeServer ?: return
+        val account = server.account ?: return
+        val pkg = devicePersonalMetadataStore.load(source.sourceId)
+        val values = pkg.overrides
+        val transferId = pkg.transferId(account)
+        val receipt = server.transferMetadataSource(pkg.archiveFile, transferId, values)
+        if (activeServer !== server || server.account != account) return
+        if (receipt.sourceId != source.sourceId || receipt.originRef != "device-transfer:$transferId") return
+        val latest = runCatching { devicePersonalMetadataStore.load(source.sourceId) }.getOrNull() ?: return
+        if (latest.generation != pkg.generation || latest.overrides != values) return
+        devicePersonalMetadataStore.remove(source.sourceId)
+        pkg.clearTransfer(account)
+    }
+
+    suspend fun removePersonalSource(source: app.bookdock.android.model.PersonalMetadataSource, isDevice: Boolean) {
+        if (isDevice) {
+            devicePersonalMetadataStore.remove(source.sourceId)
+            return
+        }
+        val server = activeServer ?: throw app.bookdock.android.model.DeviceMetadataException.Unavailable()
+        val account = server.account ?: throw app.bookdock.android.model.DeviceMetadataException.Unavailable()
+        server.removeMetadataSource(source.sourceId)
+        metadataSecrets.clear(metadataSecrets.accountScope(account), "personal:${source.sourceId}")
+        metadataSourceOwner.preferDeviceSource(source.sourceId, account)
+    }
+
+    suspend fun loadPersonalSourceVariables(
+        source: app.bookdock.android.model.PersonalMetadataSource,
+        isDevice: Boolean,
+    ): app.bookdock.android.model.PersonalSourceConfiguration {
+        if (!isDevice) {
+            val server = activeServer ?: throw app.bookdock.android.model.DeviceMetadataException.Unavailable()
+            return server.metadataSourceVariables(source.sourceId)
+        }
+        val pkg = devicePersonalMetadataStore.load(source.sourceId)
+        val vars = source.variables.orEmpty()
+        val values = pkg.overrides
+        val secretKeys = vars.filter { it.secret }.mapTo(mutableSetOf()) { it.key }
+        return app.bookdock.android.model.PersonalSourceConfiguration(
+            sourceId = source.sourceId,
+            variables = vars,
+            values = values.filterKeys { it !in secretKeys },
+            secrets = secretKeys.associateWith { values.containsKey(it) },
+        )
+    }
+
+    suspend fun savePersonalSourceVariables(
+        source: app.bookdock.android.model.PersonalMetadataSource,
+        isDevice: Boolean,
+        values: Map<String, String>,
+        clearing: Set<String>,
+    ) {
+        if (!isDevice) {
+            val server = activeServer ?: throw app.bookdock.android.model.DeviceMetadataException.Unavailable()
+            val account = server.account ?: throw app.bookdock.android.model.DeviceMetadataException.Unavailable()
+            server.saveMetadataSourceVariables(source.sourceId, values, clearing)
+            metadataSecrets.clear(metadataSecrets.accountScope(account), "personal:${source.sourceId}")
+        } else {
+            val pkg = devicePersonalMetadataStore.load(source.sourceId)
+            val updated = pkg.overrides.toMutableMap()
+            clearing.forEach(updated::remove)
+            updated.putAll(values)
+            devicePersonalMetadataStore.saveOverrides(source.sourceId, pkg.generation, updated)
         }
     }
 
@@ -3677,7 +4032,10 @@ class AppViewModel(context: Context) {
     }
 
     fun logout() {
-        _state.value.connectedAccount?.let { account -> scope.launch(Dispatchers.IO) { archiveHomeStore.clear(account) } }
+        _state.value.connectedAccount?.let { account ->
+            metadataSecrets.clearAccount(account)
+            scope.launch(Dispatchers.IO) { archiveHomeStore.clear(account) }
+        }
         val oldServer = activeServer
         sessionStore.clear()
         clearServerConnection()
@@ -3708,7 +4066,9 @@ class AppViewModel(context: Context) {
         serverSupportsReadingGoals = null
         stopReaderWarmup()
         clearAllUploadStates()
-        activeServer?.readerRequests?.close()
+        val oldServer = activeServer
+        oldServer?.readerRequests?.close()
+        oldServer?.account?.let { metadataSecrets.clearAccount(it) }
         answerUploadConfirmation(false)
         activeServer = null
         readingRules.catalogs.switchAccount(null)
@@ -3724,7 +4084,7 @@ class AppViewModel(context: Context) {
         coverCache.evictAll()
         avatarCache.evictAll()
         contentImageCache.evictAll()
-        activeServer?.clearSocialCaches()
+        oldServer?.clearSocialCaches()
         prefs.saveRestoringPersonalLibraryName(null)
         _state.update {
             it.copy(
@@ -3830,6 +4190,8 @@ class AppViewModel(context: Context) {
             stopReaderWarmup()
             clearAllUploadStates()
             activeServer?.readerRequests?.close()
+            activeServer?.account?.let { metadataSecrets.clearAccount(it) }
+            activeServer?.invalidateMetadataLookupCaches(discard = true)
             cancelReaderReads()
             remoteStore.clearSessionGrants()
             recentDetail = null
@@ -6640,10 +7002,18 @@ class AppViewModel(context: Context) {
     }
 
     suspend fun fetchWeReadSkillConfigured(): Boolean {
+        val account = _state.value.connectedAccount
+        if (metadataSourceOwner.usesDeviceKey(
+                app.bookdock.android.data.device.DeviceMetadataCredentials.PROVIDER_WEREAD,
+                account,
+            )
+        ) {
+            return true
+        }
         val server = activeServer ?: return false
-        val account = _state.value.connectedAccount ?: return false
+        if (account == null) return false
         return runCatching {
-            val cfg = server.metadataConfiguration()
+            val cfg = server.cachedMetadataConfiguration()
             if (activeServer === server && _state.value.connectedAccount == account) cfg.weread else false
         }.getOrDefault(false)
     }

@@ -76,6 +76,7 @@ import app.bookdock.android.model.MetadataLookupDraft
 import app.bookdock.android.model.MetadataLookupProvider
 import app.bookdock.android.model.MetadataLookupSelection
 import app.bookdock.android.model.MetadataSearchCandidate
+import app.bookdock.android.model.MetadataSearchResult
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.theme.BookdockTheme
@@ -83,7 +84,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-private val lookupCoverCache = LruCache<String, ByteArray>(40)
+private data class LookupSnapshot(val savedAt: Long, val result: MetadataSearchResult)
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -97,9 +98,10 @@ fun BookMetadataLookupSheet(
     limited: Boolean,
     providers: List<MetadataLookupProvider>,
     icons: Map<String, ByteArray>,
-    onSearch: suspend (provider: String, query: String, weReadScope: String?) -> List<MetadataSearchCandidate>,
-    onFetchDetail: suspend (provider: String, id: String) -> MetadataSearchCandidate?,
-    onFetchCover: suspend (provider: String, url: String) -> ByteArray?,
+    onSearch: suspend (provider: String, query: String, weReadScope: String?) -> MetadataSearchResult,
+    formatLookupError: (Throwable) -> String,
+    onFetchDetail: suspend (MetadataSearchCandidate) -> MetadataSearchCandidate?,
+    onFetchCover: suspend (candidate: MetadataSearchCandidate, url: String) -> ByteArray?,
     onPrefsChanged: (provider: String, weReadScope: String, replaceExisting: Boolean, applyCover: Boolean) -> Unit = { _, _, _, _ -> },
     onApply: (MetadataLookupSelection) -> Unit,
     onDismiss: () -> Unit,
@@ -107,7 +109,16 @@ fun BookMetadataLookupSheet(
     val colors = BookdockTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val searchFailedText = stringResource(R.string.metadata_search_failed)
+    val snapshots = remember { LruCache<Triple<String, String?, String>, LookupSnapshot>(12) }
+    val covers = remember { LruCache<Triple<String, Boolean, String>, ByteArray>(40) }
+    var direct by remember { mutableStateOf<Boolean?>(null) }
+
+    suspend fun cover(candidate: MetadataSearchCandidate, url: String): ByteArray? {
+        val execution = candidate.execution ?: return null
+        if (execution.grant?.isValid() == false) return null
+        val key = Triple(candidate.provider, execution.direct, url)
+        return covers.get(key) ?: onFetchCover(candidate, url)?.also { covers.put(key, it) }
+    }
     val detailFallbackNoticeText = stringResource(R.string.metadata_detail_fallback_notice)
 
     var query by remember { mutableStateOf(initialQuery) }
@@ -137,41 +148,58 @@ fun BookMetadataLookupSheet(
         onDismiss()
     }
 
-    fun runSearch() {
+    fun runSearch(force: Boolean = false) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
         searchJob?.cancel()
+        searchJob = null
         detailJob?.cancel()
+        detailJob = null
         loadingDetailId = null
         searching = true
         searched = false
         searchError = null
+        direct = null
         results = emptyList()
         val targetProvider = selectedProvider
         val targetScope = if (targetProvider == "weread") weReadScope else null
         persistPrefs()
-        var jobRef: Job? = null
-        jobRef = scope.launch {
+        val key = Triple(targetProvider, targetScope, trimmed)
+        val snapshot = snapshots.get(key)
+        if (!force && snapshot != null && android.os.SystemClock.elapsedRealtime() - snapshot.savedAt < 30_000L &&
+            snapshot.result.execution.grant?.isValid() != false
+        ) {
+            results = snapshot.result.candidates
+            direct = snapshot.result.execution.direct
+            searched = true
+            searching = false
+            return
+        }
+        val jobRef = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val current = coroutineContext[Job]
             try {
                 val found = onSearch(targetProvider, trimmed, targetScope)
-                if (searchJob === jobRef) {
-                    results = found
+                if (searchJob === current) {
+                    snapshots.put(key, LookupSnapshot(android.os.SystemClock.elapsedRealtime(), found))
+                    results = found.candidates
+                    direct = found.execution.direct
                     searched = true
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (searchJob === jobRef) {
-                    searchError = e.message ?: searchFailedText
+                if (searchJob === current) {
+                    searchError = formatLookupError(e)
                     searched = true
                 }
             } finally {
-                if (searchJob === jobRef) {
+                if (searchJob === current) {
                     searching = false
                 }
             }
         }
         searchJob = jobRef
+        jobRef.start()
     }
 
     LaunchedEffect(Unit) {
@@ -194,27 +222,28 @@ fun BookMetadataLookupSheet(
         }
         loadingDetailId = candidate.id
         detailFallbackNotice = null
-        var jobRef: Job? = null
-        jobRef = scope.launch {
+        val jobRef = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val current = coroutineContext[Job]
             try {
-                val detail = onFetchDetail(candidate.provider, candidate.id)
-                if (detailJob === jobRef) {
+                val detail = onFetchDetail(candidate)
+                if (detailJob === current) {
                     selectedDetail = if (detail != null) candidate.merging(detail) else candidate
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (detailJob === jobRef) {
+                if (detailJob === current) {
                     detailFallbackNotice = detailFallbackNoticeText
                     selectedDetail = candidate
                 }
             } finally {
-                if (detailJob === jobRef) {
+                if (detailJob === current) {
                     loadingDetailId = null
                 }
             }
         }
         detailJob = jobRef
+        jobRef.start()
     }
 
     BackHandler(enabled = selectedDetail != null) {
@@ -229,9 +258,9 @@ fun BookMetadataLookupSheet(
     ) {
         val focus = LocalFocusManager.current
         val listState = androidx.compose.runtime.key(results) { rememberLazyListState() }
-        fun submitSearch() {
+        fun submitSearch(force: Boolean = true) {
             focus.clearFocus()
-            runSearch()
+            runSearch(force)
         }
         val detail = selectedDetail
         if (detail != null) {
@@ -352,9 +381,8 @@ fun BookMetadataLookupSheet(
                         verticalAlignment = Alignment.Top,
                     ) {
                         MetadataCandidateCover(
-                            provider = detail.provider,
-                            url = detail.coverUrl,
-                            onFetchCover = onFetchCover,
+                            candidate = detail,
+                            onFetchCover = ::cover,
                             modifier = Modifier
                                 .size(width = 84.dp, height = 118.dp)
                                 .clip(RoundedCornerShape(10.dp)),
@@ -537,11 +565,7 @@ fun BookMetadataLookupSheet(
                                     var coverBytes: ByteArray? = null
                                     var coverFailed = false
                                     if (willApplyCover && !detail.coverUrl.isNullOrBlank()) {
-                                        val cacheKey = "${detail.provider}:${detail.coverUrl}"
-                                        coverBytes = lookupCoverCache.get(cacheKey)
-                                            ?: onFetchCover(detail.provider, detail.coverUrl)?.also {
-                                                lookupCoverCache.put(cacheKey, it)
-                                            }
+                                        coverBytes = cover(detail, detail.coverUrl)
                                         if (coverBytes == null) coverFailed = true
                                     }
                                     val applySeries = !limited && (
@@ -669,7 +693,7 @@ fun BookMetadataLookupSheet(
                                         if (selectedProvider != option.id) {
                                             selectedProvider = option.id
                                             persistPrefs()
-                                            if (query.trim().isNotEmpty()) submitSearch()
+                                            if (query.trim().isNotEmpty()) submitSearch(force = false)
                                         }
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -708,7 +732,7 @@ fun BookMetadataLookupSheet(
                                     .clickable {
                                         if (weReadScope != id) {
                                             weReadScope = id
-                                            if (query.trim().isNotEmpty()) submitSearch()
+                                            if (query.trim().isNotEmpty()) submitSearch(force = false)
                                         }
                                     }
                                     .padding(vertical = 6.dp),
@@ -725,6 +749,14 @@ fun BookMetadataLookupSheet(
                     }
                 }
 
+                direct?.let { isDirect ->
+                    Text(
+                        text = stringResource(if (isDirect) R.string.metadata_direct else R.string.metadata_gateway),
+                        color = colors.inkSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
+                    )
+                }
                 HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(top = 4.dp))
 
                 when {
@@ -805,6 +837,14 @@ fun BookMetadataLookupSheet(
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.ink,
                             )
+                            Text(
+                                text = stringResource(
+                                    if (searched) R.string.metadata_no_results_hint else R.string.metadata_enter_query_hint,
+                                ),
+                                fontSize = 13.5.sp,
+                                color = colors.inkSecondary,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            )
                         }
                     }
 
@@ -829,9 +869,8 @@ fun BookMetadataLookupSheet(
                                     verticalAlignment = Alignment.Top,
                                 ) {
                                     MetadataCandidateCover(
-                                        provider = item.provider,
-                                        url = item.coverUrl,
-                                        onFetchCover = onFetchCover,
+                                        candidate = item,
+                                        onFetchCover = ::cover,
                                         modifier = Modifier
                                             .size(width = 46.dp, height = 64.dp)
                                             .clip(RoundedCornerShape(6.dp)),
@@ -941,22 +980,15 @@ private fun LookupCheckOption(
 
 @Composable
 private fun MetadataCandidateCover(
-    provider: String,
-    url: String?,
-    onFetchCover: suspend (provider: String, url: String) -> ByteArray?,
+    candidate: MetadataSearchCandidate,
+    onFetchCover: suspend (MetadataSearchCandidate, String) -> ByteArray?,
     modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
-    var bytes by remember(provider, url) {
-        mutableStateOf(url?.let { lookupCoverCache.get("$provider:$it") })
-    }
-    LaunchedEffect(provider, url) {
-        if (bytes != null || url.isNullOrBlank()) return@LaunchedEffect
-        val fetched = onFetchCover(provider, url)
-        if (fetched != null && fetched.isNotEmpty()) {
-            lookupCoverCache.put("$provider:$url", fetched)
-            bytes = fetched
-        }
+    var bytes by remember(candidate) { mutableStateOf<ByteArray?>(null) }
+    LaunchedEffect(candidate) {
+        val url = candidate.coverUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        bytes = onFetchCover(candidate, url)
     }
     val bitmap = remember(bytes) {
         bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }

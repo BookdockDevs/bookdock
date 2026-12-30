@@ -73,6 +73,7 @@ fun SettingsScreen(
     onSetThemeMode: (ThemeMode) -> Unit,
     onOpenSampleBook: () -> Unit,
     onOpenStorageManagement: () -> Unit = {},
+    onOpenThirdPartyServices: () -> Unit = {},
     onOpenDictionaries: () -> Unit = {},
     onOpenTocRules: () -> Unit = {},
     onOpenReplacements: () -> Unit = {},
@@ -501,6 +502,28 @@ fun SettingsScreen(
                 },
                 onSelect = onSetTrashAutoCleanDays,
             )
+            BookdockInsetDivider(startIndent = 14.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clickable(role = Role.Button, onClick = onOpenThirdPartyServices)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.third_party_title),
+                    fontSize = 14.5.sp,
+                    color = colors.ink,
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.inkTertiary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
 
         // Section 2.5: Reading (mirrors iOS SettingsView reading section order: Dictionaries, Replacements, Chapter Rules)

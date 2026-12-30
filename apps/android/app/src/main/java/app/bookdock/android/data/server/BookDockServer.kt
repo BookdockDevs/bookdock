@@ -232,6 +232,12 @@ class BookDockServer internal constructor(
     @Volatile
     internal var cachedTranslationPreferences: app.bookdock.android.model.TranslationPreferences? = null
 
+    internal val metadataConfigCache = MetadataReadCache<app.bookdock.android.model.MetadataLookupConfiguration>(60_000L)
+    internal val personalSourcesCache = MetadataReadCache<List<app.bookdock.android.model.PersonalMetadataSource>>(30_000L)
+    internal val cachedMetadataConfig get() = metadataConfigCache.value
+    internal val cachedPersonalSources get() = personalSourcesCache.value
+    internal val personalSourceIconCache = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
     @Volatile
     private var readerOpenUnavailableUntilMs: Long = 0L
 
@@ -965,12 +971,28 @@ class BookDockServer internal constructor(
     suspend fun metadataConfiguration(): app.bookdock.android.model.MetadataLookupConfiguration =
         withContext(Dispatchers.IO) {
             val root = getJson(apiUrl("integrations", "metadata-lookup", "config"))
-            val data = root.optJSONObject("data") ?: JSONObject()
-            app.bookdock.android.model.MetadataLookupConfiguration(
-                googlebooks = data.optBoolean("googlebooks", false),
-                weread = data.optBoolean("weread", false),
-            )
+            val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
+            parseMetadataLookupConfiguration(data)
         }
+
+    internal fun parseMetadataLookupConfiguration(data: JSONObject): app.bookdock.android.model.MetadataLookupConfiguration {
+        val keysObj = data.optJSONObject("keys")
+        val keys = if (keysObj != null) {
+            app.bookdock.android.model.MetadataLookupKeys(
+                googlebooks = if (keysObj.has("googlebooks") && !keysObj.isNull("googlebooks")) {
+                    keysObj.optString("googlebooks").takeIf { it.isNotBlank() }
+                } else null,
+                weread = if (keysObj.has("weread") && !keysObj.isNull("weread")) {
+                    keysObj.optString("weread").takeIf { it.isNotBlank() }
+                } else null,
+            )
+        } else null
+        return app.bookdock.android.model.MetadataLookupConfiguration(
+            googlebooks = data.optBoolean("googlebooks", false),
+            weread = data.optBoolean("weread", false),
+            keys = keys,
+        )
+    }
 
     suspend fun metadataSources(): List<app.bookdock.android.model.MetadataLookupProvider> =
         withContext(Dispatchers.IO) {
@@ -2812,11 +2834,17 @@ class BookDockServer internal constructor(
     fun invalidateProfileCaches() { profileCache.clear(); personalActivityCache.clear() }
     fun invalidateLibraryActivityCaches() { libraryActivityCache.clear() }
     fun invalidateNotificationInbox() { notificationInboxCache.clear() }
+    fun invalidateMetadataLookupCaches(discard: Boolean = true) {
+        metadataConfigCache.invalidate(discard)
+        personalSourcesCache.invalidate(discard)
+        if (discard) personalSourceIconCache.clear()
+    }
     fun clearSocialCaches() {
         invalidateReviewCaches()
         invalidateProfileCaches()
         invalidateLibraryActivityCaches()
         invalidateNotificationInbox()
+        invalidateMetadataLookupCaches(discard = true)
         lastUnreadNotificationCount = null
     }
 

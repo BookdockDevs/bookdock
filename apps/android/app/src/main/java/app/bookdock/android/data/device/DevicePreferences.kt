@@ -393,6 +393,14 @@ class DevicePreferences(context: Context) {
         prefs.edit { putBoolean(KEY_LOOKUP_APPLY_COVER, value) }
     }
 
+    fun loadMetadataAuthorityPrefersAccount(key: String): Boolean = prefs.getBoolean(key, false)
+
+    fun saveMetadataAuthorityPrefersAccount(key: String, prefersAccount: Boolean) {
+        prefs.edit {
+            if (prefersAccount) putBoolean(key, true) else remove(key)
+        }
+    }
+
     fun loadBatchExportChoice(owner: String): Pair<String, Boolean> =
         (prefs.getString("batch_export_format.$owner", null) ?: "keep") to
             prefs.getBoolean("batch_export_edited.$owner", false)

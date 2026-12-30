@@ -9,6 +9,10 @@ import app.bookdock.android.model.DictionaryLibrary
 import app.bookdock.android.model.DictionaryResult
 import app.bookdock.android.model.DictionaryRuleFile
 import app.bookdock.android.model.InstanceAIStatus
+import app.bookdock.android.model.MetadataDeviceGrant
+import app.bookdock.android.model.MetadataLookupConfiguration
+import app.bookdock.android.model.PersonalMetadataSource
+import app.bookdock.android.model.PersonalSourceConfiguration
 import app.bookdock.android.model.ReaderServiceException
 import app.bookdock.android.model.ReaderTranslationValidator
 import app.bookdock.android.model.ServerAccount
@@ -17,7 +21,11 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -307,4 +315,226 @@ suspend fun BookDockServer.translateStream(
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Third-party metadata services & personal sources
+// Mirrors iOS CatalogCommands.swift & BookDockServer+Services.swift
+// ---------------------------------------------------------------------------
+
+private val ZIP_MEDIA_TYPE = "application/zip".toMediaType()
+// A read is shared by the editor and settings. Invalidating the pending task also
+// prevents its late response from replacing a newer value after an account switch.
+internal class MetadataReadCache<T : Any>(
+    private val maxAgeMs: Long,
+    private val now: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    @Volatile
+    var value: T? = null
+        private set
+    private var savedAt: Long? = null
+    private var pending: Deferred<T>? = null
+    private var generation = 0L
+
+    @Synchronized
+    fun invalidate(discard: Boolean = true) {
+        generation++
+        val old = pending
+        pending = null
+        savedAt = null
+        if (discard) value = null
+        old?.cancel()
+    }
+
+    @Synchronized
+    fun store(result: T) {
+        invalidate()
+        value = result
+        savedAt = now()
+    }
+
+    suspend fun read(force: Boolean, fetch: suspend () -> T): T {
+        val expected: Long
+        val request = synchronized(this) {
+            expected = generation
+            val saved = savedAt
+            if (!force && saved != null && now() - saved < maxAgeMs) value?.let { return it }
+            pending ?: CoroutineScope(Dispatchers.IO).async(start = CoroutineStart.LAZY) {
+                val job = currentCoroutineContext()[kotlinx.coroutines.Job]
+                val result = try {
+                    fetch()
+                } catch (error: ServerException.Api) {
+                    synchronized(this@MetadataReadCache) {
+                        if (pending === job && error.httpStatus in setOf(401, 403)) {
+                            value = null
+                            savedAt = null
+                        }
+                    }
+                    throw error
+                }
+                synchronized(this@MetadataReadCache) {
+                    if (pending !== job) throw CancellationException("invalidated")
+                    value = result
+                    savedAt = now()
+                }
+                result
+            }.also { task ->
+                pending = task
+                task.invokeOnCompletion {
+                    synchronized(this) { if (pending === task) pending = null }
+                }
+            }
+        }
+        val result = request.await()
+        synchronized(this) {
+            if (generation != expected) throw CancellationException("invalidated")
+        }
+        return result
+    }
+}
+
+private suspend fun <T : Any> BookDockServer.readMetadata(
+    cache: MetadataReadCache<T>,
+    force: Boolean,
+    fetch: suspend () -> T,
+): T {
+    val original = account ?: throw CancellationException("disconnected")
+    val result = cache.read(force) {
+        fetch().also { if (account != original) throw CancellationException("account_changed") }
+    }
+    if (account != original) throw CancellationException("account_changed")
+    return result
+}
+
+suspend fun BookDockServer.cachedMetadataConfiguration(force: Boolean = false): MetadataLookupConfiguration =
+    readMetadata(metadataConfigCache, force) { metadataConfiguration() }
+
+suspend fun BookDockServer.updateMetadataConfiguration(
+    provider: String,
+    key: String?,
+): MetadataLookupConfiguration = withContext(Dispatchers.IO) {
+    val payload = JSONObject()
+        .put("provider", provider)
+        .put("key", key ?: JSONObject.NULL)
+    val data = putJson(apiUrl("integrations", "metadata-lookup", "config"), payload.toString())
+        .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+    invalidateMetadataLookupCaches(discard = true)
+    parseMetadataLookupConfiguration(data).also(metadataConfigCache::store)
+}
+
+suspend fun BookDockServer.testMetadataConnection(
+    provider: String,
+    key: String? = null,
+): Boolean = withContext(Dispatchers.IO) {
+    val payload = JSONObject().put("provider", provider).apply {
+        if (!key.isNullOrBlank()) put("key", key)
+    }
+    val data = postJson(apiUrl("integrations", "metadata-lookup", "test"), payload.toString())
+        .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+    data.optBoolean("success", false)
+}
+
+suspend fun BookDockServer.metadataDeviceGrant(provider: String): MetadataDeviceGrant =
+    withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("integrations", "metadata-lookup", "device-grant", provider))
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        MetadataDeviceGrant.fromJson(data)
+    }
+
+suspend fun BookDockServer.cachedPersonalMetadataSources(force: Boolean = false): List<PersonalMetadataSource> =
+    readMetadata(personalSourcesCache, force) {
+        val arr = getJson(apiUrl("integrations", "personal-sources"))
+            .optJSONArray("data") ?: throw ServerException.InvalidResponse()
+        List(arr.length()) { index ->
+            val obj = arr.optJSONObject(index) ?: throw ServerException.InvalidResponse()
+            PersonalMetadataSource.fromJson(obj) ?: throw ServerException.InvalidResponse()
+        }
+    }
+
+suspend fun BookDockServer.installMetadataSourceFromGitHub(url: String): PersonalMetadataSource =
+    withContext(Dispatchers.IO) {
+        val payload = JSONObject().put("url", url)
+        val data = postJson(apiUrl("integrations", "personal-sources", "install", "github"), payload.toString())
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        val installed = PersonalMetadataSource.fromJson(data) ?: throw ServerException.InvalidResponse()
+        invalidateMetadataLookupCaches(discard = true)
+        installed
+    }
+
+suspend fun BookDockServer.installMetadataSourceFromZip(zipFile: File): PersonalMetadataSource =
+    withContext(Dispatchers.IO) {
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", zipFile.name, zipFile.asRequestBody(ZIP_MEDIA_TYPE))
+            .build()
+        val req = Request.Builder()
+            .url(apiUrl("integrations", "personal-sources", "install", "zip"))
+            .post(body)
+            .build()
+        val installed = executeRaw(req) { response ->
+            val raw = response.body?.string().orEmpty()
+            val data = JSONObject(raw).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+            PersonalMetadataSource.fromJson(data) ?: throw ServerException.InvalidResponse()
+        }
+        invalidateMetadataLookupCaches(discard = true)
+        installed
+    }
+
+suspend fun BookDockServer.transferMetadataSource(
+    zipFile: File,
+    transferId: String,
+    values: Map<String, String>,
+): PersonalMetadataSource = withContext(Dispatchers.IO) {
+    val settingsJson = JSONObject().put("values", JSONObject(values)).toString()
+    val body = MultipartBody.Builder()
+        .setType(MultipartBody.FORM)
+        .addFormDataPart("id", transferId)
+        .addFormDataPart("settings", settingsJson)
+        .addFormDataPart("file", zipFile.name, zipFile.asRequestBody(ZIP_MEDIA_TYPE))
+        .build()
+    val req = Request.Builder()
+        .url(apiUrl("integrations", "personal-sources", "transfer"))
+        .post(body)
+        .build()
+    val installed = executeRaw(req) { response ->
+        val raw = response.body?.string().orEmpty()
+        val data = JSONObject(raw).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        PersonalMetadataSource.fromJson(data) ?: throw ServerException.InvalidResponse()
+    }
+    invalidateMetadataLookupCaches(discard = true)
+    installed
+}
+
+suspend fun BookDockServer.removeMetadataSource(sourceId: String): Unit = withContext(Dispatchers.IO) {
+    deleteJson(apiUrl("integrations", "personal-sources", sourceId))
+    invalidateMetadataLookupCaches(discard = true)
+}
+
+suspend fun BookDockServer.metadataSourceVariables(sourceId: String): PersonalSourceConfiguration =
+    withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("integrations", "personal-sources", sourceId, "variables"))
+            .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        PersonalSourceConfiguration.fromJson(data)
+    }
+
+suspend fun BookDockServer.saveMetadataSourceVariables(
+    sourceId: String,
+    values: Map<String, String>,
+    clearing: Set<String>,
+): PersonalSourceConfiguration = withContext(Dispatchers.IO) {
+    val changes = JSONObject()
+    values.forEach { (k, v) -> changes.put(k, v) }
+    clearing.forEach { k -> changes.put(k, JSONObject.NULL) }
+    val payload = JSONObject().put("values", changes)
+    val data = putJson(apiUrl("integrations", "personal-sources", sourceId, "variables"), payload.toString())
+        .optJSONObject("data") ?: throw ServerException.InvalidResponse()
+    invalidateMetadataLookupCaches(discard = true)
+    PersonalSourceConfiguration.fromJson(data)
+}
+
+suspend fun BookDockServer.cachedPersonalSourceIcon(sourceId: String, force: Boolean = false): ByteArray? {
+    if (!force) {
+        personalSourceIconCache[sourceId]?.let { return it }
+    }
+    return personalSourceIcon(sourceId)?.also { personalSourceIconCache[sourceId] = it }
 }

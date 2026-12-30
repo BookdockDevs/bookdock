@@ -60,6 +60,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -67,7 +68,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -104,9 +107,11 @@ import app.bookdock.android.model.ReaderThemeResourceScope
 import app.bookdock.android.model.ReaderThemeSelectionIndex
 import app.bookdock.android.model.ReaderTrial
 import app.bookdock.android.model.ResolvedReaderThemeState
+import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
+import app.bookdock.android.ui.components.BookdockLocalContextMenuHost
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPickerChevron
 import app.bookdock.android.ui.components.BookdockPopupMenu
@@ -116,6 +121,9 @@ import app.bookdock.android.ui.components.BookdockSwipeAction
 import app.bookdock.android.ui.components.BookdockSwipeActionRow
 import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.components.BookdockTextField
+import app.bookdock.android.ui.components.ContextMenuAnchorBounds
+import app.bookdock.android.ui.components.LocalBookdockContextMenu
+import app.bookdock.android.ui.components.contextMenuAnchor
 import app.bookdock.android.ui.theme.BookdockTheme
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -142,6 +150,7 @@ internal fun ReaderEditorSheetScaffold(
         containerColor = colors.groupedCanvas,
         showDragHandle = true,
     ) {
+        BookdockLocalContextMenuHost {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -214,6 +223,7 @@ internal fun ReaderEditorSheetScaffold(
                 }
             }
             content()
+        }
         }
     }
 }
@@ -1357,6 +1367,8 @@ internal fun ReaderDefinitionEditorSheet(
     onSave: suspend (ReaderDefinition) -> Unit,
 ) {
     val colors = BookdockTheme.colors
+    val haptics = LocalHapticFeedback.current
+    val contextMenu = LocalBookdockContextMenu.current
     val scope = rememberCoroutineScope()
     val isTheme = initial.kind == "themes"
     var draft by remember { mutableStateOf(initial) }
@@ -1613,19 +1625,12 @@ internal fun ReaderDefinitionEditorSheet(
                             )
                         } ?: themeState.palettes.firstOrNull { it.id == item.id }
                         var menuOpen by remember { mutableStateOf(false) }
-                        Box {
+                        val anchorKey = "edit-pal:${item.id}"
+                        val tileBounds = remember(item.id) { ContextMenuAnchorBounds() }
+                        val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
+                        val palBody: @Composable () -> Unit = {
                             Column(
-                                modifier = Modifier
-                                    .width(56.dp)
-                                    .clip(BookdockShapeTokens.control)
-                                    .combinedClickable(
-                                        onClick = {
-                                            draft = draft.copy(
-                                                cards = draft.cards.copy(paletteId = if (active) null else item.id),
-                                            )
-                                        },
-                                        onLongClick = { menuOpen = true },
-                                    ),
+                                modifier = Modifier.width(56.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
@@ -1674,6 +1679,50 @@ internal fun ReaderDefinitionEditorSheet(
                                 }
                                 Text(item.name, fontSize = 11.5.sp, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .alpha(if (isLifted) 0f else 1f)
+                                .contextMenuAnchor(tileBounds)
+                                .clip(BookdockShapeTokens.control)
+                                .combinedClickable(
+                                    onClick = {
+                                        draft = draft.copy(
+                                            cards = draft.cards.copy(paletteId = if (active) null else item.id),
+                                        )
+                                    },
+                                    onLongClick = {
+                                        if (contextMenu != null && !tileBounds.rect.isEmpty) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            contextMenu.show(
+                                                BookdockContextMenuRequest(
+                                                    anchorKey = anchorKey,
+                                                    anchorBounds = tileBounds.rect,
+                                                    previewScale = 1.08f,
+                                                    preview = { palBody() },
+                                                    menuContent = { _, runAfterDismiss ->
+                                                        ComponentContextMenuItems(
+                                                            origin = sourceOf("palettes", item.id),
+                                                            onEdit = { runAfterDismiss { editComponent("palettes", item.id) } },
+                                                            onCopy = {
+                                                                runAfterDismiss {
+                                                                    scope.launch {
+                                                                        runCatching { controller.onCopyResource("palettes", item.id, sourceOf("palettes", item.id)) }
+                                                                            .onFailure { failure = it.message }
+                                                                    }
+                                                                }
+                                                            },
+                                                        )
+                                                    },
+                                                ),
+                                            )
+                                        } else {
+                                            menuOpen = true
+                                        }
+                                    },
+                                ),
+                        ) {
+                            palBody()
                             ComponentContextMenu(
                                 expanded = menuOpen,
                                 origin = sourceOf("palettes", item.id),
@@ -1705,25 +1754,67 @@ internal fun ReaderDefinitionEditorSheet(
                         cssList.forEachIndexed { index, item ->
                             val active = draft.cards.cssId == item.id
                             var menuOpen by remember { mutableStateOf(false) }
-                            Box {
+                            val anchorKey = "edit-css:${item.id}"
+                            val rowBounds = remember(item.id) { ContextMenuAnchorBounds() }
+                            val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
+                            val cssRowBody: @Composable () -> Unit = {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 44.dp)
-                                        .combinedClickable(
-                                            onClick = {
-                                                draft = draft.copy(
-                                                    cards = draft.cards.copy(cssId = if (active) null else item.id),
-                                                )
-                                            },
-                                            onLongClick = { menuOpen = true },
-                                        )
                                         .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(item.name, fontSize = 14.sp, color = colors.ink, modifier = Modifier.weight(1f))
                                     if (active) Icon(Icons.Outlined.Check, null, tint = colors.ink, modifier = Modifier.size(16.dp))
                                 }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .alpha(if (isLifted) 0f else 1f)
+                                    .contextMenuAnchor(rowBounds)
+                                    .combinedClickable(
+                                        onClick = {
+                                            draft = draft.copy(
+                                                cards = draft.cards.copy(cssId = if (active) null else item.id),
+                                            )
+                                        },
+                                        onLongClick = {
+                                            if (contextMenu != null && !rowBounds.rect.isEmpty) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                contextMenu.show(
+                                                    BookdockContextMenuRequest(
+                                                        anchorKey = anchorKey,
+                                                        anchorBounds = rowBounds.rect,
+                                                        previewScale = 1.03f,
+                                                        previewShadowShape = BookdockShapeTokens.card,
+                                                        preview = {
+                                                            Box(Modifier.background(colors.surface, BookdockShapeTokens.card)) { cssRowBody() }
+                                                        },
+                                                        menuContent = { _, runAfterDismiss ->
+                                                            ComponentContextMenuItems(
+                                                                origin = sourceOf("css", item.id),
+                                                                onEdit = { runAfterDismiss { editComponent("css", item.id) } },
+                                                                onCopy = {
+                                                                    runAfterDismiss {
+                                                                        scope.launch {
+                                                                            runCatching { controller.onCopyResource("css", item.id, sourceOf("css", item.id)) }
+                                                                                .onFailure { failure = it.message }
+                                                                        }
+                                                                    }
+                                                                },
+                                                            )
+                                                        },
+                                                    ),
+                                                )
+                                            } else {
+                                                menuOpen = true
+                                            }
+                                        },
+                                    ),
+                            ) {
+                                cssRowBody()
                                 ComponentContextMenu(
                                     expanded = menuOpen,
                                     origin = sourceOf("css", item.id),
@@ -1764,19 +1855,14 @@ internal fun ReaderDefinitionEditorSheet(
                                     }
                             }
                             var menuOpen by remember { mutableStateOf(false) }
-                            Box {
+                            val anchorKey = "edit-hl:${item.id}"
+                            val rowBounds = remember(item.id) { ContextMenuAnchorBounds() }
+                            val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
+                            val hlRowBody: @Composable () -> Unit = {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 44.dp)
-                                        .combinedClickable(
-                                            onClick = {
-                                                val next = if (active) draft.cards.highlightIds - item.id
-                                                else draft.cards.highlightIds + item.id
-                                                draft = draft.copy(cards = draft.cards.copy(highlightIds = next))
-                                            },
-                                            onLongClick = { menuOpen = true },
-                                        )
                                         .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1785,6 +1871,53 @@ internal fun ReaderDefinitionEditorSheet(
                                     Text(item.name, fontSize = 14.sp, color = colors.ink, modifier = Modifier.weight(1f))
                                     if (active) Icon(Icons.Outlined.Check, null, tint = colors.ink, modifier = Modifier.size(16.dp))
                                 }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .alpha(if (isLifted) 0f else 1f)
+                                    .contextMenuAnchor(rowBounds)
+                                    .combinedClickable(
+                                        onClick = {
+                                            val next = if (active) draft.cards.highlightIds - item.id
+                                            else draft.cards.highlightIds + item.id
+                                            draft = draft.copy(cards = draft.cards.copy(highlightIds = next))
+                                        },
+                                        onLongClick = {
+                                            if (contextMenu != null && !rowBounds.rect.isEmpty) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                contextMenu.show(
+                                                    BookdockContextMenuRequest(
+                                                        anchorKey = anchorKey,
+                                                        anchorBounds = rowBounds.rect,
+                                                        previewScale = 1.03f,
+                                                        previewShadowShape = BookdockShapeTokens.card,
+                                                        preview = {
+                                                            Box(Modifier.background(colors.surface, BookdockShapeTokens.card)) { hlRowBody() }
+                                                        },
+                                                        menuContent = { _, runAfterDismiss ->
+                                                            ComponentContextMenuItems(
+                                                                origin = sourceOf("highlights", item.id),
+                                                                onEdit = { runAfterDismiss { editComponent("highlights", item.id) } },
+                                                                onCopy = {
+                                                                    runAfterDismiss {
+                                                                        scope.launch {
+                                                                            runCatching { controller.onCopyResource("highlights", item.id, sourceOf("highlights", item.id)) }
+                                                                                .onFailure { failure = it.message }
+                                                                        }
+                                                                    }
+                                                                },
+                                                            )
+                                                        },
+                                                    ),
+                                                )
+                                            } else {
+                                                menuOpen = true
+                                            }
+                                        },
+                                    ),
+                            ) {
+                                hlRowBody()
                                 ComponentContextMenu(
                                     expanded = menuOpen,
                                     origin = sourceOf("highlights", item.id),
@@ -1988,6 +2121,26 @@ private fun ComponentSectionHeader(
 }
 
 @Composable
+private fun ComponentContextMenuItems(
+    origin: ReaderThemeResourceScope?,
+    onEdit: () -> Unit,
+    onCopy: () -> Unit,
+) {
+    if (origin != null) {
+        BookdockMenuItem(
+            text = stringResource(R.string.resource_edit),
+            leadingIcon = { Icon(Icons.Outlined.Edit, null, modifier = Modifier.size(16.dp)) },
+            onClick = onEdit,
+        )
+    }
+    BookdockMenuItem(
+        text = stringResource(R.string.reader_theme_copy),
+        leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(16.dp)) },
+        onClick = onCopy,
+    )
+}
+
+@Composable
 private fun ComponentContextMenu(
     expanded: Boolean,
     origin: ReaderThemeResourceScope?,
@@ -1996,20 +2149,13 @@ private fun ComponentContextMenu(
     onCopy: () -> Unit,
 ) {
     BookdockPopupMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        if (origin != null) {
-            BookdockMenuItem(
-                text = stringResource(R.string.resource_edit),
-                leadingIcon = { Icon(Icons.Outlined.Edit, null, modifier = Modifier.size(16.dp)) },
-                onClick = {
-                    onDismiss()
-                    onEdit()
-                },
-            )
-        }
-        BookdockMenuItem(
-            text = stringResource(R.string.reader_theme_copy),
-            leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(16.dp)) },
-            onClick = {
+        ComponentContextMenuItems(
+            origin = origin,
+            onEdit = {
+                onDismiss()
+                onEdit()
+            },
+            onCopy = {
                 onDismiss()
                 onCopy()
             },
