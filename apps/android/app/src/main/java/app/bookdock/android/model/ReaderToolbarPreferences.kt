@@ -14,7 +14,7 @@ enum class ReaderTopRightAction(val rawValue: String) {
     TIMER("timer"),
     ;
 
-    val isSupportedOnAndroid: Boolean get() = this != SPEECH
+    val isSupportedOnAndroid: Boolean get() = true
 
     companion object {
         val defaultOrder: List<ReaderTopRightAction> = listOf(BOOKMARK, SPEECH, AUTO_READING, TIMER)
@@ -62,7 +62,7 @@ enum class ReaderSelectionAction(val rawValue: String) {
     ;
 
     val isSupportedOnAndroid: Boolean
-        get() = this == HIGHLIGHT || this == NOTE || this == COPY || this == DICTIONARY || this == TRANSLATE || this == SEARCH || this == SHARE || this == REPLACE
+        get() = this == HIGHLIGHT || this == NOTE || this == COPY || this == DICTIONARY || this == TRANSLATE || this == SEARCH || this == SPEAK || this == SHARE || this == REPLACE
 
     companion object {
         val defaultOrder: List<ReaderSelectionAction> = listOf(

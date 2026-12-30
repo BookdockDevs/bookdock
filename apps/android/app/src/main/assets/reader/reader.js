@@ -39,6 +39,12 @@ import {
   sanitizeCleanReadingMarkup,
   securePublicationMarkup,
   shouldSkipCleanReadingResource,
+  TTS_PREFETCH_MAX_SEGMENTS,
+  pickVisibleTtsStartIndex,
+  resolveTtsHighlightStyle,
+  selectTtsPrefetchWindow,
+  shouldRevealTtsSegment,
+  ttsBoundaryRange,
   transformEpubMarkup,
   transformEpubStylesheet,
 } from './reader-core.js'
@@ -906,7 +912,77 @@ function bindSectionDocument(doc, index) {
     }
     doc.addEventListener('play', () => {
       void autoReading?.pause()
+      if (speechActive) stopSpeech()
     }, true)
+  }
+  applyTtsHighlightStyle(doc)
+}
+
+let speechActive = false
+let speechGeneration = 0
+let speechBoundaryGeneration = 0
+let activeSpeechCfi = null
+let ttsHighlightStyle = resolveTtsHighlightStyle({ bg: '#F4F4F4', fg: '#1c1917', primary: '#57534e' })
+
+function applyTtsHighlightStyle(doc) {
+  const el = doc?.documentElement
+  if (!el) return
+  el.style.setProperty('--bd-tts-highlight', ttsHighlightStyle.sentenceColor)
+  el.style.setProperty('--bd-tts-word-highlight', ttsHighlightStyle.wordColor)
+  el.style.setProperty('--bd-tts-highlight-opacity', String(ttsHighlightStyle.sentenceOpacity))
+  el.style.setProperty('--bd-tts-word-highlight-opacity', String(ttsHighlightStyle.wordOpacity))
+  el.style.setProperty('--bd-tts-highlight-blend-mode', ttsHighlightStyle.blendMode)
+}
+
+function stopSpeech(notify = true) {
+  speechActive = false
+  speechGeneration++
+  speechBoundaryGeneration++
+  activeSpeechCfi = null
+  try { void view.initTTS?.(true) } catch {}
+  if (notify) send('speech-interrupted')
+}
+
+function speechDetail(tts) {
+  const detail = tts?.currentDetail?.()
+  if (!detail?.cfi) return null
+  const root = tts.doc?.documentElement
+  return { ...detail, language: root?.getAttribute('lang') || root?.getAttribute('xml:lang') || '' }
+}
+
+function speechViewport() {
+  return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
+}
+
+function rangeViewportRects(doc, range) {
+  if (!doc || !range?.getClientRects) return []
+  const frame = doc.defaultView?.frameElement?.getBoundingClientRect()
+  if (!frame) return []
+  const rects = []
+  for (const rect of Array.from(range.getClientRects())) {
+    if (rect.width <= 0 || rect.height <= 0) continue
+    rects.push({
+      left: rect.left + frame.left,
+      top: rect.top + frame.top,
+      right: rect.right + frame.left,
+      bottom: rect.bottom + frame.top,
+    })
+  }
+  return rects
+}
+
+function cfiViewportRects(cfi) {
+  if (!cfi) return []
+  try {
+    const resolved = view.resolveCFI(cfi)
+    const index = resolved?.index
+    const anchor = resolved?.anchor
+    const content = view.renderer?.getContents?.().find(item => item.index === index)
+    if (!content?.doc || !anchor) return []
+    const range = anchor(content.doc)
+    return range ? rangeViewportRects(content.doc, range) : []
+  } catch {
+    return []
   }
 }
 
@@ -929,6 +1005,7 @@ async function navigate(target, operation, activity = 'jump') {
   currentActivity = activity
   lastNavigationTarget = passive ? null : target
   if (!passive) {
+    if (speechActive) stopSpeech()
     publishAutoEvent('userJump')
     publishBookmarkState()
     reportSectionLoading()
@@ -1122,8 +1199,17 @@ function publishAppearance(layout, resolved) {
     }).catch(() => {})
   }
   selectionTintHex = layout?.primary || layout?.foreground || null
+  ttsHighlightStyle = resolveTtsHighlightStyle({
+    bg: resolved?.pageBackground || '#F4F4F4',
+    fg: layout?.foreground || (dark ? '#e5e5e7' : '#1c1917'),
+    primary: layout?.primary || (dark ? '#a1a1aa' : '#57534e'),
+  })
+  applyTtsHighlightStyle(document)
   for (const content of view.renderer?.getContents?.() ?? []) {
-    if (content?.doc) applySelectionTint(content.doc)
+    if (content?.doc) {
+      applySelectionTint(content.doc)
+      applyTtsHighlightStyle(content.doc)
+    }
   }
   send('appearance-resolved', {
     layout: {
@@ -1695,9 +1781,152 @@ globalThis.bookdockReader = {
     if (action === 'pause') await autoReading.pause()
     else if (action === 'stop') await autoReading.stop()
     else if (action === 'start' && prefetchActive && !document.hidden && view.renderer?.atEnd !== true) {
+      if (speechActive) stopSpeech()
       gestureAt = -Infinity
       pauseInlineMedia()
       await autoReading.start()
+    }
+  },
+  async speech(requestId, request = {}) {
+    const { action, segment, start, length } = request || {}
+    const reply = (value) => send('speech-result', { requestId, result: value ?? null })
+    const fail = (error) => send('speech-result', { requestId, error: error?.message || String(error) })
+    try {
+      if (action === 'stop') {
+        stopSpeech(false)
+        reply(null)
+        return
+      }
+      if (action === 'start') {
+        stopSpeech(false)
+        speechActive = true
+        const generation = speechGeneration
+        await autoReading?.stop()
+        if (generation !== speechGeneration) { reply(null); return }
+        pauseInlineMedia()
+        const tts = await view.initTTS(false) ?? view.tts
+        const retryPosition = segment?.cfi ? view.resolveCFI(segment.cfi) : null
+        const retryRange = tts && retryPosition?.index === view.renderer.primaryIndex
+          ? retryPosition.anchor?.(tts.doc)
+          : null
+        const range = retryRange ?? view.lastLocation?.range
+        if (tts && range?.startContainer?.ownerDocument === tts.doc) tts.from(range, { highlight: false })
+        if (tts && !tts.currentDetail()) tts.start({ highlight: false })
+        if (!retryRange && tts?.collectDetails) {
+          const candidates = tts.collectDetails(24, { includeCurrent: true, offset: 1 })
+          if (candidates.length > 1) {
+            const chosenIndex = pickVisibleTtsStartIndex(
+              candidates.map(item => cfiViewportRects(item.cfi)),
+              speechViewport(),
+            )
+            for (let step = 0; step < chosenIndex; step++) {
+              if (!tts.next()) break
+            }
+          }
+        }
+        if (generation !== speechGeneration) {
+          if (!speechActive) await view.initTTS(true)
+          reply(null)
+          return
+        }
+        const detail = speechDetail(tts)
+        if (detail?.cfi) { reply(detail); return }
+        request = { action: 'next' }
+      }
+      if (!speechActive) { reply(null); return }
+      const generation = speechGeneration
+      const activeAction = request.action
+      if (activeAction === 'peek') {
+        const tts = await view.initTTS(false) ?? view.tts
+        if (generation !== speechGeneration || !tts?.collectDetails) { reply([]); return }
+        const root = tts.doc?.documentElement
+        const language = root?.getAttribute('lang') || root?.getAttribute('xml:lang') || ''
+        const candidates = tts.collectDetails(TTS_PREFETCH_MAX_SEGMENTS, { offset: 1 })
+          .filter(item => item?.cfi && item?.text)
+        reply(selectTtsPrefetchWindow(candidates).map(item => ({
+          text: item.text,
+          cfi: item.cfi,
+          language,
+        })))
+        return
+      }
+      if (activeAction === 'prevChapter' || activeAction === 'nextChapter') {
+        const move = activeAction === 'prevChapter'
+          ? () => view.renderer.prevSection?.()
+          : () => view.renderer.nextSection?.()
+        while (generation === speechGeneration) {
+          const before = view.renderer.primaryIndex
+          await navigate(null, move, 'passive')
+          if (generation !== speechGeneration || before === view.renderer.primaryIndex) break
+          const tts = await view.initTTS(false) ?? view.tts
+          if (generation !== speechGeneration) { reply(null); return }
+          tts?.start({ highlight: false })
+          const detail = speechDetail(tts)
+          if (detail?.cfi) { reply(detail); return }
+        }
+        reply(null)
+        return
+      }
+      if (activeAction === 'next') {
+        let tts = await view.initTTS(false) ?? view.tts
+        if (generation !== speechGeneration) { reply(null); return }
+        if (tts?.next()) {
+          const detail = speechDetail(tts)
+          if (detail) { reply(detail); return }
+        }
+        while (generation === speechGeneration) {
+          const before = view.renderer.primaryIndex
+          await navigate(null, () => view.renderer.nextSection?.(), 'passive')
+          if (generation !== speechGeneration || before === view.renderer.primaryIndex) break
+          tts = await view.initTTS(false) ?? view.tts
+          if (generation !== speechGeneration) { reply(null); return }
+          tts?.start({ highlight: false })
+          const detail = speechDetail(tts)
+          if (detail?.cfi) { reply(detail); return }
+        }
+        reply(null)
+        return
+      }
+      if (activeAction === 'reveal') {
+        activeSpeechCfi = segment.cfi
+        speechBoundaryGeneration++
+        if (shouldRevealTtsSegment(cfiViewportRects(segment.cfi), speechViewport())) {
+          await navigate(null, () => view.goTo(segment.cfi), 'passive')
+        }
+        if (generation !== speechGeneration || activeSpeechCfi !== segment.cfi) { reply(null); return }
+        const tts = await view.initTTS(false) ?? view.tts
+        if (generation !== speechGeneration || activeSpeechCfi !== segment.cfi) { reply(null); return }
+        tts?.clearWordHighlight?.()
+        tts?.highlightCfi?.(segment.cfi)
+        reply(null)
+        return
+      }
+      if (activeAction === 'boundary' && view.tts) {
+        if (activeSpeechCfi && segment.cfi !== activeSpeechCfi) { reply(null); return }
+        const boundaryGen = ++speechBoundaryGeneration
+        const { index, anchor } = view.resolveCFI(segment.cfi)
+        const { doc } = view.renderer.getContents().find(item => item.index === index) ?? {}
+        if (doc && doc === view.tts.doc) {
+          const base = anchor(doc)
+          const range = base && ttsBoundaryRange(base, segment.text, start, length)
+          if (range) {
+            if (!navigating && shouldRevealTtsSegment(rangeViewportRects(doc, range), speechViewport())) {
+              const wordCfi = view.getCFI(index, range)
+              if (wordCfi) await navigate(null, () => view.goTo(wordCfi), 'passive')
+              if (generation !== speechGeneration || activeSpeechCfi !== segment.cfi || boundaryGen !== speechBoundaryGeneration) {
+                reply(null)
+                return
+              }
+            }
+            view.tts?.highlightRange?.(range)
+          }
+        }
+        reply(null)
+        return
+      }
+      reply(null)
+    } catch (error) {
+      fail(error)
     }
   },
   setSafeArea,
@@ -1825,6 +2054,7 @@ globalThis.bookdockReader = {
 }
 
 window.addEventListener('pagehide', () => {
+  if (speechActive) stopSpeech(false)
   autoReading?.dispose()
   historyAutoHide.dispose?.()
   clearSearchState(searchGeneration + 1, true)

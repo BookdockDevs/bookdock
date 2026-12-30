@@ -36,6 +36,11 @@ val stageReaderAssets by tasks.registering(Sync::class) {
             from(repositoryRoot.dir("apps/web/public/foliate-js"))
         }
     }
+    into("ai-icons") {
+        from(repositoryRoot.dir("apps/web/public/ai-icons")) {
+            include("*.svg")
+        }
+    }
 }
 
 android {
@@ -88,6 +93,7 @@ dependencies {
     implementation("dev.chrisbanes.haze:haze-materials:1.7.3")
     implementation("io.github.kyant0:shapes:1.2.0")
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
+    implementation("io.coil-kt.coil3:coil-svg:3.3.0")
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")

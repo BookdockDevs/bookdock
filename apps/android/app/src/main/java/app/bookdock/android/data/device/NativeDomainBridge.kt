@@ -171,6 +171,46 @@ class NativeDomainBridge(context: Context) {
         return out.trim().toIntOrNull() ?: 0
     }
 
+    suspend fun edgeConfiguration(): JSONObject {
+        val out = callJs("globalThis.BookDockDomain.edgeConfiguration()")
+        return JSONObject(out)
+    }
+
+    suspend fun edgeSpeechFrames(
+        text: String,
+        voice: String,
+        rate: Double,
+        connectionId: String,
+        dateIso: String,
+    ): JSONObject {
+        val out = callJs(
+            "globalThis.BookDockDomain.edgeSpeechFrames(${JSONObject.quote(text)}, ${JSONObject.quote(voice)}, $rate, ${JSONObject.quote(connectionId)}, ${JSONObject.quote(dateIso)})",
+        )
+        return JSONObject(out)
+    }
+
+    suspend fun parseEdgeTextFrame(message: String): JSONObject {
+        val out = callJs("globalThis.BookDockDomain.parseEdgeTextFrame(${JSONObject.quote(message)})")
+        return JSONObject(out)
+    }
+
+    suspend fun edgeBinaryBodyStart(first: Int, second: Int, length: Int): Int? {
+        val out = callJs("globalThis.BookDockDomain.edgeBinaryBodyStart($first, $second, $length)")
+        val trimmed = out.trim()
+        return if (trimmed == "null" || trimmed.isEmpty()) null else trimmed.toIntOrNull()
+    }
+
+    suspend fun edgeFramePath(header: String): String? {
+        val out = callJs("globalThis.BookDockDomain.edgeFramePath(${JSONObject.quote(header)})")
+        val trimmed = out.trim()
+        return if (trimmed == "null" || trimmed.isEmpty()) null else JSONArray("[$trimmed]").optString(0).takeIf { it.isNotEmpty() }
+    }
+
+    suspend fun parseEdgeWordBoundaries(body: String): JSONArray {
+        val out = callJs("globalThis.BookDockDomain.parseEdgeWordBoundaries(${JSONObject.quote(body)})")
+        return runCatching { JSONArray(out) }.getOrDefault(JSONArray())
+    }
+
     fun dispose() {
         val old = webView
         webView = null

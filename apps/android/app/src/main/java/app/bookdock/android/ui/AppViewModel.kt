@@ -1123,6 +1123,16 @@ class AppViewModel(context: Context) {
     var trialImages: Map<String, PublicationEntryBytes> = emptyMap()
     val themeCatalogBridge by lazy { app.bookdock.android.data.device.ThemeCatalogBridge(appContext) }
     val nativeDomainBridge by lazy { app.bookdock.android.data.device.NativeDomainBridge(appContext) }
+    val deviceTtsStore by lazy {
+        app.bookdock.android.data.device.DeviceTtsStore(
+            directory = File(appContext.filesDir, "TTS"),
+            isCurrentServer = { activeServer === it },
+            provider = app.bookdock.android.data.device.DeviceTtsProvider(
+                secretStore = metadataSecretStore,
+                edgeCodec = app.bookdock.android.data.device.NativeDomainEdgeSpeechCodec(nativeDomainBridge),
+            ),
+        )
+    }
     val deviceHistoryImport = app.bookdock.android.data.device.DeviceHistoryImport(
         app.bookdock.android.data.device.DeviceHistoryImport.defaultFile(appContext.filesDir),
     )
@@ -4034,6 +4044,7 @@ class AppViewModel(context: Context) {
     fun logout() {
         _state.value.connectedAccount?.let { account ->
             metadataSecrets.clearAccount(account)
+            deviceTtsStore.clearPersonalServices(account)
             scope.launch(Dispatchers.IO) { archiveHomeStore.clear(account) }
         }
         val oldServer = activeServer
@@ -4068,7 +4079,10 @@ class AppViewModel(context: Context) {
         clearAllUploadStates()
         val oldServer = activeServer
         oldServer?.readerRequests?.close()
-        oldServer?.account?.let { metadataSecrets.clearAccount(it) }
+        oldServer?.account?.let {
+            metadataSecrets.clearAccount(it)
+            deviceTtsStore.clearPersonalServices(it)
+        }
         answerUploadConfirmation(false)
         activeServer = null
         readingRules.catalogs.switchAccount(null)
@@ -4190,7 +4204,10 @@ class AppViewModel(context: Context) {
             stopReaderWarmup()
             clearAllUploadStates()
             activeServer?.readerRequests?.close()
-            activeServer?.account?.let { metadataSecrets.clearAccount(it) }
+            activeServer?.account?.let {
+                metadataSecrets.clearAccount(it)
+                deviceTtsStore.clearPersonalServices(it)
+            }
             activeServer?.invalidateMetadataLookupCaches(discard = true)
             cancelReaderReads()
             remoteStore.clearSessionGrants()

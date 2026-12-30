@@ -14,6 +14,7 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FindReplace
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.PlayCircle
@@ -278,14 +279,14 @@ private fun ReaderTopRightAction.labelRes(): Int = when (this) {
     ReaderTopRightAction.BOOKMARK -> R.string.reader_toolbar_action_bookmark
     ReaderTopRightAction.AUTO_READING -> R.string.reader_toolbar_action_auto_reading
     ReaderTopRightAction.TIMER -> R.string.reader_toolbar_action_timer
-    ReaderTopRightAction.SPEECH -> R.string.reader_toolbar_action_auto_reading
+    ReaderTopRightAction.SPEECH -> R.string.reader_toolbar_action_speech
 }
 
 private fun ReaderTopRightAction.iconVector(): ImageVector = when (this) {
     ReaderTopRightAction.BOOKMARK -> Icons.Outlined.BookmarkBorder
     ReaderTopRightAction.AUTO_READING -> Icons.Outlined.PlayCircle
     ReaderTopRightAction.TIMER -> Icons.Outlined.Timer
-    ReaderTopRightAction.SPEECH -> Icons.Outlined.PlayCircle
+    ReaderTopRightAction.SPEECH -> Icons.Outlined.GraphicEq
 }
 
 private fun ReaderOptionalBottomTab.labelRes(): Int = when (this) {
@@ -307,6 +308,7 @@ private fun ReaderSelectionAction.labelRes(): Int = when (this) {
     ReaderSelectionAction.DICTIONARY -> R.string.reader_toolbar_sel_dictionary
     ReaderSelectionAction.TRANSLATE -> R.string.reader_toolbar_sel_translate
     ReaderSelectionAction.SEARCH -> R.string.reader_toolbar_sel_search
+    ReaderSelectionAction.SPEAK -> R.string.reader_toolbar_sel_speak
     ReaderSelectionAction.SHARE -> R.string.reader_toolbar_sel_share
     ReaderSelectionAction.REPLACE -> R.string.reader_toolbar_sel_replace
     else -> R.string.reader_toolbar_sel_copy
@@ -319,6 +321,7 @@ private fun ReaderSelectionAction.iconVector(): ImageVector = when (this) {
     ReaderSelectionAction.DICTIONARY -> Icons.AutoMirrored.Outlined.MenuBook
     ReaderSelectionAction.TRANSLATE -> Icons.Outlined.Translate
     ReaderSelectionAction.SEARCH -> Icons.Outlined.Search
+    ReaderSelectionAction.SPEAK -> Icons.Outlined.GraphicEq
     ReaderSelectionAction.SHARE -> Icons.Outlined.Share
     ReaderSelectionAction.REPLACE -> Icons.Outlined.FindReplace
     else -> Icons.Outlined.ContentCopy

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FindReplace
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Share
@@ -94,6 +95,7 @@ fun ReaderSelectionToolbar(
     onCopy: () -> Unit,
     onDictionary: (() -> Unit)? = null,
     onTranslate: (() -> Unit)? = null,
+    onSpeak: (() -> Unit)? = null,
     onShare: () -> Unit,
     onSearch: () -> Unit,
     onReplace: (() -> Unit)? = null,
@@ -274,6 +276,7 @@ private fun SelectionActionBubble(
     onCopy: () -> Unit,
     onDictionary: (() -> Unit)? = null,
     onTranslate: (() -> Unit)? = null,
+    onSpeak: (() -> Unit)? = null,
     onShare: () -> Unit,
     onSearch: () -> Unit,
     onReplace: (() -> Unit)? = null,
@@ -338,6 +341,13 @@ private fun SelectionActionBubble(
                             icon = Icons.Outlined.Translate,
                             label = stringResource(R.string.reader_toolbar_sel_translate),
                             onClick = onTranslate,
+                        )
+                    }
+                    app.bookdock.android.model.ReaderSelectionAction.SPEAK -> if (onSpeak != null) {
+                        SelectionActionItem(
+                            icon = Icons.Outlined.GraphicEq,
+                            label = stringResource(R.string.reader_toolbar_sel_speak),
+                            onClick = onSpeak,
                         )
                     }
                     app.bookdock.android.model.ReaderSelectionAction.SHARE -> SelectionActionItem(

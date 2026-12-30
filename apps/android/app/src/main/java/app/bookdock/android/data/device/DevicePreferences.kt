@@ -694,6 +694,17 @@ class DevicePreferences(context: Context) {
         prefs.edit { putString(KEY_TRANSLATION_TARGET_LANG, lang) }
     }
 
+    fun loadSpeechPreferences(): app.bookdock.android.model.ReaderSpeechPreferences {
+        val raw = prefs.getString(KEY_SPEECH_PREFS, null) ?: return app.bookdock.android.model.ReaderSpeechPreferences()
+        return runCatching {
+            app.bookdock.android.model.ReaderSpeechPreferences.fromJson(JSONObject(raw))
+        }.getOrDefault(app.bookdock.android.model.ReaderSpeechPreferences())
+    }
+
+    fun saveSpeechPreferences(preferences: app.bookdock.android.model.ReaderSpeechPreferences) {
+        prefs.edit { putString(KEY_SPEECH_PREFS, preferences.clamped().toJson().toString()) }
+    }
+
     private companion object {
         const val KEY_DEVICE_CONFIG = "bookdock.reader.deviceConfig"
         const val KEY_THEME_MODE = "reader_theme_mode"
@@ -755,5 +766,6 @@ class DevicePreferences(context: Context) {
         const val KEY_READING_IMPORT_SORT_PREFIX = "bd-reading-import-sort"
         const val KEY_TRANSLATION_ENGINE_ID = "bookdock.reader.translationEngineID"
         const val KEY_TRANSLATION_TARGET_LANG = "bookdock.reader.translationTargetLang"
+        const val KEY_SPEECH_PREFS = "bookdock.reader.speechPreferences"
     }
 }

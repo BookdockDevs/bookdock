@@ -112,6 +112,7 @@ internal enum class RootTab(val route: String) {
 
 private const val ROUTE_STORAGE = "storage"
 private const val ROUTE_THIRD_PARTY_SERVICES = "third_party_services"
+private const val ROUTE_TTS = "tts"
 private const val ROUTE_DICTIONARIES = "dictionaries"
 private const val ROUTE_TOC_RULES = "toc_rules"
 private const val ROUTE_REPLACEMENTS = "replacements"
@@ -164,7 +165,7 @@ fun RootScreen(
     val focusManager = LocalFocusManager.current
     val selectedTab = when (currentRoute) {
         RootTab.ARCHIVE.route, ROUTE_ARCHIVE_STATS, ROUTE_ARCHIVE_BOOKS -> RootTab.ARCHIVE
-        RootTab.SETTINGS.route, ROUTE_STORAGE, ROUTE_THIRD_PARTY_SERVICES, ROUTE_DICTIONARIES, ROUTE_TOC_RULES, ROUTE_REPLACEMENTS, ROUTE_ABOUT, ROUTE_LICENSES,
+        RootTab.SETTINGS.route, ROUTE_STORAGE, ROUTE_THIRD_PARTY_SERVICES, ROUTE_TTS, ROUTE_DICTIONARIES, ROUTE_TOC_RULES, ROUTE_REPLACEMENTS, ROUTE_ABOUT, ROUTE_LICENSES,
         ROUTE_PROFILE, ROUTE_ACCOUNT_PROFILE, ROUTE_NOTIFICATIONS -> RootTab.SETTINGS
         else -> RootTab.LIBRARY
     }
@@ -363,7 +364,7 @@ fun RootScreen(
                     modifier = Modifier.fillMaxSize(),
                     enterTransition = {
                         val target = targetState.destination.route
-                        if (target == ROUTE_STORAGE || target == ROUTE_THIRD_PARTY_SERVICES || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
+                        if (target == ROUTE_STORAGE || target == ROUTE_THIRD_PARTY_SERVICES || target == ROUTE_TTS || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
                             target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(200))
@@ -373,7 +374,7 @@ fun RootScreen(
                     },
                     exitTransition = {
                         val target = targetState.destination.route
-                        if (target == ROUTE_STORAGE || target == ROUTE_THIRD_PARTY_SERVICES || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
+                        if (target == ROUTE_STORAGE || target == ROUTE_THIRD_PARTY_SERVICES || target == ROUTE_TTS || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
                             target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideOutHorizontally(tween(240)) { -it / 6 } + fadeOut(tween(180))
@@ -383,7 +384,7 @@ fun RootScreen(
                     },
                     popEnterTransition = {
                         val initial = initialState.destination.route
-                        if (initial == ROUTE_STORAGE || initial == ROUTE_THIRD_PARTY_SERVICES || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
+                        if (initial == ROUTE_STORAGE || initial == ROUTE_THIRD_PARTY_SERVICES || initial == ROUTE_TTS || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
                             initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideInHorizontally(tween(240)) { -it / 6 } + fadeIn(tween(180))
@@ -393,7 +394,7 @@ fun RootScreen(
                     },
                     popExitTransition = {
                         val initial = initialState.destination.route
-                        if (initial == ROUTE_STORAGE || initial == ROUTE_THIRD_PARTY_SERVICES || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
+                        if (initial == ROUTE_STORAGE || initial == ROUTE_THIRD_PARTY_SERVICES || initial == ROUTE_TTS || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
                             initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
                         ) {
                             slideOutHorizontally(tween(240)) { it / 4 } + fadeOut(tween(180))
@@ -683,6 +684,11 @@ fun RootScreen(
                             },
                             onOpenThirdPartyServices = {
                                 navController.navigate(ROUTE_THIRD_PARTY_SERVICES) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenTts = {
+                                navController.navigate(ROUTE_TTS) {
                                     launchSingleTop = true
                                 }
                             },
@@ -1070,6 +1076,16 @@ fun RootScreen(
                             onLoadSourceVariables = viewModel::loadPersonalSourceVariables,
                             onSaveSourceVariables = viewModel::savePersonalSourceVariables,
                             formatError = viewModel::formatMetadataError,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+
+                    composable(ROUTE_TTS) {
+                        val ttsAccount = state.connectedAccount
+                        app.bookdock.android.ui.settings.TtsSettingsScreen(
+                            server = ttsAccount?.let(viewModel::currentServer),
+                            deviceTtsStore = viewModel.deviceTtsStore,
+                            isOwner = state.accountProfile?.role == "owner",
                             onBack = { navController.popBackStack() },
                         )
                     }
@@ -1850,6 +1866,13 @@ fun RootScreen(
                     saveNoteSort = viewModel.prefs::saveNoteSort,
                     loadAutoReadingPreferences = viewModel.prefs::loadAutoReadingPreferences,
                     saveAutoReadingPreferences = viewModel.prefs::saveAutoReadingPreferences,
+                    speechHost = remember(viewModel.deviceTtsStore) {
+                        app.bookdock.android.ui.reader.ReaderSpeechHost(
+                            deviceTtsStore = viewModel.deviceTtsStore,
+                            loadPreferences = viewModel.prefs::loadSpeechPreferences,
+                            savePreferences = viewModel.prefs::saveSpeechPreferences,
+                        )
+                    },
                     rulesStore = viewModel.readingRules,
                     orderSync = viewModel.readingOrderSync,
                     connectedAccount = themeAccount,

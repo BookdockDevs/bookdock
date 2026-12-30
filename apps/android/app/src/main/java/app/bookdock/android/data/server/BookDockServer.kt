@@ -234,8 +234,11 @@ class BookDockServer internal constructor(
 
     internal val metadataConfigCache = MetadataReadCache<app.bookdock.android.model.MetadataLookupConfiguration>(60_000L)
     internal val personalSourcesCache = MetadataReadCache<List<app.bookdock.android.model.PersonalMetadataSource>>(30_000L)
+    internal val speechServicesCache = MetadataReadCache<List<app.bookdock.android.model.InstanceSpeechService>>(120_000L)
+    internal val speechVoicesCache = LinkedHashMap<String, Pair<Long, List<app.bookdock.android.model.InstanceSpeechVoice>>>()
     internal val cachedMetadataConfig get() = metadataConfigCache.value
     internal val cachedPersonalSources get() = personalSourcesCache.value
+    internal val cachedSpeechServices get() = speechServicesCache.value
     internal val personalSourceIconCache = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
 
     @Volatile
@@ -2839,12 +2842,19 @@ class BookDockServer internal constructor(
         personalSourcesCache.invalidate(discard)
         if (discard) personalSourceIconCache.clear()
     }
+    fun invalidateSpeechCaches(discard: Boolean = true) {
+        speechServicesCache.invalidate(discard)
+        if (discard) {
+            synchronized(speechVoicesCache) { speechVoicesCache.clear() }
+        }
+    }
     fun clearSocialCaches() {
         invalidateReviewCaches()
         invalidateProfileCaches()
         invalidateLibraryActivityCaches()
         invalidateNotificationInbox()
         invalidateMetadataLookupCaches(discard = true)
+        invalidateSpeechCaches(discard = true)
         lastUnreadNotificationCount = null
     }
 

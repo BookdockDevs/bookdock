@@ -179,6 +179,7 @@ sealed interface ReaderBridgeEvent {
     ) : ReaderBridgeEvent
 
     data class AutoReadingStateChanged(val state: AutoReadingState) : ReaderBridgeEvent
+    data object SpeechInterrupted : ReaderBridgeEvent
 
     data class SectionLoading(val loading: Boolean, val jumping: Boolean, val cover: Boolean) : ReaderBridgeEvent
     data class Tap(val zone: TapZone, val scrolling: Boolean) : ReaderBridgeEvent
@@ -471,6 +472,20 @@ class PublicationWebView(
                     }
                     "auto-reading-state" -> AutoReadingState.fromJson(data)?.let {
                         emit(ReaderBridgeEvent.AutoReadingStateChanged(it))
+                    }
+                    "speech-interrupted" -> emit(ReaderBridgeEvent.SpeechInterrupted)
+                    "speech-result" -> {
+                        val requestId = data.optLong("requestId", -1L)
+                        val waiter = speechRequests.remove(requestId)
+                        if (waiter != null) {
+                            if (data.has("error") && !data.isNull("error")) {
+                                waiter.completeExceptionally(
+                                    java.io.IOException(data.optString("error", "Speech command failed")),
+                                )
+                            } else {
+                                waiter.complete(data.opt("result"))
+                            }
+                        }
                     }
                     "replacement-counts-result" -> {
                         val requestId = data.optLong("requestId", -1L)
@@ -1057,6 +1072,77 @@ class PublicationWebView(
 
     fun stopAutoReading() {
         evaluateJavascript("window.bookdockReader?.autoReading({ action: 'stop' })", null)
+    }
+
+    private var nextSpeechRequest = 0L
+    private val speechRequests = ConcurrentHashMap<Long, CompletableDeferred<Any?>>()
+
+    suspend fun speechCommand(
+        action: String,
+        segment: app.bookdock.android.model.SpeechSegment? = null,
+        start: Int? = null,
+        length: Int? = null,
+    ): app.bookdock.android.model.SpeechSegment? {
+        val requestId = ++nextSpeechRequest
+        val waiter = CompletableDeferred<Any?>()
+        speechRequests[requestId] = waiter
+        val payload = JSONObject().put("action", action).apply {
+            if (segment != null) {
+                put("segment", JSONObject().put("text", segment.text).put("cfi", segment.cfi))
+            }
+            if (start != null) put("start", start)
+            if (length != null) put("length", length)
+        }
+        try {
+            evaluateJavascript("window.bookdockReader?.speech($requestId, $payload)", null)
+            val result = withTimeout(15_000L) { waiter.await() }
+            if (result !is JSONObject) return null
+            val text = result.optString("text", "")
+            val cfi = result.optString("cfi", "")
+            if (!cfi.startsWith("epubcfi(") || text.isEmpty() || text.length > 20_000) return null
+            val lang = result.optString("language").ifBlank { null }
+            return app.bookdock.android.model.SpeechSegment(text = text, cfi = cfi, language = lang)
+        } finally {
+            speechRequests.remove(requestId)
+        }
+    }
+
+    suspend fun speechPeek(): List<app.bookdock.android.model.SpeechSegment> {
+        val requestId = ++nextSpeechRequest
+        val waiter = CompletableDeferred<Any?>()
+        speechRequests[requestId] = waiter
+        val payload = JSONObject().put("action", "peek")
+        return try {
+            evaluateJavascript("window.bookdockReader?.speech($requestId, $payload)", null)
+            val result = withTimeout(10_000L) { waiter.await() }
+            if (result !is JSONArray) return emptyList()
+            buildList {
+                for (i in 0 until result.length()) {
+                    val obj = result.optJSONObject(i) ?: continue
+                    val text = obj.optString("text", "")
+                    val cfi = obj.optString("cfi", "")
+                    if (!cfi.startsWith("epubcfi(") || text.isEmpty() || text.length > 20_000) continue
+                    add(
+                        app.bookdock.android.model.SpeechSegment(
+                            text = text,
+                            cfi = cfi,
+                            language = obj.optString("language").ifBlank { null },
+                        ),
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            speechRequests.remove(requestId)
+        }
+    }
+
+    fun stopSpeechImmediate() {
+        val pending = speechRequests.values.toList()
+        speechRequests.clear()
+        pending.forEach { it.cancel() }
+        evaluateJavascript("window.bookdockReader?.speech(0, { action: 'stop' })", null)
     }
 
     fun closeFootnote() {

@@ -9,6 +9,14 @@ import app.bookdock.android.model.DictionaryLibrary
 import app.bookdock.android.model.DictionaryResult
 import app.bookdock.android.model.DictionaryRuleFile
 import app.bookdock.android.model.InstanceAIStatus
+import app.bookdock.android.model.InstanceReaderServiceProvider
+import app.bookdock.android.model.InstanceSpeechAudio
+import app.bookdock.android.model.InstanceSpeechService
+import app.bookdock.android.model.InstanceSpeechServiceDraft
+import app.bookdock.android.model.InstanceSpeechVoice
+import app.bookdock.android.model.InstanceTtsDeviceCredential
+import app.bookdock.android.model.SpeechWordBoundary
+import app.bookdock.android.model.TtsOptionValue
 import app.bookdock.android.model.MetadataDeviceGrant
 import app.bookdock.android.model.MetadataLookupConfiguration
 import app.bookdock.android.model.PersonalMetadataSource
@@ -537,4 +545,196 @@ suspend fun BookDockServer.cachedPersonalSourceIcon(sourceId: String, force: Boo
         personalSourceIconCache[sourceId]?.let { return it }
     }
     return personalSourceIcon(sourceId)?.also { personalSourceIconCache[sourceId] = it }
+}
+
+// ---------------------------------------------------------------------------
+// Text-to-Speech (mirrors apps/server/src/modules/tts/tts.routes.ts & iOS BookDockServer+Services.swift)
+// ---------------------------------------------------------------------------
+
+private const val SPEECH_VOICES_TTL_MS = 300_000L
+private const val SPEECH_VOICES_LIMIT = 16
+
+fun BookDockServer.cachedSpeechVoices(serviceId: String): List<InstanceSpeechVoice>? {
+    val now = System.nanoTime() / 1_000_000L
+    return synchronized(speechVoicesCache) {
+        val entry = speechVoicesCache[serviceId] ?: return@synchronized null
+        if (now - entry.first > SPEECH_VOICES_TTL_MS) {
+            speechVoicesCache.remove(serviceId)
+            null
+        } else {
+            entry.second
+        }
+    }
+}
+
+suspend fun BookDockServer.speechProviders(): List<InstanceReaderServiceProvider> = withContext(Dispatchers.IO) {
+    val array = getJson(apiUrl("tts", "providers")).optJSONArray("data") ?: JSONArray()
+    val out = ArrayList<InstanceReaderServiceProvider>(array.length())
+    for (i in 0 until array.length()) {
+        array.optJSONObject(i)?.let(InstanceReaderServiceProvider::fromJson)?.let(out::add)
+    }
+    out
+}
+
+private fun JSONObject.requireSpeechServices(): List<InstanceSpeechService> {
+    // Only an authoritative empty list may remove all provisioned credentials.
+    val array = optJSONArray("data") ?: throw ServerException.InvalidResponse()
+    val services = InstanceSpeechService.listFromJson(array)
+    if (services.size != array.length()) throw ServerException.InvalidResponse()
+    return services
+}
+
+suspend fun BookDockServer.speechServices(force: Boolean = false): List<InstanceSpeechService> =
+    readMetadata(speechServicesCache, force) {
+        getJson(apiUrl("tts", "services")).requireSpeechServices()
+    }
+
+suspend fun BookDockServer.ttsDeviceCredential(serviceId: String): InstanceTtsDeviceCredential =
+    withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("tts", "services", serviceId, "device-credential")).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        InstanceTtsDeviceCredential.fromJson(data) ?: throw ServerException.InvalidResponse()
+    }
+
+suspend fun BookDockServer.speechVoices(
+    serviceId: String,
+    force: Boolean = false,
+): List<InstanceSpeechVoice> = withContext(Dispatchers.IO) {
+    val expectedAccount = account
+    if (!force) {
+        cachedSpeechVoices(serviceId)?.let { return@withContext it }
+    }
+    val array = getJson(apiUrl("tts", "services", serviceId, "voices")).optJSONArray("data") ?: JSONArray()
+    val voices = InstanceSpeechVoice.listFromJson(array)
+    if (account != expectedAccount) throw CancellationException("Speech account context changed")
+    val now = System.nanoTime() / 1_000_000L
+    synchronized(speechVoicesCache) {
+        speechVoicesCache[serviceId] = now to voices
+        while (speechVoicesCache.size > SPEECH_VOICES_LIMIT) {
+            val eldest = speechVoicesCache.keys.firstOrNull() ?: break
+            speechVoicesCache.remove(eldest)
+        }
+    }
+    voices
+}
+
+suspend fun BookDockServer.createSpeechService(
+    name: String,
+    provider: String,
+    baseUrl: String?,
+    model: String?,
+    defaultVoice: String?,
+    options: Map<String, TtsOptionValue>,
+    secrets: Map<String, String>,
+): InstanceSpeechService = withContext(Dispatchers.IO) {
+    val body = JSONObject()
+        .put("name", name)
+        .put("provider", provider)
+        .put("baseUrl", if (!baseUrl.isNullOrBlank()) baseUrl else JSONObject.NULL)
+        .put("model", if (!model.isNullOrBlank()) model else JSONObject.NULL)
+        .put("defaultVoice", if (!defaultVoice.isNullOrBlank()) defaultVoice else JSONObject.NULL)
+        .put("options", TtsOptionValue.mapToJson(options))
+        .put("secrets", JSONObject(secrets))
+    val data = postJson(apiUrl("tts", "services"), body.toString()).optJSONObject("data")
+        ?: throw ServerException.InvalidResponse()
+    invalidateSpeechCaches(discard = true)
+    InstanceSpeechService.fromJson(data) ?: throw ServerException.InvalidResponse()
+}
+
+suspend fun BookDockServer.updateSpeechService(
+    id: String,
+    body: JSONObject,
+): InstanceSpeechService = withContext(Dispatchers.IO) {
+    val data = putJson(apiUrl("tts", "services", id), body.toString()).optJSONObject("data")
+        ?: throw ServerException.InvalidResponse()
+    invalidateSpeechCaches(discard = true)
+    InstanceSpeechService.fromJson(data) ?: throw ServerException.InvalidResponse()
+}
+
+suspend fun BookDockServer.deleteSpeechService(id: String): Unit = withContext(Dispatchers.IO) {
+    deleteJson(apiUrl("tts", "services", id))
+    invalidateSpeechCaches(discard = true)
+}
+
+suspend fun BookDockServer.reorderSpeechServices(ids: List<String>): List<InstanceSpeechService> =
+    withContext(Dispatchers.IO) {
+        val body = JSONObject().put("ids", JSONArray(ids))
+        val response = putJson(apiUrl("tts", "services", "order"), body.toString())
+        invalidateSpeechCaches(discard = true)
+        response.requireSpeechServices()
+    }
+
+suspend fun BookDockServer.testSpeechService(id: String): Boolean = withContext(Dispatchers.IO) {
+    val data = postJson(apiUrl("tts", "services", id, "test"), "{}").optJSONObject("data")
+        ?: throw ServerException.InvalidResponse()
+    if (!data.optBoolean("ok", false)) throw ServerException.InvalidResponse()
+    true
+}
+
+suspend fun BookDockServer.testSpeechServiceDraft(draft: InstanceSpeechServiceDraft): Boolean =
+    withContext(Dispatchers.IO) {
+        val data = postJson(apiUrl("tts", "services", "test"), draft.toJson().toString()).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        if (!data.optBoolean("ok", false)) throw ServerException.InvalidResponse()
+        true
+    }
+
+suspend fun BookDockServer.synthesizeServerSpeech(
+    text: String,
+    serviceId: String?,
+    voice: String?,
+    rate: Double,
+    expectedAccount: ServerAccount,
+): InstanceSpeechAudio = withContext(Dispatchers.IO) {
+    if (account != expectedAccount) throw CancellationException("Speech account context changed")
+    val body = JSONObject()
+        .put("text", text)
+        .put("rate", rate)
+    if (!voice.isNullOrBlank()) body.put("voice", voice)
+    if (!serviceId.isNullOrBlank()) {
+        body.put("serviceId", serviceId)
+        val req = Request.Builder()
+            .url(apiUrl("tts", "speech"))
+            .post(body.toString().toRequestBody(BookDockServer.JSON_MEDIA_TYPE))
+            .build()
+        val data = suspendCancellableCoroutine { continuation ->
+            if (!continuation.isActive) return@suspendCancellableCoroutine
+            try {
+                val bytes = executeRaw(
+                    request = req,
+                    onCall = { call -> continuation.invokeOnCancellation { call.cancel() } },
+                    onSuccess = { response ->
+                        val stream = response.body?.byteStream() ?: throw ServerException.InvalidResponse()
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        stream.use { input ->
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read == -1) break
+                                if (out.size() + read > 10 * 1024 * 1024) {
+                                    throw ServerException.InvalidResponse("audio_too_large")
+                                }
+                                out.write(buf, 0, read)
+                            }
+                        }
+                        out.toByteArray()
+                    },
+                )
+                continuation.resume(bytes)
+            } catch (e: Exception) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+        }
+        if (account != expectedAccount || data.isEmpty()) throw ServerException.InvalidResponse()
+        return@withContext InstanceSpeechAudio(data = data, boundaries = emptyList())
+    }
+    val edgeData = postJson(apiUrl("tts", "edge", "speech"), body.toString()).optJSONObject("data")
+        ?: throw ServerException.InvalidResponse()
+    if (account != expectedAccount) throw CancellationException("Speech account context changed")
+    val encoded = edgeData.optString("audioBase64")
+    val bytes = runCatching { java.util.Base64.getDecoder().decode(encoded) }.getOrNull()
+        ?: throw ServerException.InvalidResponse()
+    if (bytes.isEmpty()) throw ServerException.InvalidResponse()
+    val boundaries = SpeechWordBoundary.listFromJson(edgeData.optJSONArray("boundaries"))
+    InstanceSpeechAudio(data = bytes, boundaries = boundaries)
 }
