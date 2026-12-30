@@ -55,6 +55,7 @@ import app.bookdock.android.R
 import app.bookdock.android.model.ArchiveBookStat
 import app.bookdock.android.model.ArchiveReviewItem
 import app.bookdock.android.model.ArchiveTheme
+import app.bookdock.android.model.ArchiveTimeInput
 import app.bookdock.android.model.BookArchiveDetail
 import app.bookdock.android.model.BookArchiveTarget
 import app.bookdock.android.model.BookNoteSort
@@ -107,8 +108,8 @@ internal fun BookArchiveScreen(
     errorMessage: String?,
     onLoad: () -> Unit,
     onReloadDetail: () -> Unit,
-    onAddTime: suspend (date: String, durationMinutes: Int, finished: Boolean) -> Result<Unit>,
-    onUpdateSession: suspend (session: ReadingSession, date: String, durationMinutes: Int) -> Result<Unit>,
+    onAddTime: suspend (input: ArchiveTimeInput, requestId: String) -> Result<Unit>,
+    onUpdateSession: suspend (session: ReadingSession, input: ArchiveTimeInput) -> Result<Unit>,
     onDeleteSession: suspend (sessionId: String) -> Result<Unit>,
     onAddCompletion: suspend (completedAtMs: Long) -> Result<Unit>,
     onUpdateCompletion: suspend (completion: ReadingCompletion, completedAtMs: Long) -> Result<Unit>,
@@ -422,83 +423,24 @@ internal fun BookArchiveScreen(
 
     if (showAddTime || editingSession != null) {
         val targetSession = editingSession
-        val isEdit = targetSession != null
-        var dateText by remember(targetSession?.id, showAddTime) {
-            mutableStateOf(targetSession?.date ?: LocalDate.now().toString())
-        }
-        var minutesText by remember(targetSession?.id, showAddTime) {
-            mutableStateOf(((targetSession?.durationSeconds ?: 1800) / 60).coerceAtLeast(1).toString())
-        }
-        var markFinished by remember { mutableStateOf(false) }
-        var submitting by remember { mutableStateOf(false) }
-        var submitError by remember { mutableStateOf<String?>(null) }
-        val fallback = stringResource(R.string.archive_save_failed)
-        val validDate = runCatching { LocalDate.parse(dateText.trim()) }.isSuccess
-        val validMinutes = minutesText.trim().toIntOrNull()?.let { it in 1..1440 } == true
-        val dismiss = { if (!submitting) { showAddTime = false; editingSession = null } }
-
-        BookdockDialog(
-            onDismissRequest = dismiss,
-            title = stringResource(if (isEdit) R.string.archive_edit_session_title else R.string.archive_add_time),
-        ) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(15, 30, 60, 120).forEach { minutes ->
-                    val tint = ArchiveTheme.chartAccent(colors.isDark)
-                    val selected = minutesText == minutes.toString()
-                    Box(Modifier.weight(1f).clip(CircleShape).background(if (selected) tint.copy(alpha = .14f) else colors.groupedCanvas)
-                        .clickable(enabled = !submitting) { minutesText = minutes.toString() }.padding(vertical = 7.dp),
-                        contentAlignment = Alignment.Center) {
-                        Text(formatArchiveDuration(minutes * 60, isEnglish), fontSize = 12.sp, color = if (selected) tint else colors.ink)
-                    }
-                }
-            }
-            BookDatePickerRow(dateText, !submitting) { dateText = it }
-            BookdockDialogTextField(
-                value = minutesText,
-                onValueChange = { minutesText = it.filter(Char::isDigit).take(4) },
-                placeholder = stringResource(R.string.archive_time_minutes),
-                autoFocus = true,
+        val mode = if (targetSession != null) {
+            ArchiveTimeFormMode.ArchiveEdit(
+                editing = targetSession,
+                onSave = { input -> onUpdateSession(targetSession, input) },
             )
-            if (!isEdit) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(stringResource(R.string.archive_time_mark_finished), fontSize = 14.5.sp, color = colors.ink, modifier = Modifier.weight(1f))
-                    BookdockSwitch(checked = markFinished, onCheckedChange = { markFinished = it })
-                }
-            }
-            if (!submitError.isNullOrBlank()) {
-                Text(submitError.orEmpty(), fontSize = 12.5.sp, color = colors.destructive, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-            }
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(if (submitting) R.string.loading else R.string.action_save),
-                enabled = !submitting && validDate && validMinutes,
-                emphasized = true,
-                onClick = {
-                    val mins = minutesText.trim().toIntOrNull() ?: return@BookdockDialogAction
-                    submitting = true
-                    submitError = null
-                    scope.launch {
-                        val result = if (targetSession != null) {
-                            onUpdateSession(targetSession, dateText.trim(), mins)
-                        } else {
-                            onAddTime(dateText.trim(), mins, markFinished)
-                        }
-                        submitting = false
-                        if (result.isSuccess) {
-                            showAddTime = false
-                            editingSession = null
-                        } else {
-                            submitError = result.exceptionOrNull()?.message ?: fallback
-                        }
-                    }
-                },
+        } else {
+            ArchiveTimeFormMode.ArchiveCreate(
+                initialStartFraction = null,
+                onSave = { input, requestId -> onAddTime(input, requestId) },
             )
-            BookdockMenuDivider()
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), enabled = !submitting, onClick = dismiss)
         }
+        ArchiveTimeFormSheet(
+            mode = mode,
+            onDismiss = {
+                showAddTime = false
+                editingSession = null
+            },
+        )
     }
 
     pendingClearScope?.let { scopeValue ->

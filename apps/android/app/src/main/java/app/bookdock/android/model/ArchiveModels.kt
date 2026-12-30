@@ -83,6 +83,10 @@ data class ReadingSession(
     val coverage: List<Pair<Double, Double>> = emptyList(),
     val createdAtMs: Long = System.currentTimeMillis(),
 ) {
+    /** Matches iOS `ArchiveCommands.editTime`: auto sessions and untimed legacy sessions are read-only. */
+    val isEditable: Boolean
+        get() = source != "auto" && (source != "legacy" || endedAt != null)
+
     /**
      * Splits this session into (date, hourOrNull, durationSeconds) buckets using its recorded timezone.
      * Untimed retroactive entries keep their declared date with a null hour.

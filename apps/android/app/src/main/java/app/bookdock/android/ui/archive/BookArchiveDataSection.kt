@@ -351,11 +351,13 @@ internal fun BookArchiveDataSection(
                                                     Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.archive_more_actions),
                                                         Modifier.size(22.dp), tint = colors.inkTertiary)
                                                     BookdockPopupMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                                        BookdockMenuItem(text = stringResource(if (completion != null)
-                                                            R.string.archive_completion_date_title else R.string.resource_edit), onClick = {
-                                                            menu = false
-                                                            if (session != null) onEditSession(session) else editingCompletion = completion
-                                                        })
+                                                        if (completion != null || session?.isEditable == true) {
+                                                            BookdockMenuItem(text = stringResource(if (completion != null)
+                                                                R.string.archive_completion_date_title else R.string.resource_edit), onClick = {
+                                                                menu = false
+                                                                if (session != null) onEditSession(session) else editingCompletion = completion
+                                                            })
+                                                        }
                                                         BookdockMenuItem(text = stringResource(if (completion != null)
                                                             R.string.archive_delete_finish else R.string.action_delete), onClick = {
                                                             menu = false

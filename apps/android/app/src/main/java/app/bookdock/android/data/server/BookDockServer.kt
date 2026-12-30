@@ -73,6 +73,7 @@ sealed class ServerException(message: String) : IOException(message) {
         val httpStatus: Int,
         val code: String?,
         val serverMessage: String?,
+        val details: JSONObject? = null,
     ) : ServerException(serverMessage ?: code ?: "HTTP $httpStatus")
 
     val isUnauthorized: Boolean
@@ -2125,6 +2126,7 @@ class BookDockServer internal constructor(
                     httpStatus = resp.code,
                     code = errObj?.stringOrNull("code"),
                     serverMessage = errObj?.stringOrNull("message"),
+                    details = errObj?.optJSONObject("details"),
                 )
             }
         }
@@ -2538,12 +2540,9 @@ class BookDockServer internal constructor(
 
     suspend fun updateReadingSession(
         sessionId: String,
-        durationSeconds: Int,
-        date: String,
+        input: app.bookdock.android.model.ArchiveTimeInput,
     ) = withContext(Dispatchers.IO) {
-        val body = JSONObject()
-            .put("durationSeconds", durationSeconds)
-            .put("date", date)
+        val body = input.toJsonPayload(includeFinished = false)
         putJson(apiUrl("reading-records", "sessions", sessionId), body.toString())
     }
 
@@ -2600,10 +2599,13 @@ class BookDockServer internal constructor(
             put("timezone", session.timezone)
             if (session.startedAt != null) put("startedAt", session.startedAt) else put("startedAt", JSONObject.NULL)
             if (session.endedAt != null) put("endedAt", session.endedAt)
+            if (session.source == "retroactive" && session.startedAt != null && session.endedAt != null) {
+                put("continuous", true)
+            }
             if (session.startCfi != null) put("startCfi", session.startCfi)
             if (session.endCfi != null) put("endCfi", session.endCfi)
-            if (session.startFraction != null) put("startFraction", session.startFraction)
-            if (session.endFraction != null) put("endFraction", session.endFraction)
+            if (session.startFraction != null) put("startFraction", session.startFraction) else if (session.source == "retroactive") put("startFraction", JSONObject.NULL)
+            if (session.endFraction != null) put("endFraction", session.endFraction) else if (session.source == "retroactive") put("endFraction", JSONObject.NULL)
             if (session.fragments.isNotEmpty()) {
                 put("fragments", JSONArray().apply { session.fragments.forEach { put(it.toJson()) } })
             }

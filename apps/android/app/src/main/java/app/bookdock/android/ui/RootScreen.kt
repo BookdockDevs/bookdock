@@ -468,11 +468,11 @@ fun RootScreen(
                                 errorMessage = state.archiveBookDetailError.takeIf { loaded },
                                 onLoad = { viewModel.loadBookArchive(target, libraryBook) },
                                 onReloadDetail = { viewModel.loadBookArchive(target, libraryBook, force = true) },
-                                onAddTime = { date, mins, finished ->
-                                    if (libraryBook != null) viewModel.addRetroactiveReadingTime(libraryBook, date, mins, finished)
+                                onAddTime = { input, requestId ->
+                                    if (libraryBook != null) viewModel.addRetroactiveReadingTime(libraryBook, input, requestId)
                                     else Result.failure(IllegalStateException("Book not in library"))
                                 },
-                                onUpdateSession = { session, date, mins -> viewModel.updateArchiveSession(target, libraryBook, session, date, mins) },
+                                onUpdateSession = { session, input -> viewModel.updateArchiveSession(target, libraryBook, session, input) },
                                 onDeleteSession = { sessionId ->
                                     if (libraryBook != null) viewModel.deleteArchiveSession(libraryBook, sessionId)
                                     else Result.failure(IllegalStateException("Book not in library"))

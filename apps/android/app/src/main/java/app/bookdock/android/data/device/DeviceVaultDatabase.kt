@@ -15,6 +15,8 @@ import app.bookdock.android.model.decodeCoverageJson
 import app.bookdock.android.model.decodeFragmentsJson
 import app.bookdock.android.model.encodeCoverageJson
 import app.bookdock.android.model.encodeFragmentsJson
+import app.bookdock.android.model.intervalsOverlap
+import app.bookdock.android.model.sessionIntervalFragments
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -637,6 +639,119 @@ class DeviceVaultDatabase private constructor(
 
     fun saveReadingSession(session: ReadingSession) = synchronized(lock) {
         val db = helper.writableDatabase
+        writeReadingSessionRow(db, session)
+    }
+
+    /**
+     * Atomically checks interval overlaps across all local sessions, optionally replaces
+     * same-book overlapping sessions, and saves [session]. Matches server ledger rules.
+     */
+    fun saveReadingSessionWithOverlapCheck(
+        session: ReadingSession,
+        replaceSessionIds: Set<String> = emptySet(),
+        excludeSessionId: String? = null,
+        completion: ReadingCompletion? = null,
+    ) = synchronized(lock) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val existing = listReadingSessionsLocked(db)
+            if (excludeSessionId == null && existing.any { it.id == session.id }) {
+                db.setTransactionSuccessful()
+                return@synchronized
+            }
+            val newFragments = sessionIntervalFragments(session)
+            if (newFragments.isNotEmpty()) {
+                val overlapping = existing.filter { row ->
+                    row.id != excludeSessionId &&
+                        row.id != session.id &&
+                        intervalsOverlap(sessionIntervalFragments(row), newFragments)
+                }
+                if (replaceSessionIds.isNotEmpty()) {
+                    for (replaceId in replaceSessionIds) {
+                        val match = existing.firstOrNull { it.id == replaceId && it.bookId == session.bookId }
+                        if (match == null || !intervalsOverlap(sessionIntervalFragments(match), newFragments)) {
+                            throw app.bookdock.android.model.ArchiveTimeConflictException(
+                                app.bookdock.android.model.ReadingRecordConflictDetails(
+                                    conflictingSessionIds = emptyList(),
+                                    hasUnreplaceableConflicts = true,
+                                ),
+                            )
+                        }
+                    }
+                }
+                val remainingConflicts = overlapping.filterNot { it.id in replaceSessionIds }
+                if (remainingConflicts.isNotEmpty()) {
+                    val hasUnreplaceable = remainingConflicts.any { it.bookId != session.bookId }
+                    throw app.bookdock.android.model.ArchiveTimeConflictException(
+                        app.bookdock.android.model.ReadingRecordConflictDetails(
+                            conflictingSessionIds = if (hasUnreplaceable) emptyList() else remainingConflicts.map { it.id },
+                            hasUnreplaceableConflicts = hasUnreplaceable,
+                        ),
+                    )
+                }
+                for (replaceId in replaceSessionIds) {
+                    db.delete(
+                        "device_reading_sessions",
+                        "book_id = ? AND id = ?",
+                        arrayOf(session.bookId, replaceId),
+                    )
+                }
+            }
+            writeReadingSessionRow(db, session)
+            if (completion != null) {
+                val values = ContentValues().apply {
+                    put("book_id", completion.bookId)
+                    put("id", completion.id)
+                    put("completed_at", completion.completedAt)
+                    put("created_at", completion.createdAt)
+                }
+                db.insertWithOnConflict(
+                    "device_reading_completions",
+                    null,
+                    values,
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun listReadingSessionsLocked(db: SQLiteDatabase): List<ReadingSession> {
+        val result = mutableListOf<ReadingSession>()
+        db.rawQuery(
+            "SELECT book_id, id, source, date, started_at, ended_at, duration_seconds, timezone, revision_id, start_cfi, end_cfi, start_fraction, end_fraction, fragments_json, coverage_json, created_at FROM device_reading_sessions",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                result.add(
+                    ReadingSession(
+                        bookId = cursor.getString(0),
+                        id = cursor.getString(1),
+                        source = cursor.getString(2),
+                        date = cursor.getString(3),
+                        startedAt = if (cursor.isNull(4)) null else cursor.getLong(4),
+                        endedAt = if (cursor.isNull(5)) null else cursor.getLong(5),
+                        durationSeconds = cursor.getInt(6),
+                        timezone = cursor.getString(7),
+                        revisionId = if (cursor.isNull(8)) null else cursor.getString(8),
+                        startCfi = if (cursor.isNull(9)) null else cursor.getString(9),
+                        endCfi = if (cursor.isNull(10)) null else cursor.getString(10),
+                        startFraction = if (cursor.isNull(11)) null else cursor.getDouble(11),
+                        endFraction = if (cursor.isNull(12)) null else cursor.getDouble(12),
+                        fragments = decodeFragmentsJson(if (cursor.isNull(13)) null else cursor.getString(13)),
+                        coverage = decodeCoverageJson(if (cursor.isNull(14)) null else cursor.getString(14)),
+                        createdAtMs = cursor.getLong(15),
+                    ),
+                )
+            }
+        }
+        return result
+    }
+
+    private fun writeReadingSessionRow(db: SQLiteDatabase, session: ReadingSession) {
         val values = ContentValues().apply {
             put("book_id", session.bookId)
             put("id", session.id)

@@ -5592,33 +5592,30 @@ class AppViewModel(context: Context) {
         target: app.bookdock.android.model.BookArchiveTarget,
         libraryBook: LibraryBookItem?,
         session: app.bookdock.android.model.ReadingSession,
-        date: String,
-        durationMinutes: Int,
+        input: app.bookdock.android.model.ArchiveTimeInput,
     ): Result<Unit> = try {
         check(_state.value.archiveOwner == target)
-        val safeSec = (durationMinutes * 60).coerceIn(60, 24 * 3600)
+        require(session.isEditable)
+        require(input.validate())
         if (target.isDevice) {
             withContext(Dispatchers.IO) {
-                val updated = if (session.startedAt != null) {
-                    val zone = runCatching { java.time.ZoneId.of(session.timezone) }.getOrDefault(java.time.ZoneId.systemDefault())
-                    val oldZdt = java.time.Instant.ofEpochMilli(session.startedAt).atZone(zone)
-                    val newStartMs = java.time.LocalDate.parse(date).atTime(oldZdt.toLocalTime()).atZone(zone).toInstant().toEpochMilli()
-                    val newEndMs = newStartMs + safeSec * 1000L
-                    session.copy(
-                        date = date,
-                        durationSeconds = safeSec,
-                        startedAt = newStartMs,
-                        endedAt = newEndMs,
-                        fragments = listOf(app.bookdock.android.model.ReadingTimeFragment(newStartMs, newEndMs)),
-                    )
-                } else {
-                    session.copy(date = date, durationSeconds = safeSec, fragments = emptyList(), endedAt = null)
-                }
-                vault.saveReadingSession(updated)
+                val updated = input.toSession(
+                    id = session.id,
+                    bookId = session.bookId,
+                    revisionId = session.revisionId,
+                    source = session.source,
+                    startCfi = session.startCfi,
+                    endCfi = session.endCfi,
+                    createdAtMs = session.createdAtMs,
+                )
+                vault.saveReadingSessionWithOverlapCheck(
+                    session = updated,
+                    excludeSessionId = session.id,
+                )
             }
         } else {
             val server = activeServer ?: throw IllegalStateException(localizedContext.getString(R.string.archive_load_failed))
-            server.updateReadingSession(session.id, safeSec, date)
+            server.updateReadingSession(session.id, input)
         }
         loadArchiveDataDetail(target, libraryBook)
         refreshArchive()
@@ -5711,57 +5708,64 @@ class AppViewModel(context: Context) {
 
     suspend fun addRetroactiveReadingTime(
         item: LibraryBookItem,
-        date: String,
-        durationMinutes: Int,
-        finished: Boolean,
+        input: app.bookdock.android.model.ArchiveTimeInput,
+        requestId: String = java.util.UUID.randomUUID().toString(),
     ): Result<Unit> {
-        val durationSeconds = durationMinutes.coerceIn(1, 1440) * 60
-        val session = app.bookdock.android.model.ReadingSession(
-            id = java.util.UUID.randomUUID().toString(),
-            bookId = when (item) {
-                is LibraryBookItem.Device -> item.book.id
-                is LibraryBookItem.Server -> item.book.id
-            },
-            source = "retroactive",
-            date = date,
-            durationSeconds = durationSeconds,
-            timezone = java.time.ZoneId.systemDefault().id,
-            revisionId = when (item) {
-                is LibraryBookItem.Device -> item.book.contentRevision
-                is LibraryBookItem.Server -> item.book.revisionId
-            },
-        )
         return try {
+            require(input.validate())
+            val session = input.toSession(
+                id = requestId,
+                bookId = when (item) {
+                    is LibraryBookItem.Device -> item.book.id
+                    is LibraryBookItem.Server -> item.book.id
+                },
+                revisionId = when (item) {
+                    is LibraryBookItem.Device -> item.book.contentRevision
+                    is LibraryBookItem.Server -> item.book.revisionId
+                },
+                source = "retroactive",
+            )
             when (item) {
                 is LibraryBookItem.Device -> withContext(Dispatchers.IO) {
-                    vault.saveReadingSession(session)
-                    if (finished) {
-                        val completedAt = runCatching {
-                            java.time.LocalDate.parse(date)
-                                .atStartOfDay(java.time.ZoneId.systemDefault())
+                    val completion = if (input.finished) {
+                        val completedAt = session.endedAt ?: runCatching {
+                            java.time.LocalDate.parse(input.date)
+                                .atStartOfDay(java.time.ZoneId.of(input.timezone))
                                 .plusHours(12)
                                 .toInstant()
                                 .toEpochMilli()
                         }.getOrDefault(System.currentTimeMillis())
-                        vault.saveReadingCompletion(
-                            app.bookdock.android.model.ReadingCompletion(
-                                id = java.util.UUID.randomUUID().toString(),
-                                bookId = item.book.id,
-                                completedAt = completedAt,
-                            ),
+                        app.bookdock.android.model.ReadingCompletion(
+                            id = java.util.UUID.randomUUID().toString(),
+                            bookId = item.book.id,
+                            completedAt = completedAt,
                         )
+                    } else {
+                        null
                     }
+                    vault.saveReadingSessionWithOverlapCheck(
+                        session = session,
+                        replaceSessionIds = input.replaceSessionIds.toSet(),
+                        completion = completion,
+                    )
                 }
                 is LibraryBookItem.Server -> {
                     val server = activeServer ?: return Result.failure(ServerException.InvalidAddress())
                     val account = _state.value.connectedAccount ?: return Result.failure(ServerException.InvalidAddress())
-                    server.addReadingSession(session, expectedUserId = account.userId, finished = finished)
+                    server.addReadingSession(
+                        session = session,
+                        expectedUserId = account.userId,
+                        finished = input.finished,
+                        replaceSessionIds = input.replaceSessionIds,
+                    )
                 }
             }
-            if (finished) setReadStatus(item, app.bookdock.android.model.ReaderReadStatus.FINISHED)
+            if (input.finished) setReadStatus(item, app.bookdock.android.model.ReaderReadStatus.FINISHED)
             _state.value.archiveOwner?.takeIf { it.stableId == item.stableId }?.let { loadArchiveDataDetail(it, item) }
             refreshArchive()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
