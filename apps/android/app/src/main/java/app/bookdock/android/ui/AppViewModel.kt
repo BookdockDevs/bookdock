@@ -1133,6 +1133,30 @@ class AppViewModel(context: Context) {
             ),
         )
     }
+    val readerAiStore by lazy {
+        val sp = appContext.getSharedPreferences("bookdock_reader_ai", android.content.Context.MODE_PRIVATE)
+        val kv = object : app.bookdock.android.data.device.AiKeyValueStore {
+            override fun getString(key: String): String? = sp.getString(key, null)
+            override fun putString(key: String, value: String?) {
+                sp.edit().apply {
+                    if (value == null) remove(key) else putString(key, value)
+                }.apply()
+            }
+            override fun getLong(key: String): Long? =
+                if (sp.contains(key)) sp.getLong(key, 0L) else null
+            override fun putLong(key: String, value: Long?) {
+                sp.edit().apply {
+                    if (value == null) remove(key) else putLong(key, value)
+                }.apply()
+            }
+        }
+        app.bookdock.android.data.device.ReaderAiStore(
+            directory = appContext.filesDir,
+            provider = app.bookdock.android.data.device.DeviceAiProvider(metadataSecretStore),
+            kvStore = kv,
+            jsEngine = app.bookdock.android.data.device.NativeAiJsBridge(appContext),
+        )
+    }
     val deviceHistoryImport = app.bookdock.android.data.device.DeviceHistoryImport(
         app.bookdock.android.data.device.DeviceHistoryImport.defaultFile(appContext.filesDir),
     )
@@ -4045,6 +4069,7 @@ class AppViewModel(context: Context) {
         _state.value.connectedAccount?.let { account ->
             metadataSecrets.clearAccount(account)
             deviceTtsStore.clearPersonalServices(account)
+            runCatching { readerAiStore.clearPersonalConnections(account) }
             scope.launch(Dispatchers.IO) { archiveHomeStore.clear(account) }
         }
         val oldServer = activeServer
@@ -4082,6 +4107,7 @@ class AppViewModel(context: Context) {
         oldServer?.account?.let {
             metadataSecrets.clearAccount(it)
             deviceTtsStore.clearPersonalServices(it)
+            runCatching { readerAiStore.clearPersonalConnections(it) }
         }
         answerUploadConfirmation(false)
         activeServer = null
@@ -4207,6 +4233,7 @@ class AppViewModel(context: Context) {
             activeServer?.account?.let {
                 metadataSecrets.clearAccount(it)
                 deviceTtsStore.clearPersonalServices(it)
+                runCatching { readerAiStore.clearPersonalConnections(it) }
             }
             activeServer?.invalidateMetadataLookupCaches(discard = true)
             cancelReaderReads()

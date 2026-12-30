@@ -396,6 +396,32 @@ class PublicationWebView(
                         if (data.has("text") && !data.isNull("text")) result.complete(data.getString("text"))
                         else result.completeExceptionally(IllegalStateException("Note export could not be formatted"))
                     }
+                    "ai-context-result" -> {
+                        val requestId = data.optLong("requestId")
+                        val waiter = aiContextRequests.remove(requestId) ?: return@addWebMessageListener
+                        val err = data.optString("error", "")
+                        if (err.isNotEmpty()) waiter.completeExceptionally(IllegalStateException(err))
+                        else waiter.complete(data.optJSONObject("result") ?: JSONObject())
+                    }
+                    "ai-attachment-result" -> {
+                        val requestId = data.optLong("requestId")
+                        val waiter = aiAttachmentRequests.remove(requestId) ?: return@addWebMessageListener
+                        val err = data.optString("error", "")
+                        if (err.isNotEmpty()) waiter.completeExceptionally(IllegalStateException(err))
+                        else waiter.complete(data.optString("text", ""))
+                    }
+                    "ai-tool-result" -> {
+                        val requestId = data.optLong("requestId")
+                        val waiter = aiToolRequests.remove(requestId) ?: return@addWebMessageListener
+                        val err = data.optString("error", "")
+                        if (err.isNotEmpty()) waiter.completeExceptionally(IllegalStateException(err))
+                        else waiter.complete(data.optString("result", "{}"))
+                    }
+                    "ai-citation-jump-result" -> {
+                        val requestId = data.optLong("requestId")
+                        val waiter = aiJumpRequests.remove(requestId) ?: return@addWebMessageListener
+                        waiter.complete(data.optBoolean("ok", false))
+                    }
                     "start" -> {
                         ViewCompat.getRootWindowInsets(this@PublicationWebView)?.let(::updatePublicationInsets)
                         reply.postMessage(buildStartPayload().toString())
@@ -1151,6 +1177,80 @@ class PublicationWebView(
 
     private var nextNotesExportRequest = 0L
     private var notesExportRequest: Pair<Long, CompletableDeferred<String>>? = null
+
+    private var nextAiRequest = 0L
+    private val aiContextRequests = mutableMapOf<Long, CompletableDeferred<JSONObject>>()
+    private val aiAttachmentRequests = mutableMapOf<Long, CompletableDeferred<String>>()
+    private val aiToolRequests = mutableMapOf<Long, CompletableDeferred<String>>()
+    private val aiJumpRequests = mutableMapOf<Long, CompletableDeferred<Boolean>>()
+
+    suspend fun aiContext(cfi: String?, includeChapter: Boolean): JSONObject {
+        val requestId = ++nextAiRequest
+        val result = CompletableDeferred<JSONObject>()
+        aiContextRequests[requestId] = result
+        try {
+            val cfiArg = if (cfi.isNullOrBlank()) "null" else JSONObject.quote(cfi)
+            evaluateJavascript("window.bookdockReader?.aiContext($requestId, $cfiArg, $includeChapter)", null)
+            return withTimeout(15_000L) { result.await() }
+        } finally {
+            aiContextRequests.remove(requestId)
+        }
+    }
+
+    suspend fun aiAttachment(href: String, nextHref: String): String {
+        val requestId = ++nextAiRequest
+        val result = CompletableDeferred<String>()
+        aiAttachmentRequests[requestId] = result
+        try {
+            evaluateJavascript(
+                "window.bookdockReader?.aiAttachment($requestId, ${JSONObject.quote(href)}, ${JSONObject.quote(nextHref)})",
+                null,
+            )
+            return withTimeout(30_000L) { result.await() }
+        } finally {
+            aiAttachmentRequests.remove(requestId)
+        }
+    }
+
+    suspend fun aiBookTool(name: String, arguments: JSONObject, readingScope: String): String {
+        val requestId = ++nextAiRequest
+        val toolId = "ai-tool-$requestId"
+        val result = CompletableDeferred<String>()
+        aiToolRequests[requestId] = result
+        result.invokeOnCompletion { cause ->
+            if (cause != null) {
+                evaluateJavascript("window.bookdockReader?.cancelAiRead(${JSONObject.quote(toolId)})", null)
+            }
+        }
+        try {
+            val payload = JSONObject()
+                .put("id", toolId)
+                .put("name", name)
+                .put("arguments", arguments)
+                .put("readingScope", readingScope)
+            evaluateJavascript("window.bookdockReader?.aiBookTool($requestId, $payload)", null)
+            return withTimeout(120_000L) { result.await() }
+        } finally {
+            aiToolRequests.remove(requestId)
+        }
+    }
+
+    suspend fun jumpToCitation(cfi: String?, href: String?, chapterIndex: Int, quote: String?): Boolean {
+        val requestId = ++nextAiRequest
+        val result = CompletableDeferred<Boolean>()
+        aiJumpRequests[requestId] = result
+        try {
+            val payload = JSONObject()
+                .put("cfi", cfi ?: JSONObject.NULL)
+                .put("href", href ?: JSONObject.NULL)
+                .put("chapterIndex", chapterIndex)
+                .put("quote", quote ?: JSONObject.NULL)
+            evaluateJavascript("window.bookdockReader?.jumpToCitation($requestId, $payload)", null)
+            return withTimeout(15_000L) { result.await() }
+        } finally {
+            aiJumpRequests.remove(requestId)
+        }
+    }
 
     suspend fun formatNotesExport(payload: JSONObject, format: String, language: String): String {
         val requestId = ++nextNotesExportRequest

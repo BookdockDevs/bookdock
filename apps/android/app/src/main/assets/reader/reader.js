@@ -15,9 +15,11 @@ import {
   createExcerptBuilder,
   createHistoryAutoHide,
   createJumpHistory,
+  createPublicationKnowledge,
   createReaderAppearance,
   createTextCache,
   defaultBookmarkTitle,
+  executeLocalAiTool,
   findCurrentBookmark,
   findMatches,
   findUniqueQuoteRange,
@@ -63,6 +65,7 @@ let archive = null
 let activeBook = null
 let appearanceController = null
 let autoReading = null
+const aiReads = new Map()
 let autoPreferences = null
 let prefetchActive = true
 let gestureAt = -Infinity
@@ -2051,9 +2054,153 @@ globalThis.bookdockReader = {
     }
     if (focusedIdeaMark) await view.addAnnotation?.(focusedIdeaMark)?.catch?.(() => {})
   },
+  aiContext(requestId, cfi, includeChapter) {
+    try {
+      const position = cfi ? view.resolveCFI(cfi) : { index: view.renderer?.primaryIndex }
+      const index = Number.isInteger(position?.index) ? position.index : -1
+      const doc = (view.renderer?.getContents?.() ?? []).find(item => item.index === index)?.doc
+      const range = doc && position?.anchor?.(doc)
+      const node = range?.startContainer
+      const element = node?.nodeType === 1 ? node : node?.parentElement
+      const paragraph = element?.closest?.('p, li, blockquote, pre, h1, h2, h3, h4, h5, h6')?.textContent
+      const text = includeChapter ? doc?.body?.innerText?.trim().slice(0, 72_000) : null
+      const sectionId = activeBook?.sections?.[index]?.id
+      send('ai-context-result', {
+        requestId,
+        result: {
+          index,
+          title: index >= 0 ? (view.getProgressOf?.(index)?.tocItem?.label?.slice(0, 240) ?? null) : null,
+          href: typeof sectionId === 'string' ? sectionId : null,
+          paragraph: paragraph?.trim().slice(0, 8_000) ?? null,
+          text: text ?? null,
+        },
+      })
+    } catch (error) {
+      send('ai-context-result', { requestId, error: error?.message || String(error) })
+    }
+  },
+  async aiAttachment(requestId, href, nextHref) {
+    try {
+      const book = activeBook
+      if (!book?.sections) throw new Error('Unavailable book')
+      const location = book.resolveHref?.(href)
+      const index = location?.index ?? book.sections.findIndex(section => section.id === href)
+      const section = book.sections[index]
+      if (!section?.createDocument || section.linear === 'no') throw new Error('Unavailable attachment')
+      const doc = await section.createDocument()
+      const range = doc.createRange()
+      range.selectNodeContents(doc.body)
+      if (typeof href === 'string' && href.includes('#')) {
+        const start = location?.anchor?.(doc)
+        if (!start || !doc.body.contains(start)) throw new Error('Missing chapter anchor')
+        if (start !== doc.body) range.setStartBefore(start)
+      }
+      const next = nextHref && book.resolveHref?.(nextHref)
+      if (next?.index === index && typeof nextHref === 'string' && nextHref.includes('#')) {
+        const end = next.anchor?.(doc)
+        if (end && range.intersectsNode(end) && end !== doc.body) range.setEndBefore(end)
+      }
+      const text = range.toString().trim()
+      if (!text || text.length > 100_000) throw new Error('Invalid chapter attachment')
+      send('ai-attachment-result', { requestId, text })
+    } catch (error) {
+      send('ai-attachment-result', { requestId, error: error?.message || String(error) })
+    }
+  },
+  cancelAiRead(id) {
+    aiReads.get(id)?.abort()
+  },
+  async aiBookTool(requestId, payload = {}) {
+    const { id, name, arguments: args, readingScope } = payload
+    const controller = new AbortController()
+    const { signal } = controller
+    aiReads.set(id, controller)
+    try {
+      const book = activeBook
+      if (!book?.sections) throw new Error('Unavailable book')
+      const index = view.renderer?.primaryIndex
+      const max = readingScope === 'full_book' ? book.sections.length - 1 : (Number.isInteger(index) ? index : -1)
+      const chapters = book.sections.flatMap((section, idx) =>
+        idx <= max && section.id && section.linear !== 'no' && section.createDocument
+          ? [{ index: idx, id: String(section.id), href: String(section.id), title: String(view.getProgressOf?.(idx)?.tocItem?.label ?? section.id).slice(0, 240) }]
+          : [])
+      const source = createPublicationKnowledge(
+        'native',
+        async () => chapters,
+        async idx => {
+          signal.throwIfAborted()
+          const chapter = chapters.find(item => item.index === idx)
+          if (!chapter) throw new Error('Unavailable chapter')
+          const doc = await book.sections[idx].createDocument()
+          signal.throwIfAborted()
+          const text = doc?.body?.innerText?.trim()
+          if (!text) throw new Error('Unavailable chapter text')
+          return { chapter, text }
+        },
+        async () => ({ readingScope, minChapterIndex: 0, maxChapterIndex: max, currentChapterIndex: index }),
+      )
+      await source.getContext(readingScope, signal)
+      const result = await executeLocalAiTool(source, { id, name, arguments: JSON.stringify(args ?? {}) }, signal)
+      send('ai-tool-result', { requestId, result: JSON.stringify(result) })
+    } catch (error) {
+      send('ai-tool-result', { requestId, error: error?.message || String(error) })
+    } finally {
+      aiReads.delete(id)
+    }
+  },
+  async jumpToCitation(requestId, payload = {}) {
+    const { cfi, href, chapterIndex, quote } = payload
+    try {
+      const book = activeBook
+      let target = cfi && cfi !== 'none' ? cfi : undefined
+      if (!target && href && book?.sections?.some(section => section.id === href || String(href).startsWith(section.id + '#'))) {
+        target = href
+      }
+      if (!target && Number.isInteger(chapterIndex) && book?.sections?.[chapterIndex]?.id) {
+        target = book.sections[chapterIndex].id
+      }
+      if (!target) {
+        send('ai-citation-jump-result', { requestId, ok: false })
+        return
+      }
+      const ok = await navigate(target, async () => {
+        await view.goTo(target)
+        if (quote && quote.trim()) {
+          const content = (view.renderer?.getContents?.() ?? []).find(v => v?.doc)
+          if (content?.doc) {
+            const needle = quote.trim().slice(0, 120)
+            const walker = content.doc.createTreeWalker(content.doc.body, NodeFilter.SHOW_TEXT)
+            let node
+            while ((node = walker.nextNode())) {
+              const idx = (node.nodeValue ?? '').indexOf(needle)
+              if (idx >= 0) {
+                const range = content.doc.createRange()
+                range.setStart(node, idx)
+                range.setEnd(node, Math.min(node.nodeValue.length, idx + needle.length))
+                const sel = content.doc.getSelection?.()
+                if (sel) {
+                  sel.removeAllRanges()
+                  sel.addRange(range)
+                  setTimeout(() => { try { sel.removeAllRanges() } catch {} }, 2200)
+                }
+                try { node.parentElement?.scrollIntoView?.({ block: 'center', behavior: 'smooth' }) } catch {}
+                break
+              }
+            }
+          }
+        }
+        return true
+      })
+      send('ai-citation-jump-result', { requestId, ok: Boolean(ok) })
+    } catch {
+      send('ai-citation-jump-result', { requestId, ok: false })
+    }
+  },
 }
 
 window.addEventListener('pagehide', () => {
+  for (const controller of aiReads.values()) controller.abort()
+  aiReads.clear()
   if (speechActive) stopSpeech(false)
   autoReading?.dispose()
   historyAutoHide.dispose?.()

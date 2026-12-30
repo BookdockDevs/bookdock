@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FindReplace
@@ -98,6 +99,7 @@ fun ReaderSelectionToolbar(
     onSpeak: (() -> Unit)? = null,
     onShare: () -> Unit,
     onSearch: () -> Unit,
+    onAi: (() -> Unit)? = null,
     onReplace: (() -> Unit)? = null,
     onDelete: (() -> Unit)?,
     modifier: Modifier = Modifier,
@@ -198,6 +200,7 @@ fun ReaderSelectionToolbar(
                     onTranslate = onTranslate,
                     onShare = onShare,
                     onSearch = onSearch,
+                    onAi = onAi,
                     onReplace = onReplace,
                     onDelete = onDelete,
                 )
@@ -258,6 +261,7 @@ fun ReaderSelectionToolbar(
                     onTranslate = onTranslate,
                     onShare = onShare,
                     onSearch = onSearch,
+                    onAi = onAi,
                     onReplace = onReplace,
                     onDelete = onDelete,
                 )
@@ -279,6 +283,7 @@ private fun SelectionActionBubble(
     onSpeak: (() -> Unit)? = null,
     onShare: () -> Unit,
     onSearch: () -> Unit,
+    onAi: (() -> Unit)? = null,
     onReplace: (() -> Unit)? = null,
     onDelete: (() -> Unit)?,
 ) {
@@ -360,6 +365,13 @@ private fun SelectionActionBubble(
                             icon = Icons.Outlined.Search,
                             label = stringResource(R.string.action_search),
                             onClick = onSearch,
+                        )
+                    }
+                    app.bookdock.android.model.ReaderSelectionAction.AI -> if (onAi != null) {
+                        SelectionActionItem(
+                            icon = Icons.Outlined.AutoAwesome,
+                            label = stringResource(R.string.reader_toolbar_sel_ai),
+                            onClick = onAi,
                         )
                     }
                     app.bookdock.android.model.ReaderSelectionAction.REPLACE -> if (onReplace != null) {

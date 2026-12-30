@@ -2,6 +2,8 @@
 
 A connection supplies credentials and a provider endpoint. A model selects a destination on that connection. A conversation owns its reading scope and execution history, while each new turn may select a different accessible model destination. Historical messages retain the model and destination used for their own generation; changing the selection never rewrites those messages.
 
+Native readers retain the account scope of a conversation independently of its current connection. Removing a synced connection or switching models cannot make account history device-wide. Legacy conversations with an unknown owner stay on disk and are hidden. Reopening a conversation uses its bound destination until the user selects another one. Explicit chapter attachments carry the selected text for every destination.
+
 [Architecture](../architecture.md) · [Developer guide](../README.md)
 
 ## Connections and resource preferences

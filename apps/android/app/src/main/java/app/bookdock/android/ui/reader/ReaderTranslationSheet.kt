@@ -93,6 +93,7 @@ data class ReaderTranslationHost(
     val prefs: DevicePreferences,
     val serverProvider: () -> BookDockServer?,
     val account: ServerAccount?,
+    val aiStore: app.bookdock.android.data.device.ReaderAiStore? = null,
 )
 
 private object SystemTranslationLauncher {
@@ -190,6 +191,17 @@ fun ReaderTranslationSheet(
         var lang = TranslationLanguage.fromStoredCode(host.prefs.loadTranslationTargetLang())
             ?: TranslationLanguage.SIMPLIFIED_CHINESE
         val list = mutableListOf<TranslationEngineChoice>(TranslationEngineChoice.System)
+        runCatching { host.aiStore?.deviceOptions(host.account) }.getOrNull()?.forEach { opt ->
+            val dest = opt.destination as? app.bookdock.android.model.ReaderAiDestination.Device ?: return@forEach
+            list += TranslationEngineChoice.Device(
+                connectionId = dest.connectionId,
+                deviceModelId = dest.modelId,
+                destinationId = dest.destinationId,
+                label = opt.name,
+                upstreamModelId = dest.upstreamId,
+                connectionName = opt.connectionName,
+            )
+        }
         var selected: TranslationEngineChoice? = list.firstOrNull { it.id == savedId }
         var loadedAccount: ServerAccount? = null
         val cachedStatus = server?.cachedAIStatus
@@ -337,7 +349,25 @@ fun ReaderTranslationSheet(
                         }
                     }
                     is TranslationEngineChoice.Device -> {
-                        throw ReaderServiceException.Unavailable()
+                        val aiStore = host.aiStore ?: throw ReaderServiceException.Unavailable()
+                        val conn = aiStore.deviceConfiguration().connections.firstOrNull {
+                            it.id == engine.connectionId && it.destination == engine.destinationId
+                        } ?: throw ReaderServiceException.Unavailable()
+                        val upstream = engine.upstreamModelId ?: throw ReaderServiceException.Unavailable()
+                        val result = aiStore.provider.streamTranslation(
+                            connection = conn,
+                            model = upstream,
+                            text = sourceText,
+                            targetLangLabel = targetLang.label,
+                            onUpdate = { partial ->
+                                if (attemptNonce == thisAttempt) {
+                                    translatedText = partial
+                                }
+                            },
+                        )
+                        if (attemptNonce == thisAttempt) {
+                            translatedText = result
+                        }
                     }
                     TranslationEngineChoice.System -> Unit
                 }
@@ -361,7 +391,18 @@ fun ReaderTranslationSheet(
 
     fun applyInstanceOptions(status: InstanceAIStatus, prefs: TranslationPreferences?, account: ServerAccount) {
         val savedId = host.prefs.loadTranslationEngineId()
-        val list = listOf<TranslationEngineChoice>(TranslationEngineChoice.System) + buildInstanceEngines(status)
+        val deviceEngines = runCatching { host.aiStore?.deviceOptions(host.account) }.getOrNull()?.mapNotNull { opt ->
+            val dest = opt.destination as? app.bookdock.android.model.ReaderAiDestination.Device ?: return@mapNotNull null
+            TranslationEngineChoice.Device(
+                connectionId = dest.connectionId,
+                deviceModelId = dest.modelId,
+                destinationId = dest.destinationId,
+                label = opt.name,
+                upstreamModelId = dest.upstreamId,
+                connectionName = opt.connectionName,
+            )
+        }.orEmpty()
+        val list = listOf<TranslationEngineChoice>(TranslationEngineChoice.System) + deviceEngines + buildInstanceEngines(status)
         loadedAccount = account
         engines = list
 

@@ -457,8 +457,8 @@ extension ReadingScreen {
         let local = try publication.content.isDeviceAIContent || (ReaderAI.shared.conversations(
             content: publication.content, account: server?.account
         ).first { $0.id == conversationID })?.destination.source == .device
-        var context = try await controls.aiContext(selection: selection, includeChapter: includeChapter && !local)
-        if local && !chapterIndices.isEmpty {
+        var context = try await controls.aiContext(selection: selection, includeChapter: includeChapter && !local && chapterIndices.count == 1)
+        if !chapterIndices.isEmpty && context.chapterReferences?.isEmpty != false {
             guard chapterIndices.count <= 32 else { throw ReaderServiceError.invalidInput }
             var refs: [ReaderAIContext.ChapterReference] = []
             var size = context.selection.utf16.count + (context.paragraph?.utf16.count ?? 0)
@@ -469,20 +469,6 @@ extension ReadingScreen {
                 refs.append(reference)
             }
             context = context.withChapterReferences(refs)
-        } else if !chapterIndices.isEmpty && context.chapterReferences?.isEmpty != false {
-            let refs = chapterIndices.compactMap { idx -> ReaderAIContext.ChapterReference? in
-                guard controls.chapters.indices.contains(idx) else { return nil }
-                let chapter = controls.chapters[idx]
-                return ReaderAIContext.ChapterReference(
-                    chapterIndex: idx,
-                    chapterTitle: chapter.title,
-                    text: "",
-                    chapterHref: chapter.href
-                )
-            }
-            if !refs.isEmpty {
-                context = context.withChapterReferences(refs)
-            }
         }
         guard readerVisible, !Task.isCancelled else { throw CancellationError() }
         return try await ReaderAI.shared.send(conversationID: conversationID, content: publication.content,

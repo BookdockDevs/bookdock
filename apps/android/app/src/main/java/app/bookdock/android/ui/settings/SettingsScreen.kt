@@ -75,6 +75,7 @@ fun SettingsScreen(
     onOpenStorageManagement: () -> Unit = {},
     onOpenThirdPartyServices: () -> Unit = {},
     onOpenTts: () -> Unit = {},
+    onOpenAi: () -> Unit = {},
     onOpenDictionaries: () -> Unit = {},
     onOpenTocRules: () -> Unit = {},
     onOpenReplacements: () -> Unit = {},
@@ -540,6 +541,28 @@ fun SettingsScreen(
             ) {
                 Text(
                     text = stringResource(R.string.speech_title),
+                    fontSize = 14.5.sp,
+                    color = colors.ink,
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = colors.inkTertiary,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            BookdockInsetDivider(startIndent = 14.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clickable(role = Role.Button, onClick = onOpenAi)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.ai_title),
                     fontSize = 14.5.sp,
                     color = colors.ink,
                 )

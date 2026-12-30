@@ -59,9 +59,10 @@ struct ReaderAIConversation: Codable, Identifiable {
     var pending: ReaderAIPending?
     var acknowledgement: String?
     var serverBacked: Bool = false
+    var ownerScope: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, scopeKey, destination, title, modelName, messages, serverThreadID, updatedAt, settings, pending, acknowledgement, serverBacked
+        case id, scopeKey, destination, title, modelName, messages, serverThreadID, updatedAt, settings, pending, acknowledgement, serverBacked, ownerScope
     }
 
     init(id: String, scopeKey: String, destination: ReaderAIDestination, title: String? = nil,
@@ -95,6 +96,7 @@ struct ReaderAIConversation: Codable, Identifiable {
         settings = try c.decodeIfPresent(InstanceAIConversationSettings.self, forKey: .settings)
         pending = try c.decodeIfPresent(ReaderAIPending.self, forKey: .pending)
         acknowledgement = try c.decodeIfPresent(String.self, forKey: .acknowledgement)
+        ownerScope = try c.decodeIfPresent(String.self, forKey: .ownerScope)
         serverBacked = try c.decodeIfPresent(Bool.self, forKey: .serverBacked) ?? false
     }
 
@@ -378,9 +380,26 @@ final class ReaderAI {
         }
     }
 
+    // Resolve legacy owners while the original connection still exists.
+    private func bindOwners(_ state: inout State) {
+        for index in state.conversations.indices {
+            let conversation = state.conversations[index]
+            guard conversation.ownerScope == nil || conversation.ownerScope == "device" else { continue }
+            switch conversation.destination {
+            case let .instance(account, _, _):
+                state.conversations[index].ownerScope = Self.accountScope(account)
+            case let .device(id, _, _, _):
+                guard let connection = state.connections.first(where: { $0.id == id }) else { continue }
+                state.conversations[index].ownerScope = connection.accountScope ?? "device"
+            }
+        }
+    }
+
     private func update(_ edit: (inout State) throws -> Void) throws {
         var state = try read()
+        bindOwners(&state)
         try edit(&state)
+        bindOwners(&state)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(state).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
@@ -640,6 +659,7 @@ final class ReaderAI {
     }
 
     func ensureConversation(_ conversation: ReaderAIConversation, option: ReaderAIOption) throws -> ReaderAIConversation {
+        guard option.destination == conversation.destination else { throw ReaderServiceError.unavailable }
         var resolved: ReaderAIConversation?
         try update { state in
             if let index = state.conversations.firstIndex(where: { existing in
@@ -695,10 +715,13 @@ final class ReaderAI {
         let state = try read()
         return state.conversations.reversed().filter { conversation in
             guard conversation.scopeKey == content.readerAIKey else { return false }
+            if let owner = conversation.ownerScope, owner != "device", owner != scope { return false }
             if case let .instance(bound, _, _) = conversation.destination { return bound == account }
             if case let .device(connectionID, _, _, _) = conversation.destination {
-                let connectionScope = state.connections.first { $0.id == connectionID }?.accountScope
-                return connectionScope == nil || connectionScope == scope
+                guard let connection = state.connections.first(where: { $0.id == connectionID }) else {
+                    return conversation.ownerScope != nil
+                }
+                return connection.accountScope == nil || connection.accountScope == scope
             }
             return true
         }
@@ -1011,11 +1034,23 @@ final class ReaderAI {
         updated.destination = option.destination
         updated.modelName = option.name
         if sourceChanged { updated.serverThreadID = nil; updated.serverBacked = false }
-        try changeConversation(conversation.id) { local in
-            guard local.pending == nil else { throw ReaderServiceError.busy }
-            local.destination = option.destination
-            local.modelName = option.name
-            if sourceChanged { local.serverThreadID = nil; local.serverBacked = false }
+        guard !conversation.serverBacked || !conversation.messages.isEmpty else { throw ReaderServiceError.busy }
+        try update { state in
+            let index = state.conversations.firstIndex { $0.id == conversation.id || $0.serverThreadID == conversation.id }
+            guard conversation.pending == nil, index.flatMap({ state.conversations[$0].pending }) == nil else {
+                throw ReaderServiceError.busy
+            }
+            if sourceChanged || !conversation.serverBacked {
+                if let index {
+                    updated.ownerScope = state.conversations[index].ownerScope ?? conversation.ownerScope
+                    state.conversations[index] = updated
+                } else {
+                    state.conversations.append(updated)
+                }
+            } else if let index {
+                state.conversations[index].destination = option.destination
+                state.conversations[index].modelName = option.name
+            }
         }
         return updated
     }

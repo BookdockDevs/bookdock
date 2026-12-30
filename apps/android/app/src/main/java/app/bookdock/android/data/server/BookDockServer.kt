@@ -236,6 +236,13 @@ class BookDockServer internal constructor(
     internal val personalSourcesCache = MetadataReadCache<List<app.bookdock.android.model.PersonalMetadataSource>>(30_000L)
     internal val speechServicesCache = MetadataReadCache<List<app.bookdock.android.model.InstanceSpeechService>>(120_000L)
     internal val speechVoicesCache = LinkedHashMap<String, Pair<Long, List<app.bookdock.android.model.InstanceSpeechVoice>>>()
+    internal val aiConfigCache = MetadataReadCache<app.bookdock.android.model.InstanceAiConfiguration>(60_000L)
+    internal val aiStatusCache = MetadataReadCache<app.bookdock.android.model.InstanceAiFullStatus>(30_000L)
+    internal val aiProvidersCache = MetadataReadCache<List<app.bookdock.android.model.InstanceAiProviderInfo>>(300_000L)
+    internal val aiThreadsCache = LinkedHashMap<String, Pair<Long, List<app.bookdock.android.model.InstanceAiThread>>>()
+    internal val aiThreadDetailCache = LinkedHashMap<String, Pair<Long, app.bookdock.android.model.InstanceAiThreadDetail>>()
+    internal val cachedAiConfiguration get() = aiConfigCache.value
+    internal val cachedAiFullStatus get() = aiStatusCache.value
     internal val cachedMetadataConfig get() = metadataConfigCache.value
     internal val cachedPersonalSources get() = personalSourcesCache.value
     internal val cachedSpeechServices get() = speechServicesCache.value
@@ -2848,6 +2855,23 @@ class BookDockServer internal constructor(
             synchronized(speechVoicesCache) { speechVoicesCache.clear() }
         }
     }
+    fun invalidateAiCaches(discard: Boolean = true) {
+        aiConfigCache.invalidate(discard)
+        aiStatusCache.invalidate(discard)
+        if (discard) {
+            cachedAIStatus = null
+            invalidateAiThreadCaches(bookId = null, threadId = null)
+        }
+    }
+    fun invalidateAiThreadCaches(bookId: String? = null, threadId: String? = null) {
+        synchronized(aiThreadsCache) {
+            if (bookId != null) aiThreadsCache.remove(bookId) else aiThreadsCache.clear()
+        }
+        synchronized(aiThreadDetailCache) {
+            if (threadId != null) aiThreadDetailCache.remove(threadId)
+            else if (bookId == null) aiThreadDetailCache.clear()
+        }
+    }
     fun clearSocialCaches() {
         invalidateReviewCaches()
         invalidateProfileCaches()
@@ -2855,6 +2879,8 @@ class BookDockServer internal constructor(
         invalidateNotificationInbox()
         invalidateMetadataLookupCaches(discard = true)
         invalidateSpeechCaches(discard = true)
+        invalidateAiCaches(discard = true)
+        aiProvidersCache.invalidate(discard = true)
         lastUnreadNotificationCount = null
     }
 

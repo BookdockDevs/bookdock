@@ -19,13 +19,19 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
@@ -51,7 +57,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,7 +73,15 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Velocity
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import androidx.compose.ui.semantics.Role
@@ -312,6 +329,150 @@ fun BookdockSheet(
     ) {
         // The connection must sit inside Material's own nested scroll parent.
         Column(Modifier.fillMaxWidth().nestedScroll(listBoundary), content = content)
+    }
+}
+
+/**
+ * Dual-detent bottom sheet (`PartiallyExpanded` ~50% height ↔ `Expanded` ~94% height),
+ * matching iOS `.presentationDetents([.medium, .large])` while keeping the content's
+ * layout height locked to the currently visible viewport above the navigation bar / IME.
+ *
+ * Material3's `ModalBottomSheet` computes both detent anchors from the measured height
+ * of its content, yet keeps the content laid out at its full expanded height while the
+ * sheet sits at `PartiallyExpanded`—pushing bottom-pinned bars (such as chat composers)
+ * off-screen. Reporting the full `maxHeightFraction` to `ModalBottomSheet` while measuring
+ * the visible child against `sheetState.requireOffset()` preserves both detents and keeps
+ * footers anchored directly above the screen bottom or keyboard on every frame.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BookdockDetentSheet(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
+    containerColor: Color = BookdockTheme.colors.groupedCanvas,
+    showDragHandle: Boolean = true,
+    maxHeightFraction: Float = 0.94f,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val density = LocalDensity.current
+    val windowHeightPx = LocalWindowInfo.current.containerSize.height
+    val bottomInsets = WindowInsets.ime.union(WindowInsets.navigationBars)
+    val statusBars = WindowInsets.statusBars
+    var originY by remember { mutableFloatStateOf(0f) }
+    var originCalibrated by remember { mutableStateOf(false) }
+
+    val listBoundary = remember(sheetState) {
+        object : NestedScrollConnection {
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                // Material settles the sheet with the child's remaining velocity, even at
+                // the expanded anchor. An upward fling there can overshoot and scale the sheet.
+                return if (available.y < 0f && sheetState.currentValue == SheetValue.Expanded &&
+                    sheetState.targetValue == SheetValue.Expanded && !sheetState.isAnimationRunning
+                ) {
+                    Velocity(0f, available.y)
+                } else {
+                    Velocity.Zero
+                }
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        modifier = modifier,
+        sheetState = sheetState,
+        shape = BookdockShapeTokens.sheetTop,
+        containerColor = containerColor,
+        contentColor = BookdockTheme.colors.ink,
+        tonalElevation = 0.dp,
+        scrimColor = Color.Black.copy(alpha = 0.34f),
+        contentWindowInsets = { WindowInsets(0) },
+        dragHandle = null,
+    ) {
+        val minContentPx = with(density) { 120.dp.roundToPx() }
+        val topMarginPx = with(density) { 12.dp.roundToPx() }
+        Layout(
+            modifier = Modifier
+                .fillMaxWidth()
+                .nestedScroll(listBoundary)
+                .onGloballyPositioned { coords ->
+                    val offset = try {
+                        sheetState.requireOffset()
+                    } catch (_: IllegalStateException) {
+                        null
+                    }
+                    if (offset != null && !offset.isNaN()) {
+                        val nextOrigin = coords.positionInWindow().y - offset
+                        if (!originCalibrated || abs(nextOrigin - originY) > 1f) {
+                            originY = nextOrigin
+                            originCalibrated = true
+                        }
+                    }
+                },
+            content = {
+                if (showDragHandle) {
+                    BookdockDragHandle()
+                } else {
+                    Spacer(Modifier.height(0.dp))
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .consumeWindowInsets(bottomInsets),
+                    content = content,
+                )
+            },
+        ) { measurables, constraints ->
+            val maxAvailable = if (constraints.hasBoundedHeight) {
+                constraints.maxHeight
+            } else {
+                windowHeightPx
+            }
+            val effectiveWindowHeight = if (windowHeightPx > 0) windowHeightPx else maxAvailable
+            val statusTopPx = statusBars.getTop(density)
+            val maxExpandedHeight = (effectiveWindowHeight - statusTopPx - topMarginPx)
+                .coerceAtLeast(minContentPx)
+            val outerHeight = minOf(
+                (effectiveWindowHeight * maxHeightFraction).roundToInt(),
+                maxExpandedHeight,
+                maxAvailable,
+            ).coerceAtLeast(minContentPx)
+
+            val handlePlaceable = measurables[0].measure(
+                constraints.copy(minHeight = 0, maxHeight = outerHeight),
+            )
+            val rawOffset = try {
+                sheetState.requireOffset().takeIf { !it.isNaN() }
+            } catch (_: IllegalStateException) {
+                null
+            }
+            val bottomInsetPx = bottomInsets.getBottom(density)
+            val sheetTopPx = if (rawOffset != null) {
+                (if (originCalibrated) originY else 0f) + rawOffset
+            } else {
+                // Match Material3's initial PartiallyExpanded anchor (~50% height) on frame 1.
+                effectiveWindowHeight * 0.5f
+            }
+            val maxContentHeight = (outerHeight - handlePlaceable.height).coerceAtLeast(minContentPx)
+            val visibleContentHeight = (effectiveWindowHeight - sheetTopPx - bottomInsetPx - handlePlaceable.height)
+                .roundToInt()
+                .coerceIn(minContentPx, maxContentHeight)
+
+            val contentPlaceable = measurables[1].measure(
+                Constraints(
+                    minWidth = constraints.maxWidth,
+                    maxWidth = constraints.maxWidth,
+                    minHeight = visibleContentHeight,
+                    maxHeight = visibleContentHeight,
+                ),
+            )
+
+            layout(constraints.maxWidth, outerHeight) {
+                handlePlaceable.placeRelative(0, 0)
+                contentPlaceable.placeRelative(0, handlePlaceable.height)
+            }
+        }
     }
 }
 

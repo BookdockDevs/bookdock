@@ -40,6 +40,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
@@ -182,6 +183,11 @@ data class ReaderLookupHost(
     val translation: ReaderTranslationHost,
 )
 
+data class ReaderAiHost(
+    val aiStore: app.bookdock.android.data.device.ReaderAiStore,
+    val serverProvider: () -> app.bookdock.android.data.server.BookDockServer?,
+)
+
 data class ReaderDictionaryHost(
     val storeFactory: () -> app.bookdock.android.data.device.DictionaryStore,
     val gatewayProvider: () -> app.bookdock.android.data.device.DictionaryServerGateway?,
@@ -229,6 +235,7 @@ fun ReaderScreen(
     connectedAccount: ServerAccount? = null,
     isOwner: Boolean = false,
     lookupHost: ReaderLookupHost? = null,
+    aiHost: ReaderAiHost? = null,
     onReloadReplacements: suspend (Long, String?, Double?, List<ReaderReplacementRule>) -> Unit = { _, _, _, _ -> },
     onRetryOpen: () -> Unit,
     onClose: () -> Unit,
@@ -338,6 +345,39 @@ fun ReaderScreen(
     var selectionReplacementTarget by remember(session.generation) { mutableStateOf<ReaderSelectionEvent?>(null) }
     var dictionaryTarget by remember(session.generation, connectedAccount) { mutableStateOf<String?>(null) }
     var translationTarget by remember(session.generation, connectedAccount) { mutableStateOf<String?>(null) }
+    var showAiSheet by remember(session.generation, connectedAccount) { mutableStateOf(false) }
+    var aiChatStore by remember(session.generation, connectedAccount) { mutableStateOf<ReaderAiChatStore?>(null) }
+    val aiScope = androidx.compose.runtime.key(session.generation, connectedAccount) { rememberCoroutineScope() }
+    fun preparedAiStore(selection: AttachedAiSelection?): ReaderAiChatStore? {
+        val host = aiHost ?: return null
+        val server = host.serverProvider()
+        val existing = aiChatStore
+        if (existing != null && existing.matches(session.content.positionKey, server)) {
+            existing.attachSelection(selection)
+            return existing
+        }
+        val created = ReaderAiChatStore(
+            positionKey = session.content.positionKey,
+            isDeviceBook = session.content is ReadingContent.Device,
+            serverBookId = (session.content as? ReadingContent.Server)?.bookId,
+            revisionId = session.content.revisionId,
+            server = server,
+            aiStore = host.aiStore,
+            initialSelection = selection,
+        )
+        aiChatStore = created
+        return created
+    }
+    DisposableEffect(aiHost, session.content.positionKey) {
+        val host = aiHost
+        host?.aiStore?.setLocalBookToolExecutor(session.content.positionKey) { name, args, readingScope ->
+            val wv = webViewRef ?: throw app.bookdock.android.model.ReaderServiceException.Unavailable()
+            wv.aiBookTool(name, args, readingScope)
+        }
+        onDispose {
+            host?.aiStore?.setLocalBookToolExecutor(session.content.positionKey, null)
+        }
+    }
     var replacementRules by remember(session.generation) { mutableStateOf<List<ReaderReplacementRule>>(emptyList()) }
     var replacementMatchCounts by remember(session.generation) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var replacementCountsKey by remember(session.generation) { mutableStateOf<String?>(null) }
@@ -1107,7 +1147,7 @@ fun ReaderScreen(
         }
     }
 
-    fun timerPanelOpen() = showContentsSheet || showAppearanceSheet || showNotesSheet || showDataSheet || showAutoReadingSheet || speechSession?.sheetOpen == true ||
+    fun timerPanelOpen() = showContentsSheet || showAppearanceSheet || showNotesSheet || showDataSheet || showAiSheet || showAutoReadingSheet || speechSession?.sheetOpen == true ||
         showReplacementsSheet || selectionReplacementTarget != null || dictionaryTarget != null || translationTarget != null || searchNavigatorVisible || manualTimer != null || pendingManualTime != null
     fun timerBodyVisible() = ready && session.openError == null && localFailure == null &&
         !speechState.isSpeaking && !timerPanelOpen() && noteDraft == null
@@ -1166,7 +1206,7 @@ fun ReaderScreen(
             latestManualTimerActive(false)
         }
     }
-    val hideSystemBars = ready && !chromeVisible && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet && !showAutoReadingSheet && !showReplacementsSheet && failureMessage == null
+    val hideSystemBars = ready && !chromeVisible && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet && !showAiSheet && !showAutoReadingSheet && !showReplacementsSheet && failureMessage == null
     LaunchedEffect(hideSystemBars) {
         val win = activity?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(win, view)
@@ -1228,6 +1268,7 @@ fun ReaderScreen(
             }
             showNotesSheet -> showNotesSheet = false
             showDataSheet -> showDataSheet = false
+            showAiSheet -> showAiSheet = false
             showContentsSheet -> showContentsSheet = false
             showAppearanceSheet -> showAppearanceSheet = false
             showAutoReadingSheet -> showAutoReadingSheet = false
@@ -2024,16 +2065,20 @@ fun ReaderScreen(
                 val layoutLabel = stringResource(R.string.reader_layout)
                 BookdockGlassSurface(
                     shape = CircleShape,
-                    modifier = Modifier.padding(horizontal = 28.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(width = 56.dp, height = 42.dp)
+                                .weight(1f)
+                                .height(44.dp)
                                 .clip(CircleShape)
                                 .clickable(enabled = ready, role = Role.Button) {
                                     contentsTab = ReaderContentsTab.CONTENTS
@@ -2054,7 +2099,8 @@ fun ReaderScreen(
                             val notesLabel = stringResource(R.string.notes_title)
                             Box(
                                 modifier = Modifier
-                                    .size(width = 56.dp, height = 42.dp)
+                                    .weight(1f)
+                                    .height(44.dp)
                                     .clip(CircleShape)
                                     .clickable(role = Role.Button) {
                                         editorError = null
@@ -2074,7 +2120,8 @@ fun ReaderScreen(
                             val dataLabel = stringResource(R.string.reader_data_tab)
                             Box(
                                 modifier = Modifier
-                                    .size(width = 56.dp, height = 42.dp)
+                                    .weight(1f)
+                                    .height(44.dp)
                                     .clip(CircleShape)
                                     .clickable(role = Role.Button) {
                                         showDataSheet = true
@@ -2091,9 +2138,33 @@ fun ReaderScreen(
                             }
                         }
 
+                        if (aiHost != null && app.bookdock.android.model.ReaderOptionalBottomTab.AI !in chromePrefs.hiddenBottomTabs) {
+                            val aiLabel = stringResource(R.string.reader_toolbar_tab_ai)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        preparedAiStore(null)
+                                        showAiSheet = true
+                                    }
+                                    .semantics { contentDescription = aiLabel },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                        }
+
                         Box(
                             modifier = Modifier
-                                .size(width = 56.dp, height = 42.dp)
+                                .weight(1f)
+                                .height(44.dp)
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button) {
                                     showAppearanceSheet = true
@@ -2113,7 +2184,7 @@ fun ReaderScreen(
             }
         }
         val currentIdeaHit = activeIdeaHit
-        if (currentIdeaHit != null && failureMessage == null && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet) {
+        if (currentIdeaHit != null && failureMessage == null && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet && !showAiSheet) {
             val ownNotesById = remember(marks) {
                 buildMap {
                      for (mark in marks.filter { it.type == ReaderMarkType.NOTE }) {
@@ -2216,7 +2287,7 @@ fun ReaderScreen(
         }
 
         val currentSel = activeSelection
-        if (currentSel != null && failureMessage == null && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet) {
+        if (currentSel != null && failureMessage == null && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet && !showAiSheet) {
             val selectedSearchTerm = currentSel.text.trim()
             ReaderSelectionToolbar(
                 onShare = {
@@ -2314,6 +2385,20 @@ fun ReaderScreen(
                     contentsTab = ReaderContentsTab.SEARCH
                     showContentsSheet = true
                 },
+                onAi = if (aiHost != null && selectedSearchTerm.isNotEmpty()) {
+                    {
+                        val sel = AttachedAiSelection(
+                            cfi = currentSel.cfi,
+                            text = currentSel.text,
+                            chapter = currentSel.chapter,
+                            spineHref = currentSel.spineHref,
+                        )
+                        activeSelection = null
+                        webViewRef?.clearSelection()
+                        preparedAiStore(sel)
+                        showAiSheet = true
+                    }
+                } else null,
                 onReplace = if (supportsReplacements && ready && selectedSearchTerm.isNotEmpty()) {
                     {
                         selectionReplacementTarget = currentSel
@@ -2898,6 +2983,134 @@ fun ReaderScreen(
         },
         onDismissSelectionEditor = { selectionReplacementTarget = null },
     )
+
+    if (showAiSheet && aiHost != null) {
+        val activeAiStore = preparedAiStore(null)
+        if (activeAiStore != null) {
+            val aiResources = androidx.compose.ui.platform.LocalResources.current
+            val currentChapterIndex = remember(chapters, currentChapterHref, currentChapterTitle) {
+                val href = currentChapterHref.orEmpty()
+                val title = currentChapterTitle.orEmpty()
+                chapters.indexOfFirst { entry ->
+                    if (href.isNotEmpty()) {
+                        entry.href == href || entry.href.startsWith("$href#")
+                    } else {
+                        title.isNotEmpty() && entry.title == title
+                    }
+                }.takeIf { it >= 0 }
+            }
+            ReaderAiChatSheet(
+                store = activeAiStore,
+                generationScope = aiScope,
+                chapters = chapters,
+                currentChapterIndex = currentChapterIndex,
+                onJumpToCitation = { citation ->
+                    val citeRev = citation.revisionId
+                    if (!citeRev.isNullOrEmpty() && citeRev != session.content.revisionId) {
+                        toastMessage = aiResources.getString(R.string.ai_citation_invalid)
+                        return@ReaderAiChatSheet
+                    }
+                    val cfi = citation.sourceCfi?.trim()?.takeIf { it.isNotEmpty() && it != "none" }
+                    val href = citation.chapterHref?.trim()?.takeIf { h ->
+                        h.isNotEmpty() && chapters.any { it.href == h || it.href.startsWith("$h#") }
+                    }
+                    val hasIdx = citation.chapterIndex in chapters.indices
+                    if (cfi == null && href == null && !hasIdx) {
+                        toastMessage = aiResources.getString(R.string.ai_citation_invalid)
+                        return@ReaderAiChatSheet
+                    }
+                    val quote = citation.quote?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: citation.excerpt.trim().takeIf { it.isNotEmpty() }
+                    showAiSheet = false
+                    aiScope.launch {
+                        val ok = webViewRef?.jumpToCitation(cfi, href, citation.chapterIndex, quote) ?: false
+                        if (!ok) toastMessage = aiResources.getString(R.string.ai_citation_invalid)
+                    }
+                },
+                onSaveAsIdea = { text, sourceCtx, onSaved ->
+                    if (annotationBusy) throw app.bookdock.android.model.ReaderServiceException.Busy()
+                    val cfi = sourceCtx?.cfiRange?.takeIf { it.isNotEmpty() && it != "none" }
+                        ?: throw app.bookdock.android.model.ReaderServiceException.Unavailable()
+                    val mark = ReaderMark(
+                        id = UUID.randomUUID().toString(),
+                        type = ReaderMarkType.NOTE,
+                        cfiRange = cfi,
+                        text = sourceCtx.selection,
+                        note = text,
+                        chapter = sourceCtx.chapterTitle,
+                        chapterHref = sourceCtx.chapterHref,
+                        style = ReaderHighlightStyle.UNDERLINE.rawValue,
+                        revisionId = session.content.revisionId,
+                    )
+                    mutateAnnotation(
+                        editing = false,
+                        write = { annotationCommands.saveMark(mark, creating = true) },
+                        onSaved = onSaved,
+                    )
+                },
+                onSend = { convId, prompt, selection, includeChapter, chapterIndices, command, scopeSetting, tools, modeId, modePrompt, onUpdate ->
+                    val server = aiHost.serverProvider()
+                    val isDeviceBook = session.content is ReadingContent.Device
+                    val serverBookId = (session.content as? ReadingContent.Server)?.bookId
+                    val isLocal = isDeviceBook ||
+                        aiHost.aiStore.conversations(session.content.positionKey, server?.account)
+                            .firstOrNull { it.id == convId }?.destination?.source == app.bookdock.android.model.ReaderAiDestination.Source.DEVICE
+                    val wv = webViewRef ?: throw app.bookdock.android.model.ReaderServiceException.Unavailable()
+                    val rawCtx = wv.aiContext(selection?.cfi, includeChapter && !isLocal && chapterIndices.size == 1)
+                    val chapterText = rawCtx.optString("text", "").takeIf { it.isNotEmpty() && !rawCtx.isNull("text") }
+                    val chIdx = rawCtx.optInt("index", -1)
+                    val chTitle = rawCtx.optString("title", "").takeIf { it.isNotEmpty() && !rawCtx.isNull("title") }
+                    val chHref = rawCtx.optString("href", "").takeIf { it.isNotEmpty() && !rawCtx.isNull("href") }
+                    val para = rawCtx.optString("paragraph", "").takeIf { it.isNotEmpty() && !rawCtx.isNull("paragraph") }
+                    val initialChapters = if (chapterText != null) {
+                        listOf(app.bookdock.android.model.ReaderAiChapterReference(chIdx, chTitle, chapterText, chHref))
+                    } else emptyList()
+                    var ctx = app.bookdock.android.model.ReaderAiContext.build(
+                        selectionCfi = selection?.cfi,
+                        selectionText = selection?.text,
+                        selectionChapter = selection?.chapter,
+                        selectionHref = selection?.spineHref,
+                        paragraph = para,
+                        chapters = initialChapters,
+                        chapterIndex = chIdx,
+                        chapterHref = chHref,
+                    )
+                    if (chapterIndices.isNotEmpty() && ctx.chapterReferences.isNullOrEmpty()) {
+                        if (chapterIndices.size > 32) throw app.bookdock.android.model.ReaderServiceException.InvalidInput()
+                        val refs = mutableListOf<app.bookdock.android.model.ReaderAiChapterReference>()
+                        var size = ctx.selection.length + (ctx.paragraph?.length ?: 0)
+                        for (idx in chapterIndices) {
+                            val ch = chapters.getOrNull(idx)?.takeIf { it.href.isNotEmpty() }
+                                ?: throw app.bookdock.android.model.ReaderServiceException.InvalidInput()
+                            val nextHref = chapters.drop(idx + 1).firstOrNull { it.href.isNotEmpty() }?.href.orEmpty()
+                            val text = wv.aiAttachment(ch.href, nextHref)
+                            size += text.length
+                            if (size > 100_000) throw app.bookdock.android.model.ReaderServiceException.InvalidInput()
+                            refs.add(app.bookdock.android.model.ReaderAiChapterReference(idx, ch.title.take(240), text, ch.href))
+                        }
+                        ctx = ctx.withChapterReferences(refs)
+                    }
+                    aiHost.aiStore.send(
+                        conversationId = convId,
+                        positionKey = session.content.positionKey,
+                        isDeviceBook = isDeviceBook,
+                        serverBookId = serverBookId,
+                        revisionId = session.content.revisionId,
+                        server = server,
+                        prompt = prompt,
+                        attachment = ctx,
+                        command = command,
+                        readingScope = scopeSetting,
+                        enabledTools = tools,
+                        assistantModeId = modeId,
+                        assistantModePrompt = modePrompt,
+                        onUpdate = onUpdate,
+                    )
+                },
+                onDismiss = { showAiSheet = false },
+            )
+        }
+    }
 
     if (lookupHost != null) {
         ReaderLookupOverlays(

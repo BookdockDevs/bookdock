@@ -90,6 +90,9 @@ data class InstanceAIModel(
     val enabled: Boolean,
     val mine: Boolean,
     val isEmbedding: Boolean = false,
+    val isVision: Boolean = false,
+    val isTools: Boolean = false,
+    val isReasoning: Boolean = false,
 ) {
     val isTranslationEligible: Boolean
         get() = enabled && !isEmbedding && destinationId != null && destinationId.length == 64
@@ -110,6 +113,9 @@ data class InstanceAIModel(
                 enabled = obj.optBoolean("enabled", false),
                 mine = obj.optBoolean("mine", false),
                 isEmbedding = caps?.optBoolean("embedding", false) == true,
+                isVision = caps?.optBoolean("vision", false) == true,
+                isTools = caps?.optBoolean("tools", false) == true,
+                isReasoning = caps?.optBoolean("reasoning", false) == true,
             )
         }
     }

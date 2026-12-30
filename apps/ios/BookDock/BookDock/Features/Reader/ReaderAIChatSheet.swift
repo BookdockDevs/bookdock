@@ -239,13 +239,8 @@ struct ReaderAIChatSheet: View {
     }
 
     private var activeOption: ReaderAIOption? {
-        if let selected = options.first(where: { $0.destination == selectedOption?.destination }) {
-            return selected
-        }
-        if let activeConversation {
-            return options.first { $0.destination == activeConversation.destination }
-        }
-        return nil
+        let destination = activeConversation?.destination ?? selectedOption?.destination
+        return options.first { $0.destination == destination }
     }
 
     private var availableTools: [ReaderAIToolMeta] {
@@ -1561,11 +1556,15 @@ struct ReaderAIChatSheet: View {
         selectedOption = option
         explicitlySelected = true
         guard let active = activeConversation else { return }
-        if let switched = try? ReaderAI.shared.switchModel(conversation: active, to: option) {
+        do {
+            let switched = try ReaderAI.shared.switchModel(conversation: active, to: option)
             activeConversation = switched
             if let idx = conversations.firstIndex(where: { $0.id == switched.id }) {
                 conversations[idx] = switched
             }
+        } catch {
+            errorMessage = error.localizedDescription
+            return
         }
         if previewSeed == nil,
            active.serverBacked,

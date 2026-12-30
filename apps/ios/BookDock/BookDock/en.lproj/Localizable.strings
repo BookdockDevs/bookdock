@@ -1959,3 +1959,8 @@
 "未找到该书籍，可能已移除或已切换账号。" = "Book not found. It may have been removed or belongs to another account.";
 "暂停计时" = "Pause timer";
 "继续计时" = "Resume timer";
+"正在读取第 %lld 章…" = "Reading chapter %lld…";
+"切换到「%@」" = "Switch to \"%@\"";
+"后续消息与当前对话历史将发送至「%@ · %@」。" = "Future messages and this chat history will be sent to \"%@ · %@\".";
+"依据 · %lld 条" = "Sources · %lld";
+"引用了 %lld 处" = "%lld references";

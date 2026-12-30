@@ -26,7 +26,6 @@ enum class ReaderTopRightAction(val rawValue: String) {
 
 /**
  * Optional reader bottom bar tabs matching iOS `ReaderOptionalBottomTab` raw values.
- * Android UI currently exposes `notes` and `data` while preserving `ai` in storage.
  */
 enum class ReaderOptionalBottomTab(val rawValue: String) {
     NOTES("notes"),
@@ -34,7 +33,7 @@ enum class ReaderOptionalBottomTab(val rawValue: String) {
     AI("ai"),
     ;
 
-    val isSupportedOnAndroid: Boolean get() = this != AI
+    val isSupportedOnAndroid: Boolean get() = true
 
     companion object {
         val displayOrder: List<ReaderOptionalBottomTab> = listOf(NOTES, DATA, AI)
@@ -62,7 +61,7 @@ enum class ReaderSelectionAction(val rawValue: String) {
     ;
 
     val isSupportedOnAndroid: Boolean
-        get() = this == HIGHLIGHT || this == NOTE || this == COPY || this == DICTIONARY || this == TRANSLATE || this == SEARCH || this == SPEAK || this == SHARE || this == REPLACE
+        get() = true
 
     companion object {
         val defaultOrder: List<ReaderSelectionAction> = listOf(

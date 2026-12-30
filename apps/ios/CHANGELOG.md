@@ -4,6 +4,8 @@
 
 ### English
 
+- Reopened AI conversations keep their original model. Signing out or deleting a personal connection keeps its chat history private to that account.
+- AI chat now sends the text of every selected chapter, including chapters other than the one on screen. Added missing English translations for model switching, chapter reading and citations.
 - The library now reuses filtered and sorted books when switching tabs or updating unrelated settings.
 - Opening a partially cached server book now decodes its resource list off the main thread to keep the interface responsive.
 - Selecting the exact range of an existing highlight now opens its editing controls, so you can change its style or color, or delete it.
@@ -15,6 +17,8 @@
 
 ### 中文
 
+- 重新打开 AI 对话时沿用原模型。退出登录或删除个人连接后，只有原账号能查看关联的对话历史。
+- AI 对话会发送所有选中章节的正文，修复引用非当前章节失败或混选时遗漏章节的问题。补齐了切换模型、读取章节和引用提示的英文翻译。
 - 切换标签页或修改与书库无关的设置时，复用已有的筛选和排序结果，减少书库重复计算。
 - 打开已缓存部分内容的服务器书籍时，改在后台解析资源清单，减少界面卡顿。
 - 重新选中一条已有划线的完整范围时，会直接打开划线编辑气泡，可以改样式、换颜色或删除划线。
