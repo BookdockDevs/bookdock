@@ -112,6 +112,8 @@ internal enum class RootTab(val route: String) {
 private const val ROUTE_STORAGE = "storage"
 private const val ROUTE_TOC_RULES = "toc_rules"
 private const val ROUTE_REPLACEMENTS = "replacements"
+private const val ROUTE_ABOUT = "about"
+private const val ROUTE_LICENSES = "licenses"
 private const val ROUTE_BOOK_DETAIL = "book_detail"
 private const val ROUTE_BOOK_ARCHIVE = "book_archive"
 private const val ROUTE_ARCHIVE_STATS = "archive_stats"
@@ -138,7 +140,7 @@ private fun rememberVisibleBooks(state: AppUiState): List<LibraryBookItem> = wit
         deviceBooks, serverBooks, trashedDeviceBooks, trashedServerBooks, serverSearchBooks,
         deviceCatalogSnapshot, deviceCatalogUnavailable, categoryDirectOnly, selectedShelfId, selectedCategoryPath, selectedTagName,
         catalogVisibility, cachedCatalogVisibility, visibilityLoadedLibraryId, showsHiddenBooks,
-        localServerProgress, downloadedBookIds, sourceFilter, searchQuery, fullLibrarySearch,
+        localServerProgress, downloadedBookIds, sourceFilter, formatFilter, readStatusFilter, searchQuery, fullLibrarySearch,
         authorFilter, seriesFilter, effectiveSortField, effectiveSortOrder,
     ) { visibleBooks }
 }
@@ -159,11 +161,12 @@ fun RootScreen(
     val focusManager = LocalFocusManager.current
     val selectedTab = when (currentRoute) {
         RootTab.ARCHIVE.route, ROUTE_ARCHIVE_STATS, ROUTE_ARCHIVE_BOOKS -> RootTab.ARCHIVE
-        RootTab.SETTINGS.route, ROUTE_STORAGE, ROUTE_TOC_RULES, ROUTE_REPLACEMENTS,
+        RootTab.SETTINGS.route, ROUTE_STORAGE, ROUTE_TOC_RULES, ROUTE_REPLACEMENTS, ROUTE_ABOUT, ROUTE_LICENSES,
         ROUTE_PROFILE, ROUTE_ACCOUNT_PROFILE, ROUTE_NOTIFICATIONS -> RootTab.SETTINGS
         else -> RootTab.LIBRARY
     }
-    val showBottomBar = currentRoute == RootTab.LIBRARY.route ||
+    var librarySelectingBooks by remember { mutableStateOf(false) }
+    val showBottomBar = (currentRoute == RootTab.LIBRARY.route && !librarySelectingBooks) ||
         currentRoute == RootTab.ARCHIVE.route ||
         currentRoute == RootTab.SETTINGS.route
     val hazeState = rememberHazeState()
@@ -186,6 +189,7 @@ fun RootScreen(
         if (state.connectedAccount != null) {
             viewModel.refreshUnreadNotifications()
             viewModel.refreshProfilePreferences()
+            viewModel.refreshSettingsExtras()
         }
     }
     var organizing by remember(state.directorySession, state.sourceFilter, state.viewingTrash) { mutableStateOf<Pair<String, DirectoryKind>?>(null) }
@@ -268,6 +272,9 @@ fun RootScreen(
                         peekCover = viewModel::peekCoverBytes,
                         loadCover = { item -> viewModel.loadCoverBytes(item) },
                         onImportUris = viewModel::importDeviceUris,
+                        onUploadUris = viewModel::uploadLibraryUris,
+                        onAnswerUpload = viewModel::answerUploadConfirmation,
+                        galleryDetail = viewModel::galleryDetail,
                         onSelectLibrary = viewModel::selectLibrary,
                         onSetViewingTrash = viewModel::setViewingTrash,
                         onSetSearchQuery = viewModel::setSearchQuery,
@@ -282,6 +289,26 @@ fun RootScreen(
                         onResetFilters = viewModel::resetLibraryFilters,
                         onSetGridColumns = viewModel::setGridColumns,
                         onSetCoverDisplayMode = viewModel::setCoverDisplayMode,
+                        onSetLibraryViewMode = viewModel::setLibraryViewMode,
+                        onSetLibraryListDensity = viewModel::setLibraryListDensity,
+                        onSetGalleryMotionEnabled = viewModel::setGalleryMotionEnabled,
+                        onSetFormatFilter = viewModel::setFormatFilter,
+                        onSetReadStatusFilter = viewModel::setReadStatusFilter,
+                        onOpenBookArchive = { book ->
+                            archiveTarget = app.bookdock.android.model.BookArchiveTarget.fromLibraryItem(book).copy(accountScope = state.connectedAccount?.scopeKey)
+                            navController.navigate(ROUTE_BOOK_ARCHIVE) { launchSingleTop = true }
+                        },
+                        onBatchOrganize = viewModel::batchOrganizeBooks,
+                        onBatchPin = viewModel::batchUpdatePinned,
+                        onBatchHide = viewModel::batchUpdateHidden,
+                        onBatchReadStatus = viewModel::batchUpdateReadStatus,
+                        onBatchTrash = viewModel::batchTrashBooks,
+                        onBatchRestore = viewModel::batchRestoreBooks,
+                        onBatchPurge = viewModel::batchPurgeBooks,
+                        exportPreferences = viewModel.prefs,
+                        onExportBook = viewModel::exportBookToCache,
+                        onShowToast = viewModel::showToast,
+                        onSelectingChanged = { librarySelectingBooks = it },
                         onRefresh = {
                             if (state.viewingTrash) viewModel.refreshTrash()
                             else viewModel.refreshLibrary(userInitiated = true)
@@ -596,9 +623,34 @@ fun RootScreen(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenAbout = {
+                                navController.navigate(ROUTE_ABOUT) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onSetDefaultImportDestination = viewModel::setDefaultImportDestination,
+                            onSetNormalizeTitle = viewModel::setNormalizeTitle,
+                            onSetTrashAutoCleanDays = viewModel::setTrashAutoCleanDays,
                             onRefreshStorage = viewModel::refreshStorageSummary,
                             peekAvatar = { viewModel.peekAvatarBytes(state.connectedAccount, state.accountProfile) },
                             loadAvatar = { viewModel.loadAvatarBytes(state.connectedAccount, state.accountProfile) },
+                        )
+                    }
+
+                    composable(ROUTE_ABOUT) {
+                        app.bookdock.android.ui.settings.AboutSettingsScreen(
+                            serverVersion = if (state.isConnected) state.serverVersion else null,
+                            onOpenLicenses = {
+                                navController.navigate(ROUTE_LICENSES) { launchSingleTop = true }
+                            },
+                            onShowToast = viewModel::showToast,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+
+                    composable(ROUTE_LICENSES) {
+                        app.bookdock.android.ui.settings.LicensesScreen(
+                            onBack = { navController.popBackStack() },
                         )
                     }
 
@@ -866,6 +918,7 @@ fun RootScreen(
                                 deleteReview = viewModel::deleteServerReview,
                                 loadAvatarBytes = viewModel::loadAvatarByKey,
                                 loadContentImage = viewModel::loadContentImageBytes,
+                                loadCommentLikers = viewModel::loadReviewCommentLikers,
                                 onOpenAuthor = ::openProfile,
                                 onEditReview = { rev ->
                                     val composer = rev.discussionComposer()

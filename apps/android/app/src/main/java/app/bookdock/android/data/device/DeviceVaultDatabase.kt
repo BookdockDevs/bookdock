@@ -28,6 +28,9 @@ internal enum class ImportFileRecovery {
     RETRY,
 }
 
+internal fun trashExpiry(deletedAt: Long, retentionDays: Int): Long? =
+    retentionDays.takeIf { it == 7 || it == 30 }?.let { deletedAt + it * 86_400_000L }
+
 internal fun decodeDeviceBookMetadata(metadata: JSONObject): DeviceBookMetadata {
     fun text(field: String): String? = (metadata.opt(field) as? String)?.takeIf { it.isNotBlank() }
     fun strings(field: String) = metadata.optJSONArray(field)?.let { values ->
@@ -387,28 +390,27 @@ class DeviceVaultDatabase private constructor(
         }
     }
 
-    fun moveToTrash(bookId: String, clearReadingData: Boolean): DeviceBook? = synchronized(lock) {
+    fun moveToTrash(bookId: String, clearReadingData: Boolean, retentionDays: Int): DeviceBook? = synchronized(lock) {
         val current = getBook(bookId) ?: return null
-        val trashed = current.copy(deletedAtMs = System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val trashed = current.copy(
+            deletedAtMs = now,
+            trashExpiresAtMs = trashExpiry(now, retentionDays),
+            removeReadingData = clearReadingData,
+        )
         val db = helper.writableDatabase
         val values = ContentValues().apply {
             put("payload", encodeBook(trashed).toString())
             put("trashed", 1)
         }
         if (db.update("books", values, "id = ? AND pending_import = 0", arrayOf(bookId)) == 0) return null
-        if (clearReadingData) {
-            db.delete("device_progress", "book_id = ?", arrayOf(bookId))
-            db.delete("device_marks", "book_id = ?", arrayOf(bookId))
-            db.delete("device_deleted_marks", "book_id = ?", arrayOf(bookId))
-            imageDirectory(bookId).deleteRecursively()
-        }
         trashed
     }
 
     fun restoreFromTrash(bookId: String): DeviceBook? = synchronized(lock) {
         val current = getBook(bookId, includeTrashed = true) ?: return null
         if (current.deletedAtMs == null) return current
-        val restored = current.copy(deletedAtMs = null)
+        val restored = current.copy(deletedAtMs = null, trashExpiresAtMs = null, removeReadingData = false)
         val db = helper.writableDatabase
         val values = ContentValues().apply {
             put("payload", encodeBook(restored).toString())
@@ -418,7 +420,12 @@ class DeviceVaultDatabase private constructor(
         restored
     }
 
-    fun permanentlyDeleteBook(bookId: String) = deleteBook(bookId, clearReadingData = true)
+    fun permanentlyDeleteBook(bookId: String, expectedDeletedAt: Long): Boolean = synchronized(lock) {
+        val book = getBook(bookId, includeTrashed = true) ?: return false
+        if (book.deletedAtMs != expectedDeletedAt) return false
+        deleteBook(bookId, clearReadingData = book.removeReadingData)
+        true
+    }
 
     fun deleteBook(bookId: String, clearReadingData: Boolean) = synchronized(lock) {
         recoverImports()
@@ -980,6 +987,8 @@ class DeviceVaultDatabase private constructor(
             put("hasCover", book.hasCover)
             put("addedAtMs", book.addedAtMs)
             if (book.lastReadAtMs != null) put("lastReadAtMs", book.lastReadAtMs)
+            book.trashExpiresAtMs?.let { put("trashExpiresAtMs", it) }
+            if (book.removeReadingData) put("removeReadingData", true)
             if (book.deletedAtMs != null) put("deletedAtMs", book.deletedAtMs)
             put("progressPercent", book.progressPercent)
             if (book.readStatus != null) put("readStatus", book.readStatus)
@@ -1032,6 +1041,8 @@ class DeviceVaultDatabase private constructor(
                 hasCover = obj.optBoolean("hasCover", false),
                 addedAtMs = obj.optLong("addedAtMs", 0L),
                 lastReadAtMs = if (obj.has("lastReadAtMs") && !obj.isNull("lastReadAtMs")) obj.getLong("lastReadAtMs") else null,
+                trashExpiresAtMs = obj.optLong("trashExpiresAtMs").takeIf { it > 0L },
+                removeReadingData = obj.optBoolean("removeReadingData"),
                 deletedAtMs = if (obj.has("deletedAtMs") && !obj.isNull("deletedAtMs")) obj.getLong("deletedAtMs") else null,
                 progressPercent = obj.optDouble("progressPercent", 0.0),
                 readStatus = if (obj.has("readStatus") && !obj.isNull("readStatus")) {

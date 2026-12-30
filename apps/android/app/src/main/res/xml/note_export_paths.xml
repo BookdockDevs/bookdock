@@ -4,4 +4,5 @@
     <cache-path name="fonts" path="font-exports/" />
     <cache-path name="books" path="book-exports/" />
     <cache-path name="themes" path="theme-exports/" />
+    <cache-path name="diagnostics" path="diagnostics/" />
 </paths>

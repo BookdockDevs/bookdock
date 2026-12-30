@@ -57,6 +57,43 @@ class DeviceBookImporter(
 ) {
     private val appContext = context.applicationContext
 
+    suspend fun <T> withUploadSource(uri: Uri, limit: Long?, upload: suspend (File, String) -> T): T =
+        withContext(Dispatchers.IO) {
+            val name = resolveDisplayName(uri)?.substringAfterLast('/')?.substringAfterLast('\\')
+                ?: throw ImportException.UnsupportedFormat()
+            val format = resolveFormat(name) ?: throw ImportException.UnsupportedFormat()
+            val file = File.createTempFile("upload-", ".$format", appContext.cacheDir)
+            try {
+                copySource(uri, format, file, limit)
+                upload(file, name)
+            } finally {
+                file.delete()
+            }
+        }
+
+    private suspend fun copySource(uri: Uri, format: String, stagedSource: File, limit: Long? = null): Long = withContext(Dispatchers.IO) {
+        stagedSource.parentFile?.mkdirs()
+        val maxBytes = minOf(if (format == "txt") MAX_TXT_BYTES else MAX_EPUB_BYTES, limit ?: Long.MAX_VALUE)
+        var total = 0L
+        val input = appContext.contentResolver.openInputStream(uri)
+            ?: throw ImportException.ValidationFailed("source_unreadable")
+        input.use { src ->
+            FileOutputStream(stagedSource).use { dst ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = src.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) throw ImportException.EmptyOrTooLarge()
+                    dst.write(buffer, 0, read)
+                }
+            }
+        }
+        if (total <= 0L) throw ImportException.EmptyOrTooLarge()
+        total
+    }
+
     suspend fun importUri(uri: Uri, normalizeTitle: Boolean = true): DeviceBook {
         val displayName = resolveDisplayName(uri) ?: "book.epub"
         val format = resolveFormat(displayName) ?: throw ImportException.UnsupportedFormat()
@@ -66,28 +103,7 @@ class DeviceBookImporter(
         val stagedSource = File(stageDir, sourceFileName)
 
         try {
-            val fileSize = withContext(Dispatchers.IO) {
-                stageDir.mkdirs()
-                val maxBytes = if (format == "txt") MAX_TXT_BYTES else MAX_EPUB_BYTES
-                var total = 0L
-                val input = appContext.contentResolver.openInputStream(uri)
-                    ?: throw ImportException.ValidationFailed("source_unreadable")
-                input.use { src ->
-                    FileOutputStream(stagedSource).use { dst ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val read = src.read(buffer)
-                            if (read <= 0) break
-                            total += read
-                            if (total > maxBytes) throw ImportException.EmptyOrTooLarge()
-                            dst.write(buffer, 0, read)
-                        }
-                    }
-                }
-                if (total <= 0L) throw ImportException.EmptyOrTooLarge()
-                total
-            }
+            val fileSize = copySource(uri, format, stagedSource)
 
             return validateAndPublish(
                 bookId = bookId,

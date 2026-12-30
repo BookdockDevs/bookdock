@@ -66,6 +66,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -112,7 +113,10 @@ fun BookCoverView(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     dense: Boolean = false,
+    heroPlaceholder: Boolean = false,
     naturalAspectInFullMode: Boolean = false,
+    cornerRadius: androidx.compose.ui.unit.Dp? = null,
+    centerContent: Boolean = false,
     showPinnedBadge: Boolean = false,
     showHiddenBadge: Boolean = false,
     isHighlighted: Boolean = false,
@@ -167,12 +171,16 @@ fun BookCoverView(
         } else null
     } else null
 
-    val shape = RoundedCornerShape(
-        topStart = if (compact) 1.dp else 1.5.dp,
-        bottomStart = if (compact) 1.dp else 1.5.dp,
-        topEnd = if (compact) 2.5.dp else if (dense) 3.5.dp else 4.dp,
-        bottomEnd = if (compact) 2.5.dp else if (dense) 3.5.dp else 4.dp,
-    )
+    val shape = if (cornerRadius != null) {
+        RoundedCornerShape(cornerRadius)
+    } else {
+        RoundedCornerShape(
+            topStart = if (compact) 1.dp else 1.5.dp,
+            bottomStart = if (compact) 1.dp else 1.5.dp,
+            topEnd = if (compact) 2.5.dp else if (dense) 3.5.dp else 4.dp,
+            bottomEnd = if (compact) 2.5.dp else if (dense) 3.5.dp else 4.dp,
+        )
+    }
     val cropsToFill = displayMode != CoverDisplayMode.FULL_BOTTOM
     val containerAspect = when {
         naturalAspectInFullMode && !cropsToFill && intrinsicAspect != null -> {
@@ -237,7 +245,7 @@ fun BookCoverView(
 
     Box(
         modifier = modifier.aspectRatio(containerAspect),
-        contentAlignment = if (cropsToFill) Alignment.Center else Alignment.BottomCenter,
+        contentAlignment = if (cropsToFill || centerContent) Alignment.Center else Alignment.BottomCenter,
     ) {
         Box(
             modifier = artworkSize
@@ -261,6 +269,7 @@ fun BookCoverView(
                     dark = dark,
                     compact = compact,
                     dense = dense,
+                    hero = heroPlaceholder,
                 )
             }
 
@@ -367,8 +376,74 @@ private fun MorandiCoverPlaceholder(
     dark: Boolean,
     compact: Boolean,
     dense: Boolean,
+    hero: Boolean = false,
 ) {
     val fg = palette.foreground(dark)
+    if (hero) {
+        // Clothbound centered edition style mirrored 1:1 from iOS BookCoverView.placeholderCover (heroPlaceholder).
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (dark) 0.05f else 0.16f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = if (dark) 0.20f else 0.08f),
+                            ),
+                        ),
+                    ),
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(start = 22.dp, end = 18.dp, top = 20.dp, bottom = 20.dp)
+                    .border(
+                        BorderStroke(0.75.dp, fg.copy(alpha = 0.10f)),
+                        RoundedCornerShape(4.dp),
+                    ),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = title,
+                    color = fg,
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 24.sp,
+                    lineHeight = 32.sp,
+                    letterSpacing = 0.8.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 28.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(width = 24.dp, height = 0.75.dp)
+                        .background(fg.copy(alpha = 0.22f)),
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = format.uppercase(),
+                    color = fg.copy(alpha = 0.40f),
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 10.sp,
+                    letterSpacing = 2.4.sp,
+                    modifier = Modifier.padding(bottom = 30.dp),
+                )
+            }
+        }
+        return
+    }
     if (compact) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(

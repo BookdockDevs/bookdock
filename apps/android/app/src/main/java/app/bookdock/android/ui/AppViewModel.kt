@@ -13,8 +13,12 @@ import app.bookdock.android.model.ArchiveStatsSnapshot
 import app.bookdock.android.model.ArchiveDailyPoint
 import app.bookdock.android.model.ArchiveBookQuery
 import app.bookdock.android.model.ArchiveReviewItem
+import app.bookdock.android.model.BatchOperationResult
 import app.bookdock.android.model.BookArchiveDetail
 import app.bookdock.android.model.BookArchiveTarget
+import app.bookdock.android.model.BookImportDestination
+import app.bookdock.android.model.LibraryListDensity
+import app.bookdock.android.model.LibraryViewMode
 import app.bookdock.android.model.ReaderMark
 import android.content.Context
 import android.net.ConnectivityManager
@@ -193,7 +197,17 @@ data class AppUiState(
     val readerThemeGeneration: Long = 0L,
     val gridColumns: GridColumnsMode = GridColumnsMode.AUTO,
     val coverDisplayMode: CoverDisplayMode = CoverDisplayMode.FULL_BOTTOM,
+    val libraryViewMode: LibraryViewMode = LibraryViewMode.GRID,
+    val libraryListDensity: LibraryListDensity = LibraryListDensity.COMPACT,
+    val galleryMotionEnabled: Boolean = true,
+    val correspondingTitle: String? = null,
+    val defaultImportDestination: BookImportDestination = BookImportDestination.DEVICE,
+    val normalizeTitle: Boolean = true,
+    val trashAutoCleanDays: Int = 30,
+    val serverVersion: String? = null,
     val sourceFilter: LibrarySourceFilter = LibrarySourceFilter.ALL,
+    val formatFilter: String? = null,
+    val readStatusFilter: String? = null,
     val sortField: BookSortField = BookSortField.LAST_READ,
     val sortOrder: BookSortOrder = BookSortOrder.DESC,
     val sharedSortField: BookSortField = BookSortField.CREATED_AT,
@@ -362,6 +376,7 @@ data class AppUiState(
     // Directory selection (shelf/category/tag) is library context, not a filter-menu filter (mirrors iOS AppModel.hasActiveFilters).
     val hasActiveFilters: Boolean
         get() = (!viewingTrash && searchQuery.isNotBlank()) || authorFilter != null || seriesFilter != null ||
+            formatFilter != null || (!viewingTrash && readStatusFilter != null) ||
             (isConnected && activeLibrary == null && sourceFilter != LibrarySourceFilter.ALL)
 
     val canManageClassification: Boolean
@@ -684,6 +699,14 @@ data class AppUiState(
     private fun matchesMetadataFilters(item: LibraryBookItem): Boolean {
         if (authorFilter != null && item.authorNames.none { it.equals(authorFilter, ignoreCase = true) }) return false
         if (seriesFilter != null && !item.seriesName.equals(seriesFilter, ignoreCase = true)) return false
+        if (formatFilter != null && !item.format.equals(formatFilter, ignoreCase = true)) return false
+        if (!viewingTrash && activeLibrary == null && readStatusFilter != null) {
+            val status = when (item) {
+                is LibraryBookItem.Device -> item.book.readStatus
+                is LibraryBookItem.Server -> item.book.readStatus
+            } ?: "idle"
+            if (!status.equals(readStatusFilter, ignoreCase = true)) return false
+        }
         if (selectedShelfId != null) {
             val shelf = when (item) {
                 is LibraryBookItem.Server -> item.book.shelfId
@@ -1028,6 +1051,12 @@ class AppViewModel(context: Context) {
             enabledBookSummaryCards = prefs.loadEnabledBookSummaryCards(),
             gridColumns = prefs.loadGridColumns(),
             coverDisplayMode = prefs.loadCoverDisplayMode(),
+            libraryViewMode = prefs.loadLibraryViewMode(),
+            libraryListDensity = prefs.loadLibraryListDensity(),
+            galleryMotionEnabled = prefs.loadGalleryMotionEnabled(),
+            defaultImportDestination = prefs.loadDefaultImportDestination(),
+            normalizeTitle = prefs.loadNormalizeTitle(),
+            trashAutoCleanDays = prefs.loadTrashAutoCleanDays(),
             sourceFilter = prefs.loadSourceFilter(),
             sortField = prefs.loadSortField(),
             fullLibrarySearch = prefs.loadFullLibrarySearch(),
@@ -1369,6 +1398,438 @@ class AppViewModel(context: Context) {
     fun setCoverDisplayMode(mode: CoverDisplayMode) {
         prefs.saveCoverDisplayMode(mode)
         _state.update { it.copy(coverDisplayMode = mode) }
+    }
+
+    fun setLibraryViewMode(mode: LibraryViewMode) {
+        prefs.saveLibraryViewMode(mode)
+        _state.update { it.copy(libraryViewMode = mode) }
+    }
+
+    fun setLibraryListDensity(density: LibraryListDensity) {
+        prefs.saveLibraryListDensity(density)
+        _state.update { it.copy(libraryListDensity = density) }
+    }
+
+    fun setGalleryMotionEnabled(enabled: Boolean) {
+        prefs.saveGalleryMotionEnabled(enabled)
+        _state.update { it.copy(galleryMotionEnabled = enabled) }
+    }
+
+    fun setFormatFilter(format: String?) {
+        _state.update { it.copy(formatFilter = format?.lowercase()?.takeIf { f -> f.isNotBlank() }) }
+        refreshLibrarySearch()
+    }
+
+    fun setReadStatusFilter(status: String?) {
+        _state.update { it.copy(readStatusFilter = status?.takeIf { s -> s.isNotBlank() }) }
+        refreshLibrarySearch()
+    }
+
+    fun setDefaultImportDestination(destination: BookImportDestination) {
+        prefs.saveDefaultImportDestination(destination)
+        _state.update { it.copy(defaultImportDestination = destination) }
+    }
+
+    private val librarySettingsMutex = Mutex()
+
+    private fun applyLibrarySettings(server: BookDockServer, account: ServerAccount, res: app.bookdock.android.model.ServerGeneralSettings) {
+        if (activeServer !== server || _state.value.connectedAccount != account) return
+        prefs.cacheLibrarySettings(account.scopeKey, res.normalizeTitle, res.trashAutoCleanDays)
+        _state.update { it.copy(normalizeTitle = res.normalizeTitle, trashAutoCleanDays = res.trashAutoCleanDays) }
+    }
+
+    fun setNormalizeTitle(enabled: Boolean) {
+        val server = activeServer
+        val account = _state.value.connectedAccount
+        if (server == null || account == null) {
+            prefs.saveNormalizeTitle(enabled)
+            _state.update { it.copy(normalizeTitle = enabled) }
+            return
+        }
+        scope.launch {
+            runCatching { librarySettingsMutex.withLock { server.setNormalizeTitle(enabled) } }
+                .onSuccess { res ->
+                    applyLibrarySettings(server, account, res)
+                }
+                .onFailure { e ->
+                    if (activeServer === server && _state.value.connectedAccount == account) showToast(formatServerError(e as? ServerException ?: ServerException.Transport(IOException(e.message))))
+                }
+        }
+    }
+
+    fun setTrashAutoCleanDays(days: Int) {
+        val server = activeServer
+        val account = _state.value.connectedAccount
+        if (server == null || account == null) {
+            prefs.saveTrashAutoCleanDays(days)
+            _state.update { it.copy(trashAutoCleanDays = days) }
+            return
+        }
+        scope.launch {
+            runCatching { librarySettingsMutex.withLock { server.setTrashAutoCleanDays(days) } }
+                .onSuccess { res ->
+                    applyLibrarySettings(server, account, res)
+                }
+                .onFailure { e ->
+                    if (activeServer === server && _state.value.connectedAccount == account) showToast(formatServerError(e as? ServerException ?: ServerException.Transport(IOException(e.message))))
+                }
+        }
+    }
+
+    suspend fun refreshSettingsExtras() {
+        val server = activeServer ?: return
+        val account = _state.value.connectedAccount ?: return
+        runCatching { librarySettingsMutex.withLock { server.fetchGeneralSettings() } }.onSuccess { res ->
+            applyLibrarySettings(server, account, res)
+        }
+        runCatching { server.fetchSystemVersion() }.onSuccess { version ->
+            if (activeServer === server && _state.value.connectedAccount == account && !version.isNullOrBlank()) {
+                _state.update { it.copy(serverVersion = version) }
+            }
+        }
+    }
+
+    suspend fun loadReviewCommentLikers(reviewId: String, commentId: String): Result<List<app.bookdock.android.data.server.IdeaLiker>> =
+        runCatching {
+            val server = activeServer ?: throw ServerException.Api(401, "UNAUTHORIZED", null)
+            server.reviewCommentLikers(reviewId, commentId)
+        }
+
+    suspend fun batchOrganizeBooks(
+        items: List<LibraryBookItem>,
+        shelfChanged: Boolean,
+        shelfId: String?,
+        categoryChanged: Boolean,
+        categoryPath: List<String>?,
+        addTags: List<String>,
+        removeTags: List<String>,
+    ): BatchOperationResult {
+        val origin = _state.value
+        val server = activeServer
+        val account = origin.connectedAccount
+        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        val succeeded = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        var lastError: String? = null
+
+        val deviceItems = items.filterIsInstance<LibraryBookItem.Device>()
+        val serverItems = items.filterIsInstance<LibraryBookItem.Server>()
+
+        if (deviceItems.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                for (item in deviceItems) {
+                    runCatching {
+                        checkDirectory(origin)
+                        val current = _state.value.deviceCatalogSnapshot.membership[item.book.id]
+                            ?: DeviceCatalogMembership()
+                        val nextShelf = if (shelfChanged) {
+                            if (shelfId != null && !DeviceCatalogStore.isDeviceShelfId(shelfId)) origin.accountShelfKey(shelfId)
+                            else shelfId
+                        } else current.shelfId
+                        val nextCat = if (categoryChanged) categoryPath.orEmpty() else current.categoryPath
+                        val nextTags = (current.tags + addTags).filterNot { it in removeTags }.distinct()
+                        saveDeviceMembership(
+                            item.book.id,
+                            DeviceCatalogMembership(shelfId = nextShelf, categoryPath = nextCat, tags = nextTags),
+                        )?.let { error(it) }
+                    }.onSuccess {
+                        succeeded.add(item.stableId)
+                    }.onFailure { e ->
+                        failed.add(item.stableId)
+                        lastError = e.message
+                    }
+                }
+            }
+        }
+
+        if (serverItems.isNotEmpty()) {
+            if (server == null || account == null || !stillCurrent()) {
+                serverItems.forEach { failed.add(it.stableId) }
+            } else {
+                val ids = serverItems.map { it.book.id }
+                runCatching {
+                    server.batchOrganizePrivateBooks(
+                        ids = ids,
+                        shelfChanged = shelfChanged,
+                        shelfId = if (shelfId != null && DeviceCatalogStore.isDeviceShelfId(shelfId)) null else shelfId,
+                        categoryChanged = categoryChanged,
+                        categoryPath = categoryPath,
+                        addTags = addTags,
+                        removeTags = removeTags,
+                    )
+                }.onSuccess { res ->
+                    val failedSet = res.failedIds.toSet()
+                    serverItems.forEach { item ->
+                        if (item.book.id in failedSet) failed.add(item.stableId)
+                        else succeeded.add(item.stableId)
+                    }
+                    if (stillCurrent()) refreshLibrary(userInitiated = false)
+                }.onFailure { e ->
+                    serverItems.forEach { failed.add(it.stableId) }
+                    lastError = formatServerError(e as? ServerException ?: ServerException.Transport(IOException(e.message)))
+                }
+            }
+        }
+
+        return BatchOperationResult(succeededIds = succeeded, failedIds = failed, errorMessage = lastError)
+    }
+
+    suspend fun batchUpdatePinned(items: List<LibraryBookItem>, pinned: Boolean): BatchOperationResult {
+        val origin = _state.value
+        val server = activeServer
+        val account = origin.connectedAccount
+        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        val succeeded = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        var lastError: String? = null
+        val deviceItems = items.filterIsInstance<LibraryBookItem.Device>()
+        val serverItems = items.filterIsInstance<LibraryBookItem.Server>()
+        if (deviceItems.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                for (item in deviceItems) {
+                    runCatching { checkNotNull(vault.updateBookVisibility(item.book.id, pinned = pinned)) }
+                        .onSuccess { succeeded.add(item.stableId) }
+                        .onFailure { failed.add(item.stableId); lastError = it.message }
+                }
+            }
+            reloadDeviceBooks()
+        }
+        if (serverItems.isNotEmpty()) {
+            if (server == null || account == null || !stillCurrent()) {
+                serverItems.forEach { failed.add(it.stableId) }
+            } else {
+                runCatching { server.batchUpdatePrivateBooks(serverItems.map { it.book.id }, pinned = pinned) }
+                    .onSuccess { res ->
+                        val failedSet = res.failedIds.toSet()
+                        val updatedIds = serverItems.filterNot { it.book.id in failedSet }.map { it.book.id }.toSet()
+                        serverItems.forEach { item ->
+                            if (item.book.id in failedSet) failed.add(item.stableId)
+                            else succeeded.add(item.stableId)
+                        }
+                        _state.update { st ->
+                        if (!stillCurrent()) return@update st
+                            st.copy(
+                                serverBooks = st.serverBooks.map { if (it.id in updatedIds) it.copy(pinned = pinned) else it },
+                                serverSearchBooks = st.serverSearchBooks?.map { if (it.id in updatedIds) it.copy(pinned = pinned) else it },
+                            )
+                        }
+                    }
+                    .onFailure { e ->
+                        serverItems.forEach { failed.add(it.stableId) }
+                        lastError = formatServerError(e as? ServerException ?: ServerException.Transport(IOException(e.message)))
+                    }
+            }
+        }
+        return BatchOperationResult(succeeded, failed, lastError)
+    }
+
+    suspend fun batchUpdateHidden(items: List<LibraryBookItem>, hidden: Boolean): BatchOperationResult {
+        val origin = _state.value
+        val server = activeServer
+        val account = origin.connectedAccount
+        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        val succeeded = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        var lastError: String? = null
+        val deviceItems = items.filterIsInstance<LibraryBookItem.Device>()
+        val serverItems = items.filterIsInstance<LibraryBookItem.Server>()
+        if (deviceItems.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                for (item in deviceItems) {
+                    runCatching { checkNotNull(vault.updateBookVisibility(item.book.id, hidden = hidden)) }
+                        .onSuccess { succeeded.add(item.stableId) }
+                        .onFailure { failed.add(item.stableId); lastError = it.message }
+                }
+            }
+            reloadDeviceBooks()
+        }
+        if (serverItems.isNotEmpty()) {
+            if (server == null || account == null || !stillCurrent()) {
+                serverItems.forEach { failed.add(it.stableId) }
+            } else {
+                runCatching { server.batchUpdatePrivateBooks(serverItems.map { it.book.id }, hidden = hidden) }
+                    .onSuccess { res ->
+                        val failedSet = res.failedIds.toSet()
+                        val updatedIds = serverItems.filterNot { it.book.id in failedSet }.map { it.book.id }.toSet()
+                        serverItems.forEach { item ->
+                            if (item.book.id in failedSet) failed.add(item.stableId)
+                            else succeeded.add(item.stableId)
+                        }
+                        _state.update { st ->
+                        if (!stillCurrent()) return@update st
+                            st.copy(
+                                serverBooks = st.serverBooks.map { if (it.id in updatedIds) it.copy(hidden = hidden) else it },
+                                serverSearchBooks = st.serverSearchBooks?.map { if (it.id in updatedIds) it.copy(hidden = hidden) else it },
+                            )
+                        }
+                    }
+                    .onFailure { e ->
+                        serverItems.forEach { failed.add(it.stableId) }
+                        lastError = formatServerError(e as? ServerException ?: ServerException.Transport(IOException(e.message)))
+                    }
+            }
+        }
+        return BatchOperationResult(succeeded, failed, lastError)
+    }
+
+    suspend fun batchUpdateReadStatus(items: List<LibraryBookItem>, status: ReaderReadStatus): BatchOperationResult {
+        val origin = _state.value
+        val server = activeServer
+        val account = origin.connectedAccount
+        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        val succeeded = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        var lastError: String? = null
+        for (item in items) {
+            when (item) {
+                is LibraryBookItem.Device -> {
+                    runCatching {
+                        withContext(Dispatchers.IO) { checkNotNull(vault.updateBookReadStatus(item.book.id, status.rawValue)) }
+                    }.onSuccess { succeeded.add(item.stableId) }
+                        .onFailure { failed.add(item.stableId); lastError = it.message }
+                }
+                is LibraryBookItem.Server -> {
+                    if (server == null || !stillCurrent()) {
+                        failed.add(item.stableId)
+                    } else {
+                        runCatching { server.updateReadStatus(item.book.id, status.rawValue) }
+                            .onSuccess { succeeded.add(item.stableId) }
+                            .onFailure { e -> failed.add(item.stableId); lastError = e.message }
+                    }
+                }
+            }
+        }
+        if (items.any { it is LibraryBookItem.Device }) reloadDeviceBooks()
+        if (items.any { it is LibraryBookItem.Server } && server != null) {
+            val updatedSet = items.filterIsInstance<LibraryBookItem.Server>().filter { it.stableId in succeeded }.map { it.book.id }.toSet()
+            if (updatedSet.isNotEmpty()) {
+                _state.update { st ->
+                    if (!stillCurrent()) return@update st
+                    st.copy(
+                        serverBooks = st.serverBooks.map { if (it.id in updatedSet) it.copy(readStatus = status.rawValue) else it },
+                        serverSearchBooks = st.serverSearchBooks?.map { if (it.id in updatedSet) it.copy(readStatus = status.rawValue) else it },
+                    )
+                }
+            }
+        }
+        return BatchOperationResult(succeeded, failed, lastError)
+    }
+
+    suspend fun batchTrashBooks(items: List<LibraryBookItem>, deleteUserData: Boolean): BatchOperationResult {
+        val origin = _state.value
+        val server = activeServer
+        val account = origin.connectedAccount
+        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        val succeeded = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        var lastError: String? = null
+        val deviceItems = items.filterIsInstance<LibraryBookItem.Device>()
+        val serverItems = items.filterIsInstance<LibraryBookItem.Server>()
+        if (deviceItems.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                for (item in deviceItems) {
+                    runCatching { vault.moveToTrash(item.book.id, deleteUserData, origin.trashAutoCleanDays) }
+                        .onSuccess { if (it != null) succeeded.add(item.stableId) else failed.add(item.stableId) }
+                        .onFailure { failed.add(item.stableId); lastError = it.message }
+                }
+            }
+            reloadDeviceBooks()
+        }
+        if (serverItems.isNotEmpty()) {
+            if (server == null || account == null || !stillCurrent()) {
+                serverItems.forEach { failed.add(it.stableId) }
+            } else {
+                val collected = serverItems.filter { it.book.kind == "shared" }
+                val own = serverItems.filter { it.book.kind != "shared" }
+                if (own.isNotEmpty()) {
+                    runCatching { server.batchTrashPrivateBooks(own.map { it.book.id }, deleteUserData) }
+                        .onSuccess { res ->
+                            val failedSet = res.failedIds.toSet()
+                            own.forEach { item ->
+                                if (item.book.id in failedSet) failed.add(item.stableId)
+                                else succeeded.add(item.stableId)
+                            }
+                        }
+                        .onFailure { e ->
+                            own.forEach { failed.add(it.stableId) }
+                            lastError = formatServerError(e as? ServerException ?: ServerException.Transport(IOException(e.message)))
+                        }
+                }
+                for (item in collected) {
+                    if (!stillCurrent()) {
+                        failed.add(item.stableId)
+                        continue
+                    }
+                    runCatching { server.moveBookToTrash(item.book.id, deleteUserData) }
+                        .onSuccess { succeeded.add(item.stableId) }
+                        .onFailure { e -> failed.add(item.stableId); lastError = e.message }
+                }
+                if (stillCurrent()) refreshLibrary(userInitiated = false)
+                if (stillCurrent() && _state.value.viewingTrash) refreshTrash()
+            }
+        }
+        return BatchOperationResult(succeeded, failed, lastError)
+    }
+
+    suspend fun batchRestoreBooks(items: List<LibraryBookItem>): BatchOperationResult {
+        val origin = _state.value
+        val server = activeServer
+        val account = origin.connectedAccount
+        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        val succeeded = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        var lastError: String? = null
+        for (item in items) {
+            when (item) {
+                is LibraryBookItem.Device -> {
+                    runCatching { withContext(Dispatchers.IO) { vault.restoreFromTrash(item.book.id) } }
+                        .onSuccess { if (it != null) succeeded.add(item.stableId) else failed.add(item.stableId) }
+                        .onFailure { failed.add(item.stableId); lastError = it.message }
+                }
+                is LibraryBookItem.Server -> {
+                    if (server == null || !stillCurrent()) failed.add(item.stableId)
+                    else runCatching { server.restoreBookFromTrash(item.book.id) }
+                        .onSuccess { succeeded.add(item.stableId) }
+                        .onFailure { failed.add(item.stableId); lastError = it.message }
+                }
+            }
+        }
+        reloadDeviceBooks()
+        if (server != null && stillCurrent()) refreshTrash()
+        if (stillCurrent()) refreshLibrary(userInitiated = false)
+        return BatchOperationResult(succeeded, failed, lastError)
+    }
+
+    suspend fun batchPurgeBooks(items: List<LibraryBookItem>): BatchOperationResult {
+        val origin = _state.value
+        val server = activeServer
+        val account = origin.connectedAccount
+        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        val succeeded = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        var lastError: String? = null
+        for (item in items) {
+            when (item) {
+                is LibraryBookItem.Device -> {
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            check(vault.permanentlyDeleteBook(item.book.id, requireNotNull(item.book.deletedAtMs)))
+                            removeDeviceMembership(item.book.id)
+                        }
+                    }.onSuccess { succeeded.add(item.stableId) }
+                        .onFailure { failed.add(item.stableId); lastError = it.message }
+                }
+                is LibraryBookItem.Server -> {
+                    if (server == null || !stillCurrent()) failed.add(item.stableId)
+                    else runCatching { server.permanentlyDeleteBook(item.book.id, requireNotNull(item.book.deletedAtMs)) }
+                        .onSuccess { succeeded.add(item.stableId) }
+                        .onFailure { failed.add(item.stableId); lastError = it.message }
+                }
+            }
+        }
+        reloadDeviceBooks()
+        if (server != null && stillCurrent()) refreshTrash()
+        return BatchOperationResult(succeeded, failed, lastError)
     }
 
     fun setSourceFilter(filter: LibrarySourceFilter) {
@@ -1934,6 +2395,8 @@ class AppViewModel(context: Context) {
         _state.update {
             it.copy(
                 sourceFilter = LibrarySourceFilter.ALL,
+                formatFilter = null,
+                readStatusFilter = null,
                 searchQuery = "",
                 serverSearchBooks = null,
                 serverSearchLoading = false,
@@ -2971,7 +3434,7 @@ class AppViewModel(context: Context) {
                     return
                 }
                 scope.launch {
-                    withContext(Dispatchers.IO) { vault.moveToTrash(item.book.id, clearReadingData) }
+                    withContext(Dispatchers.IO) { vault.moveToTrash(item.book.id, clearReadingData, _state.value.trashAutoCleanDays) }
                     reloadDeviceBooks()
                     refreshStorageSummary()
                     _state.update { st ->
@@ -3059,7 +3522,7 @@ class AppViewModel(context: Context) {
         when (item) {
             is LibraryBookItem.Device -> {
                 scope.launch {
-                    withContext(Dispatchers.IO) { vault.permanentlyDeleteBook(item.book.id); removeDeviceMembership(item.book.id) }
+                    withContext(Dispatchers.IO) { if (vault.permanentlyDeleteBook(item.book.id, requireNotNull(item.book.deletedAtMs))) removeDeviceMembership(item.book.id) }
                     reloadDeviceBooks()
                     refreshStorageSummary()
                     showToast(localizedContext.getString(R.string.permanently_deleted_toast))
@@ -3097,7 +3560,7 @@ class AppViewModel(context: Context) {
             for (item in targets) {
                 when (item) {
                     is LibraryBookItem.Device -> {
-                        withContext(Dispatchers.IO) { vault.permanentlyDeleteBook(item.book.id); removeDeviceMembership(item.book.id) }
+                        withContext(Dispatchers.IO) { if (vault.permanentlyDeleteBook(item.book.id, requireNotNull(item.book.deletedAtMs))) removeDeviceMembership(item.book.id) }
                     }
                     is LibraryBookItem.Server -> {
                         val deletedAt = item.deletedAtMs
@@ -3232,6 +3695,7 @@ class AppViewModel(context: Context) {
         stopReaderWarmup()
         clearAllUploadStates()
         activeServer?.readerRequests?.close()
+        answerUploadConfirmation(false)
         activeServer = null
         readingRules.catalogs.switchAccount(null)
         cancelReaderReads()
@@ -3252,6 +3716,9 @@ class AppViewModel(context: Context) {
             it.copy(
                 directorySession = it.directorySession + 1,
                 connectedAccount = null,
+                normalizeTitle = prefs.loadNormalizeTitle(),
+                trashAutoCleanDays = prefs.loadTrashAutoCleanDays(),
+                serverVersion = null,
                 readingGoals = prefs.loadReadingGoals(null),
                 accountReaderTheme = null,
                 accountProfile = null,
@@ -3356,6 +3823,7 @@ class AppViewModel(context: Context) {
             coverCache.evictAll()
             releaseTemporaryReaderFile()
         }
+        if (activeServer !== server) answerUploadConfirmation(false)
         activeServer = server
         readingRules.catalogs.switchAccount(account)
         uploadRetryBackoffMs = 10_000L
@@ -3380,6 +3848,9 @@ class AppViewModel(context: Context) {
             it.copy(
                 directorySession = it.directorySession + 1,
                 connectedAccount = account,
+                normalizeTitle = prefs.cachedNormalizeTitle(account.scopeKey),
+                trashAutoCleanDays = prefs.cachedRetention(account.scopeKey),
+                serverVersion = null,
                 localProfile = app.bookdock.android.data.device.LocalProfile(),
                 localAvatarBytes = null,
                 unreadNotificationCount = if (switchingAccount) 0 else it.unreadNotificationCount,
@@ -3543,6 +4014,14 @@ class AppViewModel(context: Context) {
     }
 
     private suspend fun reloadDeviceBooks() {
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            for (book in vault.listTrashedBooks()) {
+                val expires = book.trashExpiresAtMs ?: continue
+                val deleted = book.deletedAtMs ?: continue
+                if (expires <= now && vault.permanentlyDeleteBook(book.id, deleted)) removeDeviceMembership(book.id)
+            }
+        }
         val snapshot = withContext(Dispatchers.IO) { runCatching { deviceCatalog.load() } }
         if (snapshot.isFailure) showToast(localizedContext.getString(R.string.directory_read_error))
         val (books, trashed) = withContext(Dispatchers.IO) {
@@ -3746,16 +4225,78 @@ class AppViewModel(context: Context) {
 
     // --- Device Import & Deletion ---
 
+    private var uploadConfirmation: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+
+    fun answerUploadConfirmation(confirmed: Boolean) {
+        uploadConfirmation?.complete(confirmed)
+    }
+
+    fun uploadLibraryUris(uris: List<Uri>, expectedScope: String) {
+        val server = activeServer ?: return
+        val origin = _state.value
+        fun current() = activeServer === server && _state.value.connectedAccount?.scopeKey == expectedScope &&
+            _state.value.allowsServerUpload
+        if (!current() || uris.isEmpty() || origin.importingDeviceBook) return
+        scope.launch {
+            _state.update { it.copy(importingDeviceBook = true) }
+            var completed = 0
+            var failed = 0
+            var message: String? = null
+            try {
+                for (uri in uris) {
+                    if (!current()) return@launch
+                    try {
+                        val result = importer.withUploadSource(uri, origin.instanceInfo?.uploadMaxBytes) { file, name ->
+                            if (!current()) return@withUploadSource null
+                            val first = server.uploadLibraryFile(file, name, false)
+                            if (first.correspondingTitle == null) return@withUploadSource first
+                            val confirmed = withContext(Dispatchers.Main) {
+                                if (!current()) return@withContext false
+                                val answer = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                                uploadConfirmation = answer
+                                _state.update { it.copy(correspondingTitle = first.correspondingTitle) }
+                                try { answer.await() } finally {
+                                    uploadConfirmation = null
+                                    _state.update { it.copy(correspondingTitle = null) }
+                                }
+                            }
+                            if (confirmed && current()) server.uploadLibraryFile(file, name, true) else null
+                        } ?: continue
+                        if (!current()) return@launch
+                        completed++
+                        if (!result.duplicated) highlightBook("server:${result.id}")
+                        message = localizedContext.getString(if (result.duplicated) R.string.upload_book_duplicate_generic else R.string.upload_book_success)
+                    } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        failed++
+                        message = when (e) {
+                            is ImportException -> formatImportError(e)
+                            is ServerException -> formatServerError(e)
+                            else -> localizedContext.getString(R.string.import_error_open)
+                        }
+                    }
+                }
+                if (!current()) return@launch
+                if (completed > 0) refreshLibrary(userInitiated = false)
+                if (completed + failed > 1) showToast(localizedContext.getString(R.string.batch_partial_fmt, completed, failed))
+                else message?.let { showToast(it) }
+            } finally {
+                _state.update { it.copy(importingDeviceBook = false) }
+            }
+        }
+    }
+
     fun importDeviceUri(uri: Uri) = importDeviceUris(listOf(uri))
 
     fun importDeviceUris(uris: List<Uri>) {
         if (uris.isEmpty() || _state.value.importingDeviceBook) return
+        val normalize = _state.value.normalizeTitle
         scope.launch {
             _state.update { it.copy(importingDeviceBook = true) }
             try {
                 if (uris.size == 1) {
                     try {
-                        val book = importer.importUri(uris.first())
+                        val book = importer.importUri(uris.first(), normalize)
                         reloadDeviceBooks()
                         refreshStorageSummary()
                         val item = LibraryBookItem.Device(book)
@@ -3776,7 +4317,7 @@ class AppViewModel(context: Context) {
                 var lastImported: DeviceBook? = null
                 for (uri in uris) {
                     try {
-                        lastImported = importer.importUri(uri)
+                        lastImported = importer.importUri(uri, normalize)
                         importedCount++
                     } catch (e: CancellationException) {
                         throw e
@@ -3839,7 +4380,7 @@ class AppViewModel(context: Context) {
                         return@count false
                     }
                     try {
-                        vault.moveToTrash(book.id, clearReadingData = false) != null
+                        vault.moveToTrash(book.id, clearReadingData = false, retentionDays = _state.value.trashAutoCleanDays) != null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -5561,6 +6102,87 @@ class AppViewModel(context: Context) {
         ) }
     }
 
+    suspend fun galleryDetail(book: LibraryBookItem): BookArchiveDetail? {
+        val target = BookArchiveTarget.fromLibraryItem(book)
+        bookCache.fresh(target)?.let { return it }
+        val server = activeServer
+        val account = _state.value.connectedAccount
+        val hidden = _state.value.showsHiddenBooks
+        val detail = try {
+            readArchiveDetail(target, book, server, account, hidden)
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (!target.isDevice && (activeServer !== server || _state.value.connectedAccount != account)) return null
+            if (e is ServerException && e.deniesAccess) {
+                bookCache.remove(target)
+                return null
+            }
+            return bookCache.peek(target)
+        }
+        currentCoroutineContext().ensureActive()
+        if (hidden != _state.value.showsHiddenBooks ||
+            (!target.isDevice && (activeServer !== server || _state.value.connectedAccount != account))) return null
+        bookCache.put(target, detail)
+        return detail
+    }
+
+    private suspend fun readArchiveDetail(
+        target: BookArchiveTarget,
+        libraryBook: LibraryBookItem?,
+        server: BookDockServer?,
+        account: ServerAccount?,
+        showHidden: Boolean,
+    ): BookArchiveDetail {
+        return when {
+            target.isDevice -> withContext(Dispatchers.IO) {
+                val bookId = target.bookId
+                val sessions = vault.listReadingSessions(bookId)
+                val completions = vault.listReadingCompletions(bookId)
+                val deviceBook = (libraryBook as? LibraryBookItem.Device)?.book
+                    ?: _state.value.deviceBooks.firstOrNull { it.id == bookId }
+                    ?: _state.value.trashedDeviceBooks.firstOrNull { it.id == bookId }
+                if (deviceBook != null) {
+                    val snap = app.bookdock.android.data.device.DeviceReadingStatistics.compute(
+                        books = listOf(deviceBook),
+                        memberships = _state.value.deviceCatalogSnapshot.membership,
+                        sessions = sessions,
+                        completions = completions,
+                        range = app.bookdock.android.model.ArchiveStatsRange.ALL,
+                    )
+                    app.bookdock.android.model.BookArchiveDetail(
+                        bookId = bookId,
+                        title = target.title.ifBlank { deviceBook.title },
+                        author = target.author,
+                        totalSeconds = snap.summary.totalSeconds,
+                        readingDays = snap.summary.totalReadingDays,
+                        coveragePercent = deviceBook.progressPercent.takeIf { it > 0.0 },
+                        readStatus = deviceBook.readStatus,
+                        sessions = sessions,
+                        completions = completions,
+                        daily = snap.daily,
+                        hourly = snap.hourly,
+                        earliestDate = snap.daily.firstOrNull()?.date,
+                    )
+                } else {
+                    val daily = sessions.groupBy { it.date }.mapValues { (_, list) -> list.sumOf { it.durationSeconds } }
+                    app.bookdock.android.model.BookArchiveDetail(
+                        bookId = bookId,
+                        title = target.title,
+                        author = target.author,
+                        totalSeconds = daily.values.sum(),
+                        readingDays = daily.values.count { it >= 60 },
+                        sessions = sessions.sortedByDescending { it.startedAt ?: it.createdAtMs },
+                        completions = completions.sortedByDescending { it.completedAt },
+                        daily = daily.entries.sortedBy { it.key }.map { (d, sec) -> app.bookdock.android.model.ArchiveDailyPoint(d, sec) },
+                        earliestDate = daily.keys.minOrNull(),
+                    )
+                }
+            }
+            server != null && account != null -> server.readingBookOverview(target.bookId, limit = 100, showHidden = showHidden)
+            else -> throw IllegalStateException(localizedContext.getString(R.string.archive_load_failed))
+        }
+    }
+
     fun loadBookArchive(target: BookArchiveTarget, libraryBook: LibraryBookItem?, force: Boolean = false) {
         val state = _state.value
         if (!target.isDevice && target.accountScope != state.connectedAccount?.scopeKey) return
@@ -5603,54 +6225,7 @@ class AppViewModel(context: Context) {
         val showHidden = _state.value.showsHiddenBooks
         archiveBookJob = scope.launch {
             try {
-                val detail = when {
-                    target.isDevice -> withContext(Dispatchers.IO) {
-                        val bookId = target.bookId
-                        val sessions = vault.listReadingSessions(bookId)
-                        val completions = vault.listReadingCompletions(bookId)
-                        val deviceBook = (libraryBook as? LibraryBookItem.Device)?.book
-                            ?: _state.value.deviceBooks.firstOrNull { it.id == bookId }
-                            ?: _state.value.trashedDeviceBooks.firstOrNull { it.id == bookId }
-                        if (deviceBook != null) {
-                            val snap = app.bookdock.android.data.device.DeviceReadingStatistics.compute(
-                                books = listOf(deviceBook),
-                                memberships = _state.value.deviceCatalogSnapshot.membership,
-                                sessions = sessions,
-                                completions = completions,
-                                range = app.bookdock.android.model.ArchiveStatsRange.ALL,
-                            )
-                            app.bookdock.android.model.BookArchiveDetail(
-                                bookId = bookId,
-                                title = target.title.ifBlank { deviceBook.title },
-                                author = target.author,
-                                totalSeconds = snap.summary.totalSeconds,
-                                readingDays = snap.summary.totalReadingDays,
-                                coveragePercent = deviceBook.progressPercent.takeIf { it > 0.0 },
-                                readStatus = deviceBook.readStatus,
-                                sessions = sessions,
-                                completions = completions,
-                                daily = snap.daily,
-                                hourly = snap.hourly,
-                                earliestDate = snap.daily.firstOrNull()?.date,
-                            )
-                        } else {
-                            val daily = sessions.groupBy { it.date }.mapValues { (_, list) -> list.sumOf { it.durationSeconds } }
-                            app.bookdock.android.model.BookArchiveDetail(
-                                bookId = bookId,
-                                title = target.title,
-                                author = target.author,
-                                totalSeconds = daily.values.sum(),
-                                readingDays = daily.values.count { it >= 60 },
-                                sessions = sessions.sortedByDescending { it.startedAt ?: it.createdAtMs },
-                                completions = completions.sortedByDescending { it.completedAt },
-                                daily = daily.entries.sortedBy { it.key }.map { (d, sec) -> app.bookdock.android.model.ArchiveDailyPoint(d, sec) },
-                                earliestDate = daily.keys.minOrNull(),
-                            )
-                        }
-                    }
-                    server != null && account != null -> server.readingBookOverview(target.bookId, limit = 100, showHidden = showHidden)
-                    else -> throw IllegalStateException(localizedContext.getString(R.string.archive_load_failed))
-                }
+                val detail = readArchiveDetail(target, libraryBook, server, account, showHidden)
                 currentCoroutineContext().ensureActive()
                 if (_state.value.archiveOwner != target || _state.value.showsHiddenBooks != showHidden ||
                     (!target.isDevice && (activeServer !== server || _state.value.connectedAccount != account))) return@launch

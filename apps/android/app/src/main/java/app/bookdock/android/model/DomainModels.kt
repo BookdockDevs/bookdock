@@ -92,6 +92,8 @@ data class DeviceBook(
     val addedAtMs: Long = System.currentTimeMillis(),
     val lastReadAtMs: Long? = null,
     val deletedAtMs: Long? = null,
+    val trashExpiresAtMs: Long? = null,
+    val removeReadingData: Boolean = false,
     val progressPercent: Double = 0.0,
     val readStatus: String? = null,
     val pinned: Boolean = false,
@@ -390,6 +392,57 @@ enum class GridColumnsMode(val id: String) {
         fun fromId(id: String?): GridColumnsMode = entries.firstOrNull { it.id == id } ?: AUTO
     }
 }
+
+enum class BookImportDestination(val id: String) {
+    DEVICE("device"),
+    SERVER("server"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): BookImportDestination = entries.firstOrNull { it.id == id } ?: DEVICE
+    }
+}
+
+enum class LibraryViewMode(val id: String) {
+    GRID("grid"),
+    LIST("list"),
+    GALLERY("gallery"),
+    ;
+
+    companion object {
+        fun fromId(id: String?): LibraryViewMode = entries.firstOrNull { it.id == id } ?: GRID
+    }
+}
+
+enum class LibraryListDensity(val id: String) {
+    COMPACT("compact"),
+    COMFORTABLE("comfortable"),
+    EDITORIAL("editorial"),
+    ;
+
+    val showsAmbientBackground: Boolean get() = this == EDITORIAL
+    val showsProgressBar: Boolean get() = this != COMPACT
+    val showsTaxonomy: Boolean get() = this != COMPACT
+    val showsMetadata: Boolean get() = this != COMPACT
+    val showsActionButton: Boolean get() = this != COMPACT
+
+    companion object {
+        fun fromId(id: String?): LibraryListDensity = entries.firstOrNull { it.id == id } ?: COMPACT
+    }
+}
+
+data class ServerGeneralSettings(
+    val normalizeTitle: Boolean = true,
+    val trashAutoCleanDays: Int = 30,
+    val trashEnabled: Boolean = true,
+    val maxTrashBytes: Long? = null,
+)
+
+data class BatchOperationResult(
+    val succeededIds: List<String> = emptyList(),
+    val failedIds: List<String> = emptyList(),
+    val errorMessage: String? = null,
+)
 
 enum class LibrarySourceFilter(val id: String) {
     ALL("all"),

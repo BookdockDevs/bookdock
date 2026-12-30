@@ -2,6 +2,7 @@ package app.bookdock.android.data.device
 
 import android.content.Context
 import androidx.core.content.edit
+import app.bookdock.android.model.BookImportDestination
 import app.bookdock.android.model.BookNoteSort
 import app.bookdock.android.model.BookSortField
 import app.bookdock.android.model.BookSortOrder
@@ -11,7 +12,9 @@ import app.bookdock.android.model.DirectorySortDirection
 import app.bookdock.android.model.DirectorySortMode
 import app.bookdock.android.model.DirectorySortPreference
 import app.bookdock.android.model.GridColumnsMode
+import app.bookdock.android.model.LibraryListDensity
 import app.bookdock.android.model.LibrarySourceFilter
+import app.bookdock.android.model.LibraryViewMode
 import app.bookdock.android.model.PageTurnStyle
 import app.bookdock.android.model.ReaderAppearanceConfig
 import app.bookdock.android.model.ReaderHighlightMemory
@@ -118,6 +121,59 @@ class DevicePreferences(context: Context) {
 
     fun saveCoverDisplayMode(mode: CoverDisplayMode) {
         prefs.edit { putString(KEY_COVER_DISPLAY, mode.id) }
+    }
+
+    fun loadLibraryViewMode(): LibraryViewMode =
+        LibraryViewMode.fromId(prefs.getString(KEY_LIBRARY_VIEW_MODE, LibraryViewMode.GRID.id))
+
+    fun saveLibraryViewMode(mode: LibraryViewMode) {
+        prefs.edit { putString(KEY_LIBRARY_VIEW_MODE, mode.id) }
+    }
+
+    fun loadLibraryListDensity(): LibraryListDensity =
+        LibraryListDensity.fromId(prefs.getString(KEY_LIBRARY_LIST_DENSITY, LibraryListDensity.COMPACT.id))
+
+    fun saveLibraryListDensity(density: LibraryListDensity) {
+        prefs.edit { putString(KEY_LIBRARY_LIST_DENSITY, density.id) }
+    }
+
+    fun loadGalleryMotionEnabled(): Boolean =
+        prefs.getBoolean(KEY_GALLERY_MOTION_ENABLED, true)
+
+    fun saveGalleryMotionEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_GALLERY_MOTION_ENABLED, enabled) }
+    }
+
+    fun loadDefaultImportDestination(): BookImportDestination =
+        BookImportDestination.fromId(prefs.getString(KEY_DEFAULT_IMPORT_DEST, BookImportDestination.DEVICE.id))
+
+    fun saveDefaultImportDestination(destination: BookImportDestination) {
+        prefs.edit { putString(KEY_DEFAULT_IMPORT_DEST, destination.id) }
+    }
+
+    fun cacheLibrarySettings(scope: String, normalize: Boolean, days: Int) {
+        prefs.edit {
+            putBoolean("$KEY_NORMALIZE_TITLE.$scope", normalize)
+            putInt("$KEY_TRASH_AUTO_CLEAN_DAYS.$scope", days)
+        }
+    }
+
+    fun cachedNormalizeTitle(scope: String) = prefs.getBoolean("$KEY_NORMALIZE_TITLE.$scope", true)
+
+    fun cachedRetention(scope: String) = prefs.getInt("$KEY_TRASH_AUTO_CLEAN_DAYS.$scope", 30)
+
+    fun loadNormalizeTitle(): Boolean =
+        prefs.getBoolean(KEY_NORMALIZE_TITLE, true)
+
+    fun saveNormalizeTitle(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_NORMALIZE_TITLE, enabled) }
+    }
+
+    fun loadTrashAutoCleanDays(): Int =
+        prefs.getInt(KEY_TRASH_AUTO_CLEAN_DAYS, 30)
+
+    fun saveTrashAutoCleanDays(days: Int) {
+        prefs.edit { putInt(KEY_TRASH_AUTO_CLEAN_DAYS, days) }
     }
 
     fun loadSourceFilter(): LibrarySourceFilter =
@@ -337,6 +393,17 @@ class DevicePreferences(context: Context) {
         prefs.edit { putBoolean(KEY_LOOKUP_APPLY_COVER, value) }
     }
 
+    fun loadBatchExportChoice(owner: String): Pair<String, Boolean> =
+        (prefs.getString("batch_export_format.$owner", null) ?: "keep") to
+            prefs.getBoolean("batch_export_edited.$owner", false)
+
+    fun saveBatchExportChoice(owner: String, format: String, edited: Boolean) {
+        prefs.edit {
+            putString("batch_export_format.$owner", format)
+            putBoolean("batch_export_edited.$owner", edited)
+        }
+    }
+
     fun loadExportFormat(sourceFormat: String): String? =
         prefs.getString("$KEY_EXPORT_FORMAT_PREFIX.${sourceFormat.lowercase()}", null)
 
@@ -553,6 +620,12 @@ class DevicePreferences(context: Context) {
         const val KEY_APP_THEME_MODE = "app_theme_mode"
         const val KEY_GRID_COLUMNS = "library_grid_columns"
         const val KEY_COVER_DISPLAY = "library_cover_display"
+        const val KEY_LIBRARY_VIEW_MODE = "library_view_mode"
+        const val KEY_LIBRARY_LIST_DENSITY = "library_list_density"
+        const val KEY_GALLERY_MOTION_ENABLED = "library_gallery_motion_enabled"
+        const val KEY_DEFAULT_IMPORT_DEST = "library_default_import_destination"
+        const val KEY_NORMALIZE_TITLE = "library_normalize_title"
+        const val KEY_TRASH_AUTO_CLEAN_DAYS = "library_trash_auto_clean_days"
         const val KEY_SOURCE_FILTER = "library_source_filter"
         const val KEY_SORT_FIELD = "library_sort_field"
         const val KEY_SORT_ORDER = "library_sort_order"

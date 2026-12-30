@@ -342,6 +342,22 @@ class BookDockServer internal constructor(
             )
         }
 
+    data class LibraryUpload(val id: String, val duplicated: Boolean, val correspondingTitle: String?)
+
+    suspend fun uploadLibraryFile(file: java.io.File, name: String, allowCorresponding: Boolean): LibraryUpload =
+        withContext(Dispatchers.IO) {
+            val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("file", name, file.asRequestBody("application/octet-stream".toMediaType()))
+                .apply { if (allowCorresponding) addFormDataPart("allowCorresponding", "true") }
+                .build()
+            val root = executeJson(Request.Builder().url(apiUrl("books")).post(body).build())
+            LibraryUpload(
+                root.optJSONObject("data")?.stringOrNull("id") ?: throw ServerException.InvalidResponse(),
+                root.optBoolean("duplicated"),
+                root.optJSONObject("corresponding")?.stringOrNull("title"),
+            )
+        }
+
     suspend fun importDeviceBook(
         payloadJson: String,
         files: List<TransferUploadPart>,
@@ -2961,7 +2977,7 @@ class BookDockServer internal constructor(
 
     suspend fun reviewCommentLikers(reviewId: String, commentId: String): List<IdeaLiker> = withContext(Dispatchers.IO) {
         getJson(apiUrl("reviews", reviewId, "comments", commentId, "likers"))
-            .optJSONArray("data")?.likers() ?: emptyList()
+            .optJSONArray("data")?.likers() ?: throw ServerException.InvalidResponse()
     }
 
     suspend fun readerProfile(userId: String, page: Int = 1, pageSize: Int = 20, force: Boolean = false): app.bookdock.android.model.ReaderProfile =
@@ -3012,6 +3028,123 @@ class BookDockServer internal constructor(
     suspend fun fetchProfilePreferences(): app.bookdock.android.model.ProfilePreferences = withContext(Dispatchers.IO) {
         val data = getJson(apiUrl("settings")).optJSONObject("data") ?: throw ServerException.InvalidResponse()
         app.bookdock.android.model.ProfilePreferences.fromJson(data.optJSONObject("profile"))
+    }
+
+    suspend fun fetchSystemVersion(): String? = withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("system", "info")).optJSONObject("data") ?: return@withContext null
+        data.stringOrNull("version")
+    }
+
+    suspend fun fetchGeneralSettings(): app.bookdock.android.model.ServerGeneralSettings = withContext(Dispatchers.IO) {
+        val data = getJson(apiUrl("settings")).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        parseGeneralSettings(data)
+    }
+
+    suspend fun setNormalizeTitle(enabled: Boolean): app.bookdock.android.model.ServerGeneralSettings =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject().put("library", JSONObject().put("normalizeTitle", enabled))
+            val data = putJson(apiUrl("settings"), payload.toString()).optJSONObject("data")
+                ?: throw ServerException.InvalidResponse()
+            parseGeneralSettings(data)
+        }
+
+    suspend fun setTrashAutoCleanDays(days: Int): app.bookdock.android.model.ServerGeneralSettings =
+        withContext(Dispatchers.IO) {
+            val payload = JSONObject().put("trash", JSONObject().put("autoCleanDays", days))
+            val data = putJson(apiUrl("settings"), payload.toString()).optJSONObject("data")
+                ?: throw ServerException.InvalidResponse()
+            parseGeneralSettings(data)
+        }
+
+    private fun parseGeneralSettings(data: JSONObject): app.bookdock.android.model.ServerGeneralSettings {
+        val library = data.optJSONObject("library")
+        val trash = data.optJSONObject("trash")
+        return app.bookdock.android.model.ServerGeneralSettings(
+            normalizeTitle = if (library != null && library.has("normalizeTitle") && !library.isNull("normalizeTitle")) {
+                library.optBoolean("normalizeTitle", true)
+            } else true,
+            trashAutoCleanDays = if (trash != null && trash.has("autoCleanDays") && !trash.isNull("autoCleanDays")) {
+                trash.optInt("autoCleanDays", 30)
+            } else 30,
+            trashEnabled = if (trash != null && trash.has("enabled") && !trash.isNull("enabled")) {
+                trash.optBoolean("enabled", true)
+            } else true,
+            maxTrashBytes = trash?.takeIf { it.has("maxTrashBytes") && !it.isNull("maxTrashBytes") }
+                ?.optLong("maxTrashBytes", 0L)?.takeIf { it > 0L },
+        )
+    }
+
+    suspend fun batchOrganizePrivateBooks(
+        ids: List<String>,
+        shelfChanged: Boolean = false,
+        shelfId: String? = null,
+        categoryChanged: Boolean = false,
+        categoryPath: List<String>? = null,
+        addTags: List<String> = emptyList(),
+        removeTags: List<String> = emptyList(),
+    ): app.bookdock.android.model.BatchOperationResult = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put("ids", JSONArray(ids))
+            if (shelfChanged) {
+                put("shelfId", shelfId ?: JSONObject.NULL)
+            }
+            if (categoryChanged) {
+                put("categoryPath", if (categoryPath != null) JSONArray(categoryPath) else JSONObject.NULL)
+            }
+            if (addTags.isNotEmpty()) put("addTags", JSONArray(addTags))
+            if (removeTags.isNotEmpty()) put("removeTags", JSONArray(removeTags))
+        }
+        val data = patchJson(apiUrl("books", "batch", "organize"), payload.toString()).optJSONObject("data")
+            ?: return@withContext app.bookdock.android.model.BatchOperationResult(succeededIds = ids)
+        parseBatchOperationResult(ids, data)
+    }
+
+    suspend fun batchUpdatePrivateBooks(
+        ids: List<String>,
+        pinned: Boolean? = null,
+        hidden: Boolean? = null,
+    ): app.bookdock.android.model.BatchOperationResult = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            put("ids", JSONArray(ids))
+            pinned?.let { put("pinned", it) }
+            hidden?.let { put("hidden", it) }
+        }
+        val data = patchJson(apiUrl("books", "batch", "update"), payload.toString()).optJSONObject("data")
+            ?: return@withContext app.bookdock.android.model.BatchOperationResult(succeededIds = ids)
+        parseBatchOperationResult(ids, data)
+    }
+
+    suspend fun batchTrashPrivateBooks(
+        ids: List<String>,
+        deleteUserData: Boolean,
+    ): app.bookdock.android.model.BatchOperationResult = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("ids", JSONArray(ids))
+            .put("deleteUserData", deleteUserData)
+        val data = postJson(apiUrl("books", "batch", "trash"), payload.toString()).optJSONObject("data")
+            ?: return@withContext app.bookdock.android.model.BatchOperationResult(succeededIds = ids)
+        parseBatchOperationResult(ids, data)
+    }
+
+    private fun parseBatchOperationResult(
+        requestedIds: List<String>,
+        data: JSONObject,
+    ): app.bookdock.android.model.BatchOperationResult {
+        val failedArr = data.optJSONArray("failedIds")
+        val failed = if (failedArr != null) {
+            List(failedArr.length()) { failedArr.optString(it) }.filter { it.isNotBlank() }
+        } else emptyList()
+        val failedSet = failed.toSet()
+        val succeededArr = data.optJSONArray("succeededIds")
+        val succeeded = if (succeededArr != null) {
+            List(succeededArr.length()) { succeededArr.optString(it) }.filter { it.isNotBlank() }
+        } else {
+            requestedIds.filterNot { it in failedSet }
+        }
+        return app.bookdock.android.model.BatchOperationResult(
+            succeededIds = succeeded,
+            failedIds = failed,
+        )
     }
 
     suspend fun updateProfilePreferences(

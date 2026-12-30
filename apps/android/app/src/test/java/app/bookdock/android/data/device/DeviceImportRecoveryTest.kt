@@ -12,6 +12,32 @@ import org.junit.Test
 
 class DeviceImportRecoveryTest {
     @Test
+    fun `trash policy survives reload and is not invented for old records`() {
+        val book = app.bookdock.android.model.DeviceBook(
+            id = "book", title = "Book", fileName = "book.epub", format = "epub",
+            deletedAtMs = 100L, trashExpiresAtMs = 604800100L, removeReadingData = true,
+        )
+        val payload = DeviceVaultDatabase.encodeBook(book)
+        val restored = requireNotNull(DeviceVaultDatabase.decodeBook(payload.toString()))
+        assertEquals(book.trashExpiresAtMs, restored.trashExpiresAtMs)
+        assertTrue(restored.removeReadingData)
+        payload.remove("trashExpiresAtMs")
+        payload.remove("removeReadingData")
+        val legacy = requireNotNull(DeviceVaultDatabase.decodeBook(payload.toString()))
+        assertNull(legacy.trashExpiresAtMs)
+        assertFalse(legacy.removeReadingData)
+    }
+
+    @Test
+    fun `trash retention snapshots only supported finite periods without integer overflow`() {
+        val deleted = 1_800_000_000_000L
+        assertEquals(deleted + 604_800_000L, trashExpiry(deleted, 7))
+        assertEquals(deleted + 2_592_000_000L, trashExpiry(deleted, 30))
+        assertNull(trashExpiry(deleted, 0))
+        assertNull(trashExpiry(deleted, -1))
+    }
+
+    @Test
     fun `import and persisted metadata preserve optional nulls and existing values`() {
         val metadata = JSONObject(
             """{"title":null,"authors":[null,"Author"],"subjects":["History",null," "],"description":"Description","publisher":" ",

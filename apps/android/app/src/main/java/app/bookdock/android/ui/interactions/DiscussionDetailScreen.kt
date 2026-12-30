@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -115,6 +116,7 @@ fun DiscussionDetailScreen(
     deleteReview: suspend (String) -> Result<Unit>,
     loadAvatarBytes: suspend (String) -> ByteArray?,
     loadContentImage: suspend (String) -> ByteArray?,
+    loadCommentLikers: (suspend (reviewId: String, commentId: String) -> Result<List<app.bookdock.android.data.server.IdeaLiker>>)? = null,
     onOpenAuthor: (InteractionAuthor) -> Unit,
     onEditReview: ((InstanceReview) -> Unit)? = null,
     onBack: () -> Unit,
@@ -138,6 +140,20 @@ fun DiscussionDetailScreen(
     var menuExpanded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var pendingSendId by remember { mutableStateOf<String?>(null) }
+    var commentLikersSheetId by remember(target) { mutableStateOf<String?>(null) }
+    var commentLikers by remember(commentLikersSheetId) { mutableStateOf<List<app.bookdock.android.data.server.IdeaLiker>>(emptyList()) }
+    var commentLikersLoading by remember(commentLikersSheetId) { mutableStateOf(false) }
+    var likersFailed by remember(commentLikersSheetId) { mutableStateOf(false) }
+    var likersRetry by remember(commentLikersSheetId) { mutableIntStateOf(0) }
+    LaunchedEffect(target, commentLikersSheetId, likersRetry) {
+        val cid = commentLikersSheetId ?: return@LaunchedEffect
+        val reviewId = (target as? DiscussionTarget.Review)?.id ?: return@LaunchedEffect
+        val loader = loadCommentLikers ?: return@LaunchedEffect
+        commentLikersLoading = true
+        likersFailed = false
+        loader(reviewId, cid).onSuccess { commentLikers = it }.onFailure { likersFailed = true }
+        commentLikersLoading = false
+    }
 
     val copiedMsg = stringResource(R.string.copied_to_clipboard)
     val loadFailedFallback = stringResource(R.string.review_load_failed)
@@ -521,15 +537,22 @@ fun DiscussionDetailScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.clickable(enabled = !busy) {
-                                                            busy = true
-                                                            scope.launch {
-                                                                val res = runAction(IdeaAction.Like(commentId, !cLiked))
-                                                                busy = false
-                                                                if (res.isSuccess) reload()
-                                                                else res.exceptionOrNull()?.message?.let(onShowToast)
-                                                            }
-                                                        },
+                                                        modifier = Modifier.combinedClickable(
+                                                            enabled = !busy,
+                                                            onLongClickLabel = stringResource(R.string.comment_likes_title),
+                                                            onLongClick = if (target is DiscussionTarget.Review && cLikes > 0 && loadCommentLikers != null) {
+                                                                { commentLikersSheetId = commentId }
+                                                            } else null,
+                                                            onClick = {
+                                                                busy = true
+                                                                scope.launch {
+                                                                    val res = runAction(IdeaAction.Like(commentId, !cLiked))
+                                                                    busy = false
+                                                                    if (res.isSuccess) reload()
+                                                                    else res.exceptionOrNull()?.message?.let(onShowToast)
+                                                                }
+                                                            },
+                                                        ),
                                                         verticalAlignment = Alignment.CenterVertically,
                                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                     ) {
@@ -539,7 +562,11 @@ fun DiscussionDetailScreen(
                                                             tint = if (cLiked) Color(0xFFFF3B30) else colors.inkTertiary,
                                                             modifier = Modifier.size(14.dp),
                                                         )
-                                                        Text("$cLikes", fontSize = 12.sp, color = colors.inkTertiary)
+                                                        if (cLikes > 0) Text(
+                                                            text = "$cLikes",
+                                                            fontSize = 11.sp,
+                                                            color = colors.inkSecondary,
+                                                        )
                                                     }
                                                     Text(
                                                         text = stringResource(R.string.action_reply),
@@ -793,6 +820,84 @@ fun DiscussionDetailScreen(
                 text = stringResource(R.string.action_cancel),
                 onClick = { confirmingDeleteSubject = false },
             )
+        }
+    }
+
+    if (commentLikersSheetId != null) {
+        @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+        app.bookdock.android.ui.components.BookdockSheet(
+            onDismissRequest = { commentLikersSheetId = null },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.comment_likes_title),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.ink,
+                )
+                when {
+                    commentLikersLoading -> {
+                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.ink)
+                        }
+                    }
+                    likersFailed -> {
+                        Text(loadFailedFallback, color = colors.inkSecondary)
+                        Text(
+                            stringResource(R.string.action_retry),
+                            modifier = Modifier.clickable { likersRetry++ }.padding(vertical = 12.dp),
+                            color = colors.ink,
+                        )
+                    }
+                    commentLikers.isEmpty() -> {
+                        Text(
+                            text = stringResource(R.string.comment_likes_empty),
+                            fontSize = 14.sp,
+                            color = colors.inkSecondary,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    }
+                    else -> {
+                        BookdockGroupedCard {
+                            commentLikers.forEachIndexed { idx, liker ->
+                                if (idx > 0) {
+                                    HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            commentLikersSheetId = null
+                                            onOpenAuthor(InteractionAuthor(liker.id, liker.name, liker.avatarKey))
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    UserAvatarCircle(
+                                        name = liker.name,
+                                        avatarKey = liker.avatarKey,
+                                        size = 32.dp,
+                                        loadAvatarBytes = loadAvatarBytes,
+                                    )
+                                    Text(
+                                        text = liker.name,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.ink,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

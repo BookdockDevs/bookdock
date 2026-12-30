@@ -65,6 +65,8 @@ Native clients organize settings and resources by user task. The four modes desc
 - Signing in, signing out, or switching accounts **never** merges device and account preferences, uploads device service credentials, or rewrites book ownership.
 - Conventional controls use task names. Actions that transfer or publish data (such as uploading a book, rule, font, or theme) explicitly identify the destination instance or library.
 
+Android snapshots the active trash retention period at deletion. A missing expiry (including legacy rows) means no automatic purge. Expiry removes publication files while preserving retained reading data. Library file selection binds the upload destination to the original account before opening the picker.
+
 ### Reading resources default destination on create/import
 
 | Resource kind | Examples | Default destination on create/import |

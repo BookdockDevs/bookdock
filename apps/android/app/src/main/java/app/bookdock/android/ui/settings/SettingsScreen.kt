@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.model.AppLanguage
+import app.bookdock.android.model.BookImportDestination
 import app.bookdock.android.model.ThemeMode
 import app.bookdock.android.ui.AppUiState
 import app.bookdock.android.ui.components.BookdockDialog
@@ -56,6 +57,7 @@ import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPickerChevron
 import app.bookdock.android.ui.components.BookdockPopupMenu
+import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.theme.BookdockTheme
 import coil3.compose.AsyncImage
 
@@ -75,6 +77,10 @@ fun SettingsScreen(
     onOpenReplacements: () -> Unit = {},
     onOpenProfile: () -> Unit = {},
     onOpenNotifications: () -> Unit = {},
+    onOpenAbout: () -> Unit = {},
+    onSetDefaultImportDestination: (BookImportDestination) -> Unit = {},
+    onSetNormalizeTitle: (Boolean) -> Unit = {},
+    onSetTrashAutoCleanDays: (Int) -> Unit = {},
     onRefreshStorage: () -> Unit = {},
     peekAvatar: () -> ByteArray? = { null },
     loadAvatar: suspend () -> ByteArray? = { null },
@@ -424,6 +430,78 @@ fun SettingsScreen(
             }
         }
 
+        // Section 2.2: Library (mirrors iOS SettingsView librarySection)
+        SettingsSection(title = stringResource(R.string.section_library)) {
+            if (state.allowsServerUpload) {
+                SettingsChoiceRow(
+                    title = stringResource(R.string.settings_default_import_dest),
+                    options = BookImportDestination.entries,
+                    current = state.defaultImportDestination,
+                    label = {
+                        stringResource(
+                            if (it == BookImportDestination.DEVICE) R.string.settings_import_device
+                            else R.string.settings_import_server,
+                        )
+                    },
+                    onSelect = onSetDefaultImportDestination,
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_default_import_dest),
+                        fontSize = 14.5.sp,
+                        color = colors.ink,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_import_device),
+                        fontSize = 13.5.sp,
+                        color = colors.inkSecondary,
+                    )
+                }
+            }
+            BookdockInsetDivider(startIndent = 14.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clickable(role = Role.Switch) { onSetNormalizeTitle(!state.normalizeTitle) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_normalize_title),
+                    fontSize = 14.5.sp,
+                    color = colors.ink,
+                )
+                BookdockSwitch(
+                    checked = state.normalizeTitle,
+                    onCheckedChange = onSetNormalizeTitle,
+                )
+            }
+            BookdockInsetDivider(startIndent = 14.dp)
+            SettingsChoiceRow(
+                title = stringResource(R.string.settings_trash_auto_clean),
+                options = listOf(0, 7, 30),
+                current = state.trashAutoCleanDays,
+                label = { days ->
+                    when (days) {
+                        0 -> stringResource(R.string.settings_trash_never)
+                        7 -> stringResource(R.string.settings_trash_7_days)
+                        else -> stringResource(R.string.settings_trash_30_days)
+                    }
+                },
+                onSelect = onSetTrashAutoCleanDays,
+            )
+        }
+
         // Section 2.5: Reading Rules (mirrors iOS SettingsView reading section order: Replacements then Chapter Rules)
         SettingsSection(title = stringResource(R.string.section_reading)) {
             Row(
@@ -468,6 +546,50 @@ fun SettingsScreen(
                     tint = colors.inkTertiary,
                     modifier = Modifier.size(16.dp),
                 )
+            }
+        }
+
+        // Section: About
+        val appVersion = remember(context) {
+            runCatching {
+                val pkg = context.packageManager.getPackageInfo(context.packageName, 0)
+                pkg.versionName.orEmpty()
+            }.getOrDefault("")
+        }
+        BookdockGroupedCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 46.dp)
+                    .clickable(role = Role.Button, onClick = onOpenAbout)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.about_title),
+                    fontSize = 14.5.sp,
+                    color = colors.ink,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (appVersion.isNotBlank()) {
+                        val normalized = if (appVersion.startsWith("v")) appVersion else "v$appVersion"
+                        Text(
+                            text = normalized,
+                            fontSize = 13.5.sp,
+                            color = colors.inkSecondary,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = colors.inkTertiary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
 
