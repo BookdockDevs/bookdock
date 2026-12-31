@@ -32,6 +32,47 @@ extension View {
     }
 }
 
+private struct TabReselectionKey: EnvironmentKey {
+    static let defaultValue = 0
+}
+
+extension EnvironmentValues {
+    var tabReselection: Int {
+        get { self[TabReselectionKey.self] }
+        set { self[TabReselectionKey.self] = newValue }
+    }
+}
+
+enum RootScrollAnchor: Hashable {
+    case top
+}
+
+struct RootScrollModifier: ViewModifier {
+    @Environment(\.tabReselection) private var reselection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var returningToTop = false
+    var atTop: Bool = false
+    var refresh: (() -> Void)? = nil
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            content.onChange(of: reselection) {
+                guard !returningToTop else { return }
+                if atTop, let refresh {
+                    refresh()
+                    return
+                }
+                returningToTop = true
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.3), completionCriteria: .removed) {
+                    proxy.scrollTo(RootScrollAnchor.top, anchor: .top)
+                } completion: {
+                    returningToTop = false
+                }
+            }
+        }
+    }
+}
+
 struct RootTabView: View {
     private enum Tab: Hashable {
         case library, archive, settings
@@ -55,6 +96,7 @@ struct RootTabView: View {
     @State private var preparingServerCatalog: Bool
     @State private var readingConnectionGeneration = 0
     @State private var selectedTab: Tab = .library
+    @State private var reselections: [Tab: Int] = [:]
     private let isPreview: Bool
 
     init(model: AppModel? = nil, isPreview: Bool = false) {
@@ -335,18 +377,26 @@ struct RootTabView: View {
     }
 
     private var tabContent: some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: Binding(get: { selectedTab }, set: { tab in
+            if tab == selectedTab {
+                reselections[tab, default: 0] += 1
+            } else {
+                selectedTab = tab
+            }
+        })) {
             LibraryView(
                 model: model,
                 preparingDeviceLibrary: preparingDeviceLibrary && !isPreview,
                 preparingServerCatalog: preparingServerCatalog
             )
+                .environment(\.tabReselection, reselections[.library, default: 0])
                 .tabItem {
                     Label(bookDockText("书库"), systemImage: "books.vertical")
                 }
                 .tag(Tab.library)
 
             ArchiveView(model: model, isPreview: isPreview)
+                .environment(\.tabReselection, reselections[.archive, default: 0])
                 .tabItem {
                     Label(bookDockText("档案"), systemImage: "book.pages")
                 }
@@ -354,6 +404,7 @@ struct RootTabView: View {
 
             SettingsView(model: model, showConnectSheet: $showConnectSheet)
                 .tint(nil as Color?)
+                .environment(\.tabReselection, reselections[.settings, default: 0])
                 .tabItem {
                     Label(bookDockText("设置"), systemImage: "gearshape")
                 }

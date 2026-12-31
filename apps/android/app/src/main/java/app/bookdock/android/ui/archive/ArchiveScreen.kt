@@ -1,5 +1,8 @@
 package app.bookdock.android.ui.archive
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+
 import app.bookdock.android.model.formatArchiveWordsLong
 import app.bookdock.android.ui.components.BookdockSkeleton
 import app.bookdock.android.ui.components.SkeletonLayout
@@ -88,6 +91,7 @@ import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockShapeTokens
+import app.bookdock.android.ui.TabReselectionEffect
 import app.bookdock.android.ui.components.HeaderOffset
 import app.bookdock.android.ui.components.bookdockShadow
 import app.bookdock.android.ui.components.collapsedFractionOf
@@ -115,6 +119,7 @@ import kotlin.math.max
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArchiveScreen(
+    reselection: Flow<Unit>? = null,
     state: AppUiState,
     cover: ArchiveCover,
     resolveBook: (ArchiveBookStat) -> LibraryBookItem?,
@@ -165,6 +170,10 @@ fun ArchiveScreen(
     val pullToRefreshState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
     val maxTitleHeightPx = with(density) { 40.dp.toPx() }
     val headerCollapse = remember { HeaderOffset(0f) }
+    TabReselectionEffect(reselection) {
+        launch { headerCollapse.animateTo(0f) }
+        archiveScrollState.animateScrollTo(0)
+    }
     val collapseFraction = collapsedFractionOf(headerCollapse, maxTitleHeightPx)
     val contentUnderBar = rememberContentUnderTopBar(archiveScrollState)
     val headerScrollConnection = rememberCollapsingHeaderScrollConnection(headerCollapse, maxTitleHeightPx)

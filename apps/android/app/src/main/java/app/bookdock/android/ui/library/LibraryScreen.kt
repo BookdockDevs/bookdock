@@ -1,5 +1,8 @@
 package app.bookdock.android.ui.library
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+
 import app.bookdock.android.ui.components.BookdockSkeleton
 import app.bookdock.android.ui.components.SkeletonLayout
 import app.bookdock.android.ui.components.BookdockDelayedLoading
@@ -133,7 +136,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.Velocity
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
-import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -180,6 +182,7 @@ import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockPrimaryButton
 import app.bookdock.android.ui.components.BookdockCollapsingTopBar
 import app.bookdock.android.ui.components.BookdockSheet
+import app.bookdock.android.ui.TabReselectionEffect
 import app.bookdock.android.ui.components.HeaderOffset
 import app.bookdock.android.ui.theme.BookdockTheme
 import java.util.Date
@@ -187,6 +190,7 @@ import java.util.Date
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
+    reselection: Flow<Unit>? = null,
     state: AppUiState,
     visibleBooks: List<LibraryBookItem>,
     active: Boolean,
@@ -370,6 +374,23 @@ fun LibraryScreen(
         HeaderOffset(if (alreadyScrolled) maxTitleHeightPx else 0f)
     }
     val searchRevealPx = remember { HeaderOffset(0f) }
+    TabReselectionEffect(reselection) {
+        val list = effectiveViewMode == LibraryViewMode.LIST
+        val scroll: androidx.compose.foundation.gestures.ScrollableState = if (list) listState else gridState
+        val hasRows = visibleBooks.isNotEmpty() && effectiveViewMode != LibraryViewMode.GALLERY
+        val loading = if (state.viewingTrash) state.loadingTrash else state.loadingCatalog
+        if ((hasRows && scroll.canScrollBackward) || titleCollapsePx.value > 0f) {
+            launch { titleCollapsePx.animateTo(0f) }
+            if (hasRows) {
+                if (list) listState.animateScrollToItem(0) else gridState.animateScrollToItem(0)
+            }
+        } else if (state.catalogInitialized && !state.userRefreshing &&
+            !loading &&
+            (!hasRows || !scroll.isScrollInProgress)
+        ) {
+            onRefresh()
+        }
+    }
 
     val titleCollapseFraction = (titleCollapsePx.value / maxTitleHeightPx).coerceIn(0f, 1f)
     val centerTitleAlpha = ((titleCollapseFraction - 0.45f) / 0.55f).coerceIn(0f, 1f)

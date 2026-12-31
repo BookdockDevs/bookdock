@@ -1,5 +1,11 @@
 package app.bookdock.android.ui
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+
 import app.bookdock.android.data.server.cachedMetadataConfiguration
 import app.bookdock.android.data.server.cachedPersonalMetadataSources
 import androidx.compose.foundation.layout.width
@@ -56,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.activity.compose.BackHandler
@@ -117,6 +124,18 @@ internal enum class RootTab {
     LIBRARY,
     ARCHIVE,
     SETTINGS,
+}
+
+@Composable
+internal fun TabReselectionEffect(events: Flow<Unit>?, action: suspend CoroutineScope.() -> Unit) {
+    val latestAction by rememberUpdatedState(action)
+    LaunchedEffect(events) {
+        var running: Job? = null
+        events?.collect {
+            // A second tap during the animation must not turn into a queued refresh.
+            if (running?.isActive != true) running = launch(block = latestAction)
+        }
+    }
 }
 
 // The root tabs live outside the NavHost, which starts on this placeholder destination and
@@ -229,6 +248,7 @@ fun RootScreen(
 ) {
     val state by viewModel.state.collectAsState()
     var selectedTab by rememberSaveable { mutableStateOf(RootTab.LIBRARY) }
+    val reselections = remember { RootTab.entries.associateWith { MutableSharedFlow<Unit>(extraBufferCapacity = 1) } }
     // Root tabs mirror iOS TabView: each tab owns an independent navigation stack and all tab
     // layers stay composed, with only the selected one placed. Switching tabs swaps stacks in one
     // frame and preserves every tab's pushed pages and state.
@@ -1356,6 +1376,7 @@ fun RootScreen(
                                 .then(if (libraryActive) Modifier else Modifier.clearAndSetSemantics {}),
                         ) {
                             LibraryScreen(
+                        reselection = reselections.getValue(RootTab.LIBRARY),
                         state = state,
                         visibleBooks = visibleBooks,
                         active = libraryActive && state.activeReader == null,
@@ -1506,6 +1527,7 @@ fun RootScreen(
                             )
                         }
                         ArchiveScreen(
+                            reselection = reselections.getValue(RootTab.ARCHIVE),
                             state = state,
                             cover = archiveCover,
                             resolveBook = { stat ->
@@ -1575,6 +1597,7 @@ fun RootScreen(
                                 .then(if (settingsLayerActive && currentRoute == ROUTE_TABS) Modifier else Modifier.clearAndSetSemantics {}),
                         ) {
                         SettingsScreen(
+                            reselection = reselections.getValue(RootTab.SETTINGS),
                             active = settingsLayerActive && currentRoute == ROUTE_TABS && state.activeReader == null,
                             state = state,
                             appLanguage = appLanguage,
@@ -1637,7 +1660,6 @@ fun RootScreen(
                             onSetDefaultImportDestination = viewModel::setDefaultImportDestination,
                             onSetNormalizeTitle = viewModel::setNormalizeTitle,
                             onSetTrashAutoCleanDays = viewModel::setTrashAutoCleanDays,
-                            onRefreshStorage = { viewModel.refreshStorageSummary(force = false) },
                             peekAvatar = { viewModel.peekAvatarBytes(state.connectedAccount, state.accountProfile) },
                             loadAvatar = { viewModel.loadAvatarBytes(state.connectedAccount, state.accountProfile) },
                         )
@@ -1661,6 +1683,8 @@ fun RootScreen(
                         if (selectedTab != tab) {
                             focusManager.clearFocus(force = true)
                             selectedTab = tab
+                        } else if (currentRoute == ROUTE_TABS && state.activeReader == null) {
+                            reselections.getValue(tab).tryEmit(Unit)
                         }
                     },
                     modifier = Modifier.align(Alignment.BottomCenter),

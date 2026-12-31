@@ -9,6 +9,8 @@ struct LibraryView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.undoManager) private var undoManager
 
+    @Environment(\.tabReselection) private var tabReselection
+    @State private var refreshingFromTab = false
     @State private var showDirectory = false
     @State private var lastGridMode: LibraryViewMode = .gridAuto
     @State private var importing = false
@@ -428,6 +430,21 @@ struct LibraryView: View {
                 listContent
             }
         }
+        .onChange(of: tabReselection) {
+            // Empty states and the horizontal gallery have no vertical scroll target.
+            if isEmpty || effectiveViewMode == .gallery { requestTabRefresh() }
+        }
+        .overlay(alignment: .top) {
+            if refreshingFromTab {
+                ProgressView().padding(8).background(.regularMaterial, in: Circle())
+                    .allowsHitTesting(false)
+            }
+        }
+        .task(id: refreshingFromTab) {
+            guard refreshingFromTab else { return }
+            defer { refreshingFromTab = false }
+            await refreshLibraryCatalog(userInitiated: true)
+        }
         .background(Color("LaunchBackground").ignoresSafeArea())
         .navigationTitle(effectiveViewMode == .gallery ? "" : model.activeLibraryTitle)
         .navigationBarTitleDisplayMode(effectiveViewMode == .gallery ? .inline : .large)
@@ -661,7 +678,9 @@ struct LibraryView: View {
                 }
                 .padding(.top, 8)
                 .frame(minHeight: geo.size.height, alignment: .top)
+                .libraryScrollAnchor()
             }
+            .modifier(LibraryScrollModifier(refresh: requestTabRefresh))
             .refreshable {
                 await refreshLibraryCatalog(userInitiated: true)
             }
@@ -729,7 +748,9 @@ struct LibraryView: View {
                 .padding(.top, 4)
                 .frame(maxWidth: 780, alignment: .leading)
                 .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top)
+                .libraryScrollAnchor()
             }
+            .modifier(LibraryScrollModifier(refresh: requestTabRefresh))
             .refreshable {
                 await refreshLibraryCatalog(userInitiated: true)
             }
@@ -1280,6 +1301,11 @@ struct LibraryView: View {
         .disabled(loadingCatalog)
     }
 
+    private func requestTabRefresh() {
+        guard !selectingBooks, !loadingCatalog, !refreshingFromTab, !waitingForInitialUnifiedCatalog else { return }
+        refreshingFromTab = true
+    }
+
     private func refreshLibraryCatalog(userInitiated: Bool = false) async {
         guard !loadingCatalog else { return }
         if model.viewingRecentlyDeleted {
@@ -1726,5 +1752,47 @@ private struct LibrarySearchModifier<Suggestions: View>: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+private struct LibraryAtTopKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = nextValue()
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func libraryScrollAnchor() -> some View {
+        if #available(iOS 18.0, *) {
+            id(RootScrollAnchor.top)
+        } else {
+            id(RootScrollAnchor.top).background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: LibraryAtTopKey.self, value: geometry.frame(in: .scrollView).minY >= -1)
+                }
+            }
+        }
+    }
+}
+
+private struct LibraryScrollModifier: ViewModifier {
+    let refresh: () -> Void
+    @State private var atTop = false
+
+    func body(content: Content) -> some View {
+        Group {
+            if #available(iOS 18.0, *) {
+                content.onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top <= 1
+                } action: { _, value in
+                    atTop = value
+                }
+            } else {
+                content.onPreferenceChange(LibraryAtTopKey.self) { atTop = $0 }
+            }
+        }
+        .modifier(RootScrollModifier(atTop: atTop, refresh: refresh))
     }
 }

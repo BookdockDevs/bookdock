@@ -18,6 +18,7 @@ struct SettingsView: View {
                 developerSection
                 logoutSection
             }
+            .modifier(RootScrollModifier())
             .listStyle(.insetGrouped)
             .contentMargins(.top, 16, for: .scrollContent)
             .navigationTitle(bookDockText("设置"))
@@ -115,6 +116,7 @@ struct SettingsView: View {
                 }
                 .padding(.vertical, 6)
             }
+            .id(RootScrollAnchor.top)
 
             if model.server == nil {
                 Button {

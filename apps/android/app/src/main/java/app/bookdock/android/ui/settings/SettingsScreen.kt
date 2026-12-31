@@ -47,6 +47,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+
 import app.bookdock.android.R
 import app.bookdock.android.model.AppLanguage
 import app.bookdock.android.model.BookImportDestination
@@ -62,6 +65,7 @@ import app.bookdock.android.ui.components.BookdockPickerChevron
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.components.BookdockCollapsingTopBar
+import app.bookdock.android.ui.TabReselectionEffect
 import app.bookdock.android.ui.components.HeaderOffset
 import app.bookdock.android.ui.components.collapsedFractionOf
 import app.bookdock.android.ui.components.rememberCollapsingHeaderScrollConnection
@@ -73,6 +77,7 @@ import coil3.compose.AsyncImage
 
 @Composable
 fun SettingsScreen(
+    reselection: Flow<Unit>? = null,
     state: AppUiState,
     appLanguage: AppLanguage,
     onSetAppLanguage: (AppLanguage) -> Unit,
@@ -96,7 +101,6 @@ fun SettingsScreen(
     onSetNormalizeTitle: (Boolean) -> Unit = {},
     onSetTrashAutoCleanDays: (Int) -> Unit = {},
     active: Boolean = true,
-    onRefreshStorage: () -> Unit = {},
     peekAvatar: () -> ByteArray? = { null },
     loadAvatar: suspend () -> ByteArray? = { null },
     modifier: Modifier = Modifier,
@@ -106,14 +110,14 @@ fun SettingsScreen(
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showClearFailedConfirm by remember { mutableStateOf(false) }
 
-    LaunchedEffect(active, state.deviceBooks.size, state.downloadedBookIds.size, state.connectedAccount) {
-        if (active) onRefreshStorage()
-    }
-
     val density = LocalDensity.current
     val settingsScrollState = rememberScrollState()
     val maxTitleHeightPx = with(density) { 40.dp.toPx() }
     val headerCollapse = remember { HeaderOffset(0f) }
+    TabReselectionEffect(reselection) {
+        launch { headerCollapse.animateTo(0f) }
+        settingsScrollState.animateScrollTo(0)
+    }
     val collapseFraction = collapsedFractionOf(headerCollapse, maxTitleHeightPx)
     val contentUnderBar = rememberContentUnderTopBar(settingsScrollState)
     val headerScrollConnection = rememberCollapsingHeaderScrollConnection(headerCollapse, maxTitleHeightPx)
@@ -394,7 +398,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     val totalBytes = state.totalStorageBytes
-                    if (totalBytes > 0L) {
+                    if (state.storageResolved || totalBytes > 0L) {
                         Text(
                             text = Formatter.formatShortFileSize(context, totalBytes),
                             fontSize = 13.5.sp,

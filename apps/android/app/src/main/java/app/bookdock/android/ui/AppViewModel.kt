@@ -1229,6 +1229,8 @@ class AppViewModel(context: Context) {
                 .onFailure { showToast(localizedContext.getString(R.string.directory_read_error)) }
             reloadDeviceBooks()
             restoreSavedSession()
+            // A restored account starts its scan in activateServer, before network sync.
+            if (_state.value.connectedAccount == null) refreshStorageSummary(force = false)
         }
     }
 
@@ -4220,6 +4222,7 @@ class AppViewModel(context: Context) {
                 activeReader = it.activeReader?.takeIf { r -> r.content !is ReadingContent.Server },
             )
         }
+        refreshStorageSummary()
     }
 
     private suspend fun activateServer(server: BookDockServer, account: ServerAccount, profile: AccountProfile?) {
@@ -4355,6 +4358,7 @@ class AppViewModel(context: Context) {
                 activeReader = it.activeReader?.takeUnless { reader -> replacingConnection && reader.content is ReadingContent.Server },
             )
         }
+        refreshStorageSummary()
         nextUploadRetryAtMs = 0L
         ensureTimerLoop()
         if (replacingConnection && previousArchive != null && (previousArchive.isDevice || !switchingAccount)) {
@@ -4952,6 +4956,7 @@ class AppViewModel(context: Context) {
                         downloadingBookIds = it.downloadingBookIds - book.id,
                     )
                 }
+                refreshStorageSummary()
                 showToast(localizedContext.getString(R.string.cached_for_offline_fmt, book.title))
             } catch (e: IOException) {
                 if (activeServer !== server || _state.value.connectedAccount != account) return@launch
@@ -4970,6 +4975,7 @@ class AppViewModel(context: Context) {
                 val downloaded = withContext(Dispatchers.IO) { remoteStore.downloadedBookIds(account) }
                 if (activeServer !== server || _state.value.connectedAccount != account) return@launch
                 _state.update { it.copy(downloadedBookIds = downloaded) }
+                refreshStorageSummary()
                 showToast(localizedContext.getString(R.string.offline_copy_removed))
             } catch (e: IOException) {
                 if (activeServer === server && _state.value.connectedAccount == account) {
@@ -5278,7 +5284,11 @@ class AppViewModel(context: Context) {
         stopReaderWarmup()
         releaseTemporaryReaderFile()
 
-        if (closing.content is ReadingContent.Server) debouncedFlushJob?.cancel()
+        if (closing.content is ReadingContent.Server) {
+            debouncedFlushJob?.cancel()
+            // Reading can grow the automatic cache without changing download membership.
+            refreshStorageSummary()
+        }
         scope.launch {
             if (closing.content is ReadingContent.Device) {
                 lastDeviceProgressSaveJob?.join()

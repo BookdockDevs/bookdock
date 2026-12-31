@@ -106,7 +106,9 @@ struct ArchiveView: View {
             .padding(.bottom, 32)
             .frame(maxWidth: 820, alignment: .leading)
             .frame(maxWidth: .infinity)
+            .id(RootScrollAnchor.top)
         }
+        .modifier(RootScrollModifier())
         .background(Color(.systemGroupedBackground))
         .navigationTitle(bookDockText("档案"))
         .toolbar {
