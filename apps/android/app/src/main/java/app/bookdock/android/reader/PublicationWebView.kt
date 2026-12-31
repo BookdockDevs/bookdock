@@ -206,6 +206,8 @@ sealed interface ReaderBridgeEvent {
         val generation: Int,
     ) : ReaderBridgeEvent
     data class FootnoteState(val open: Boolean) : ReaderBridgeEvent
+    data object InlineMediaFailed : ReaderBridgeEvent
+    data class OpenPublicationMedia(val index: Int) : ReaderBridgeEvent
     data class SelectionChanged(val selection: ReaderSelectionEvent?) : ReaderBridgeEvent
     data class IdeaHit(val event: ReaderIdeaHitEvent) : ReaderBridgeEvent
     data class BookmarkStateChanged(val state: BookmarkState) : ReaderBridgeEvent
@@ -641,6 +643,11 @@ class PublicationWebView(
                         }
                     }
                     "footnote-state" -> emit(ReaderBridgeEvent.FootnoteState(data.optBoolean("open", false)))
+                    "inline-media-failed" -> emit(ReaderBridgeEvent.InlineMediaFailed)
+                    "open-publication-media" -> {
+                        val index = data.optInt("index", -1)
+                        if (index >= 0) emit(ReaderBridgeEvent.OpenPublicationMedia(index))
+                    }
                     "selection" -> {
                         val cfi = data.optString("cfi").takeIf { it.isNotBlank() && !data.isNull("cfi") }
                         val text = data.optString("text").takeIf { it.isNotBlank() && !data.isNull("text") }
@@ -828,6 +835,9 @@ class PublicationWebView(
                 put("jump", context.getString(R.string.action_jump))
                 put("back", context.getString(R.string.action_back))
                 put("close", context.getString(R.string.action_close))
+                put("playMedia", context.getString(R.string.reader_media_play))
+                put("fullscreenMedia", context.getString(R.string.reader_media_play_fullscreen))
+                put("retryMedia", context.getString(R.string.reader_media_retry))
             }
         )
     }

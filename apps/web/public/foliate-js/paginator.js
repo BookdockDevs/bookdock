@@ -923,6 +923,7 @@ class View {
                 // (no theme, no reader typography). Keep it hidden instead:
                 // the caller destroys the stale view right after.
                 if (afterLoad?.(doc) === false || settled || this.document !== doc) return
+                const fontLayoutReady = this.container.prepareSectionFont?.(doc)
                 this.#disposeDynamicResources?.()
                 this.#disposeDynamicResources = observeDynamicResources?.(doc, { prepareImages: true }) ?? null
                 const imagesReady = this.#disposeDynamicResources?.imagesReady
@@ -992,6 +993,7 @@ class View {
                     clearTimeout(timer)
                 }
                 if (imageLayoutReady) await imageLayoutReady
+                if (fontLayoutReady) await fontLayoutReady
                 // Awaiting images yields control, so the view may
                 // have been torn down or reloaded meanwhile — don't render into
                 // a stale document.
@@ -4758,7 +4760,7 @@ export class Paginator extends HTMLElement {
                         prop => doc.documentElement.setAttribute('data-' + prop, ''))
                     this.#styleMap.set(doc, [$styleBefore, $style])
                 }
-                this.setStyles(this.#styles)
+                this.setStyles(this.#styles, doc)
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
                 return true
             }
@@ -5148,7 +5150,7 @@ export class Paginator extends HTMLElement {
                 } else if (oldIndex >= 0 && !this.#views.has(oldIndex)) {
                     this.sections[oldIndex]?.unload?.()
                 }
-                this.setStyles(this.#styles)
+                this.setStyles(this.#styles, detail.doc)
                 this.dispatchEvent(new CustomEvent('load', { detail }))
             }
             // In single-page mode, removing a buffered predecessor shifts
@@ -5497,9 +5499,11 @@ export class Paginator extends HTMLElement {
         for (const view of views) view.refreshContent()
         requestAnimationFrame(() => this.#replaceBackground())
     }
-    setStyles(styles) {
+    setStyles(styles, newDocument) {
         this.#styles = styles
         for (const [, view] of this.#views) {
+            // Loading a neighbor must not rebuild the visible chapter's font faces.
+            if (newDocument && view.document !== newDocument) continue
             const $$styles = this.#styleMap.get(view.document)
             if (!$$styles) continue
             const [$beforeStyle, $style] = $$styles

@@ -163,6 +163,11 @@
     <string name="footnote_endnote">Endnote</string>
     <string name="footnote_reference">Reference</string>
     <string name="footnote_definition">Definition</string>
+    <string name="reader_media_play">Play media</string>
+    <string name="reader_media_play_fullscreen">Play in fullscreen</string>
+    <string name="reader_media_retry">Retry playback</string>
+    <string name="reader_media_loading">Loading video…</string>
+    <string name="reader_media_play_failed">Unable to play this audio or video.</string>
 
     <!-- TOC -->
     <string name="toc_empty">No contents</string>

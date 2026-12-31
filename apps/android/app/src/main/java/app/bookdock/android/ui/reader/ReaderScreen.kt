@@ -693,6 +693,7 @@ fun ReaderScreen(
     var canGoBack by remember(mountKey) { mutableStateOf(false) }
     var canGoForward by remember(mountKey) { mutableStateOf(false) }
     var footnoteOpen by remember(mountKey) { mutableStateOf(false) }
+    var activeMediaRequest by remember(mountKey) { mutableStateOf<app.bookdock.android.data.server.PublicationMediaRequest?>(null) }
 
     fun beginAutoReading() {
         if (!ready || atBookEnd) return
@@ -1018,6 +1019,7 @@ fun ReaderScreen(
         mutableStateOf(loadSearchHistory(session.content.bookKey))
     }
     val searchJumpFailedText = stringResource(R.string.reader_search_jump_failed)
+    val mediaPlayFailedText = stringResource(R.string.reader_media_play_failed)
 
     val selectedSearchResultIndex = remember(selectedSearchMatchId, searchMatches) {
         selectedSearchMatchId?.let { id -> searchMatches.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
@@ -1445,6 +1447,30 @@ fun ReaderScreen(
                                     }
                                     is ReaderBridgeEvent.FootnoteState -> {
                                         footnoteOpen = event.open
+                                    }
+                                    is ReaderBridgeEvent.InlineMediaFailed -> {
+                                        toastMessage = mediaPlayFailedText
+                                    }
+                                    is ReaderBridgeEvent.OpenPublicationMedia -> {
+                                        val manifest = pubSource as? app.bookdock.android.reader.PublicationSource.ManifestStream
+                                        val activeServer = manifest?.let { serverForSession(it.account) ?: it.server }
+                                        val mediaRequest = if (manifest != null && activeServer != null) {
+                                            activeServer.publicationMediaRequest(
+                                                bookId = manifest.bookId,
+                                                revisionId = manifest.revisionId,
+                                                manifestJson = manifest.manifestJson,
+                                                entryIndex = event.index,
+                                            )
+                                        } else {
+                                            null
+                                        }
+                                        if (mediaRequest != null) {
+                                            speechSession?.controller?.stop(clearReader = true)
+                                            webViewRef?.pauseAutoReading()
+                                            activeMediaRequest = mediaRequest
+                                        } else {
+                                            toastMessage = mediaPlayFailedText
+                                        }
                                     }
                                     is ReaderBridgeEvent.SelectionChanged -> {
                                         if (event.selection != null) {
@@ -2429,6 +2455,12 @@ fun ReaderScreen(
     }
 
     ReaderOverlaysHost {
+    activeMediaRequest?.let { request ->
+        ReaderVideoPlayer(
+            request = request,
+            onDismiss = { activeMediaRequest = null },
+        )
+    }
     if (showContentsSheet) {
         ReaderContentsSheet(
             title = session.title,

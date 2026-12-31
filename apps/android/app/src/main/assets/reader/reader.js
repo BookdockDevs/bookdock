@@ -68,6 +68,16 @@ let autoReading = null
 const aiReads = new Map()
 let autoPreferences = null
 let prefetchActive = true
+let nextSection
+
+function updateReaderPrefetch() {
+  const active = prefetchActive && !document.hidden
+  view.renderer?.setPageBufferActive?.(active)
+  if (active && ready) nextSection?.schedule(view.lastLocation?.section?.current)
+  else nextSection?.cancel()
+}
+
+document.addEventListener('visibilitychange', updateReaderPrefetch)
 let gestureAt = -Infinity
 let touchOrigin = null
 const autoEvents = new EventTarget()
@@ -116,6 +126,145 @@ const pauseInlineMedia = () => {
     } catch {}
   }
 }
+
+let preparingEmbeddedMedia = false
+let activeInlineMedia = null
+let mediaVisibility = null
+let remoteMediaTarget = null
+
+function prepareInlineMedia(doc, section, index, mediaTarget) {
+  if (!doc || window.publicationInput?.cleanReading) return
+  if (doc.__bdInlineMediaBound) return
+  doc.__bdInlineMediaBound = true
+  const isMounted = () => Boolean(doc.defaultView?.frameElement?.isConnected)
+  const isCurrent = () => isMounted() && view.lastLocation?.section?.current === index
+  const reportFailure = () => { if (isMounted()) send('inline-media-failed') }
+  for (const media of doc.querySelectorAll('audio, video')) {
+    media.autoplay = false
+    const sources = [media, ...media.querySelectorAll('source')].flatMap(element => {
+      const href = element.getAttribute('data-bd-deferred-src') ?? element.getAttribute('src')
+      if (!href || (element.type && !media.canPlayType(element.type))) return []
+      return [{ href, fallback: mediaTarget?.(section?.resolveHref?.(href) ?? href) }]
+    })
+    const loadSource = async () => {
+      for (const { href, fallback } of sources) {
+        if (fallback) continue
+        const url = await section.loadHref(href)
+        if (url?.startsWith('blob:')) return url
+      }
+      throw new Error('No playable source')
+    }
+    if (!section?.loadHref || !sources.length) continue
+
+    const fallback = sources.every(source => source.fallback)
+      ? Number(sources[0].fallback.slice('bookdock-media:'.length)) : null
+    if (media.localName === 'audio' && fallback === null) {
+      media.controls = true
+      media.preload = 'none'
+      void loadSource().then(url => {
+        if (isMounted()) media.src = url
+      }).catch(reportFailure)
+      continue
+    }
+
+    media.controls = false
+    media.preload = 'none'
+    media.setAttribute('playsinline', '')
+    const frame = doc.createElement('div')
+    frame.className = 'bd-native-video'
+    if (!media.getAttribute('poster')) frame.setAttribute('data-no-poster', '')
+    media.replaceWith(frame)
+    frame.append(media)
+    const button = doc.createElement('button')
+    button.type = 'button'
+    if (fallback !== null) button.setAttribute('data-fullscreen', '')
+    const label = fallback === null ? labels.playMedia : labels.fullscreenMedia
+    button.setAttribute('aria-label', label)
+    const glyph = doc.createElement('span')
+    glyph.setAttribute('aria-hidden', 'true')
+    button.append(glyph)
+    frame.append(button)
+
+    const showFailure = () => {
+      if (!isCurrent()) return
+      media.controls = false
+      button.hidden = false
+      button.setAttribute('data-play-failed', '')
+      button.setAttribute('aria-label', fallback === null ? labels.retryMedia : label)
+      reportFailure()
+    }
+    media.addEventListener('error', () => {
+      if (!button.hidden) return
+      media.removeAttribute('src')
+      showFailure()
+    })
+    button.addEventListener('click', async event => {
+      event.stopPropagation()
+      if (!event.isTrusted || preparingEmbeddedMedia) return
+      preparingEmbeddedMedia = true
+      button.removeAttribute('data-play-failed')
+      button.setAttribute('aria-label', label)
+      button.setAttribute('aria-busy', 'true')
+      try {
+        if (fallback !== null) {
+          pauseInlineMedia()
+          send('open-publication-media', { index: fallback })
+          return
+        }
+        const url = media.getAttribute('src') ?? await loadSource()
+        if (!isCurrent()) return
+        const { width, height } = media.getBoundingClientRect()
+        if (width > 0 && height > 0 && media.getAttribute('poster')) {
+          media.style.aspectRatio = `${width} / ${height}`
+        }
+        if (!media.hasAttribute('src')) media.src = url
+        await media.play()
+        if (!isCurrent()) { media.pause(); return }
+        media.controls = true
+        button.hidden = true
+        for (const track of media.querySelectorAll('track[data-bd-deferred-src]')) {
+          const href = track.getAttribute('data-bd-deferred-src')
+          void section.loadHref(href).then(src => {
+            if (isMounted() && src?.startsWith('blob:')) {
+              track.src = src
+              track.removeAttribute('data-bd-deferred-src')
+            }
+          }).catch(() => {})
+        }
+      } catch {
+        media.removeAttribute('src')
+        showFailure()
+      } finally {
+        preparingEmbeddedMedia = false
+        button.removeAttribute('aria-busy')
+      }
+    })
+  }
+  doc.addEventListener('play', event => {
+    const media = event.target
+    if (!media?.matches?.('audio, video')) return
+    if (document.hidden || !isCurrent()) { media.pause(); return }
+    if (activeInlineMedia !== media) activeInlineMedia?.pause()
+    activeInlineMedia = media
+    if (media.localName === 'video' && globalThis.IntersectionObserver) {
+      mediaVisibility ??= new IntersectionObserver(([entry]) => {
+        const video = entry.target
+        if (!entry.isIntersecting && video.ownerDocument.fullscreenElement !== video) video.pause()
+      })
+      mediaVisibility.observe(media)
+    }
+    void autoReading?.pause()
+    if (speechActive) stopSpeech()
+  }, true)
+  doc.addEventListener('pause', event => {
+    if (activeInlineMedia !== event.target) return
+    mediaVisibility?.unobserve(activeInlineMedia)
+    activeInlineMedia = null
+  }, true)
+  doc.addEventListener('error', event => {
+    if (event.target?.localName === 'audio' && event.target.currentSrc) reportFailure()
+  }, true)
+}
 let receiveOpeningRules = null
 let activeSearchStream = null
 let searchGeneration = 0
@@ -160,6 +309,9 @@ let labels = {
   jump: 'Jump',
   back: 'Back',
   close: 'Close',
+  playMedia: 'Play media',
+  fullscreenMedia: 'Play in fullscreen',
+  retryMedia: 'Retry playback',
 }
 
 const jumpHistory = createJumpHistory()
@@ -530,7 +682,10 @@ async function openPublicationSource(init) {
       }
     }
     const content = await openNativeReaderContent(requestManifestSource, openOversized)
-    return await new EPUB(content).init()
+    remoteMediaTarget = content.nativeMediaTarget ?? null
+    const book = await new EPUB(content).init()
+    nextSection = content.prefetchSections(book.sections)
+    return book
   }
   const size = Number(init.localArchiveSize || 0)
   if (size > LOCAL_FULL_READ_LIMIT) {
@@ -570,6 +725,12 @@ async function attachBookTransforms(book, options = {}) {
     return doc.querySelector('parsererror') ? markup : serialize(convertPublicationText(doc, convert))
   }
 
+  if (remoteMediaTarget) {
+    book.transformTarget.addEventListener('load', ({ detail }) => {
+      const url = remoteMediaTarget(detail.href)
+      if (url) detail.url = url
+    })
+  }
   if (cleanReading) {
     book.transformTarget.addEventListener('load', ({ detail }) => {
       if (!shouldSkipCleanReadingResource(detail.type, detail.href)) return
@@ -703,7 +864,10 @@ footnoteBackBtn.addEventListener('click', () => {
 footnoteCopyBtn.addEventListener('click', () => {
   const top = footnoteStack[footnoteStack.length - 1]
   if (!top) return
-  const text = top.view?.renderer?.getContents?.()?.[0]?.doc?.body?.textContent ?? top.content.textContent
+  const doc = top.view?.renderer?.getContents?.()?.[0]?.doc
+  const text = doc?.body
+    ? (doc.body.innerText ?? doc.body.textContent ?? '')
+    : (top.content.innerText ?? top.content.textContent ?? '')
   if (text?.trim()) send('copy-text', { text: text.trim() })
   footnoteCopyBtn.textContent = labels.copied
   setTimeout(() => { footnoteCopyBtn.textContent = labels.copy }, 1200)
@@ -913,11 +1077,26 @@ function bindSectionDocument(doc, index) {
     for (const name of ['wheel', 'touchstart', 'touchmove', 'touchend', 'touchcancel']) {
       doc.addEventListener(name, observeGesture, { passive: true, capture: true })
     }
-    doc.addEventListener('play', () => {
-      void autoReading?.pause()
-      if (speechActive) stopSpeech()
-    }, true)
   }
+  if (!doc.__bdInlineFootnotesBound) {
+    doc.__bdInlineFootnotesBound = true
+    for (const anchor of doc.querySelectorAll('a.duokan-footnote:not([href])')) {
+      const alt = anchor.querySelector('img[alt]')?.getAttribute('alt')?.trim()
+      if (!alt) continue
+      anchor.setAttribute('data-bd-inline-footnote', '')
+      anchor.setAttribute('data-bd-footnote-marker', '')
+      anchor.addEventListener('click', event => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!activeBook) return
+        handleBookLink(activeBook, {
+          detail: { a: anchor, href: '', index },
+          preventDefault: () => event.preventDefault(),
+        })
+      })
+    }
+  }
+  prepareInlineMedia(doc, activeBook?.sections?.[index], index, remoteMediaTarget)
   applyTtsHighlightStyle(doc)
 }
 
@@ -1268,6 +1447,7 @@ async function startReading(init) {
       document.documentElement.style.setProperty('--bd-fg', fg)
     }, { hideMarginalsAtEnd: false, allowSingleLineAtPageBreak: true })
 
+    appearanceController.warmOpeningFont(resolvedAppearance.layout.fontFamily)
     const book = await openPublicationSource(init)
     activeBook = book
     isFixedLayout = book.rendition?.layout === 'pre-paginated'
@@ -1294,6 +1474,7 @@ async function startReading(init) {
       false,
     )
     if (applied?.layout) publishAppearance(applied.layout, resolvedAppearance)
+    updateReaderPrefetch()
 
     for (const name of ['wheel', 'touchstart', 'touchmove', 'touchend', 'touchcancel']) {
       view.renderer.addEventListener(name, observeGesture, { passive: true, capture: true })
@@ -1499,12 +1680,18 @@ async function startReading(init) {
     view.addEventListener('relocate', ({ detail }) => {
       if (!detail?.cfi) return
       const r = view.renderer
-      const chapterIndex = detail.index ?? r?.page ?? 0
-      const start = r?.start
-      const page = r?.page
+      const chapterIndex = detail.section?.current
+      if (ready && prefetchActive && !document.hidden && chapterIndex !== lastRelocatePos?.chapterIndex) {
+        nextSection?.schedule(chapterIndex)
+      }
+      const scrolled = r?.getAttribute('flow') === 'scrolled'
+      const start = scrolled ? r?.start : undefined
+      const page = scrolled ? undefined : detail.chapterLocation?.current
       let movedScreens = 0
       if (lastRelocatePos) {
-        if (r?.scrolled && start !== undefined && lastRelocatePos.start !== undefined && r.size > 0) {
+        if (chapterIndex !== undefined && lastRelocatePos.chapterIndex !== undefined && chapterIndex !== lastRelocatePos.chapterIndex) {
+          movedScreens = 1
+        } else if (start !== undefined && lastRelocatePos.start !== undefined && r.size > 0) {
           movedScreens = Math.abs(start - lastRelocatePos.start) / r.size
         } else if (page !== undefined && lastRelocatePos.page !== undefined) {
           movedScreens = Math.abs(page - lastRelocatePos.page)
@@ -1551,6 +1738,7 @@ async function startReading(init) {
     const chapters = flattenToc(book.toc || [])
     view.startViewportActivityTracking()
     ready = true
+    updateReaderPrefetch()
     void appearanceController?.refresh?.()?.catch?.(() => {})
     send('ready', {
       chapters,
@@ -1587,6 +1775,7 @@ function handleBookLink(book, event, parent) {
     popFootnote()
     return
   }
+  if (!parent && footnoteStack.length > 0) closeFootnoteOverlay()
   cancelPendingFootnote()
   const content = document.createElement('div')
   const reference = { a, index }
@@ -1617,7 +1806,12 @@ function handleBookLink(book, event, parent) {
     }
     pendingFootnote = null
     if (result.kind === 'inline') {
+      const theme = appearanceController?.getFootnoteTheme?.()
+      const noteFontSize = Math.max(13, Math.min(20, Math.round((theme?.fontSize ?? 18) * 0.92)))
+      const noteLineHeight = Math.max(1.5, Math.min(1.85, theme?.lineHeight ?? 1.6))
       content.textContent = result.text
+      content.style.cssText = `box-sizing:border-box;padding:12px 16px;overflow-wrap:anywhere;white-space:pre-wrap;font-size:${noteFontSize}px;line-height:${noteLineHeight};`
+      if (theme?.fontFamily) content.style.fontFamily = theme.fontFamily
       footnoteBodyEl.append(content)
     } else if (result.kind !== 'open') {
       content.remove()
@@ -1628,6 +1822,18 @@ function handleBookLink(book, event, parent) {
         renderFootnoteOverlay()
       }
       return
+    } else {
+      const doc = result.view?.renderer?.getContents?.()?.[0]?.doc
+      if (doc?.body) {
+        const measured = Math.ceil(Math.max(
+          doc.documentElement?.getBoundingClientRect?.().height ?? 0,
+          doc.body.getBoundingClientRect?.().height ?? 0,
+          doc.body.scrollHeight ?? 0,
+        ))
+        if (measured > 0) {
+          result.view.style.height = `${Math.min(measured + 4, Math.round(window.innerHeight * 0.68) - 44)}px`
+        }
+      }
     }
     footnoteStack.push({ type: result.type, href: result.href, view: result.view, reference, content })
     renderFootnoteOverlay()
@@ -1771,6 +1977,7 @@ globalThis.bookdockReader = {
   },
   setPrefetchActive(active) {
     prefetchActive = Boolean(active)
+    updateReaderPrefetch()
     if (!prefetchActive) {
       void autoReading?.pause()
       pauseInlineMedia()
@@ -1955,7 +2162,6 @@ globalThis.bookdockReader = {
       send('reopen-for-appearance')
       return
     }
-    const anchorCfi = view.lastLocation?.cfi || null
     const previousActivity = currentActivity
     currentActivity = 'passive'
     try {
@@ -1972,7 +2178,6 @@ globalThis.bookdockReader = {
       for (const entry of footnoteStack) {
         if (entry.view) appearanceController.applyFootnoteStyles(entry.view)
       }
-      if (ready && anchorCfi && !isFixedLayout && !navigating) await view.goTo(anchorCfi)
     } finally {
       if (!navigating && currentActivity === 'passive') currentActivity = previousActivity
     }
@@ -2199,6 +2404,8 @@ globalThis.bookdockReader = {
 }
 
 window.addEventListener('pagehide', () => {
+  document.removeEventListener('visibilitychange', updateReaderPrefetch)
+  nextSection?.dispose()
   for (const controller of aiReads.values()) controller.abort()
   aiReads.clear()
   if (speechActive) stopSpeech(false)

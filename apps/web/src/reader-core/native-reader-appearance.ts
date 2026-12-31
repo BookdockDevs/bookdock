@@ -63,6 +63,22 @@ export interface NativeReaderAppearanceOptions {
   allowSingleLineAtPageBreak?: boolean
 }
 
+// Each chapter has its own FontFaceSet. Wait only for the selected local blob,
+// never for publication fonts or other resources in the document.
+export async function prepareSectionFont(doc: Document, family: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      doc.fonts.load(`16px ${family}`),
+      new Promise(resolve => { timer = setTimeout(resolve, 180) }),
+    ])
+  } catch {
+    // Missing font APIs and rejected font data must not prevent reading.
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /**
  * Shared native WebView appearance controller consumed by both iOS and Android `reader.js`.
@@ -86,6 +102,7 @@ export function createReaderAppearance(
 
   const resourceURLs = new Map<string, { cacheOnly: boolean; promise: Promise<string | null> }>()
   const resolvedURLs = new Map<string, string>()
+  let openingFont: { id: string; cached: Promise<[string, string | null]> } | undefined
   const wallpaperLayer = document.createElement('div')
   wallpaperLayer.setAttribute('aria-hidden', 'true')
   wallpaperLayer.style.cssText = 'position:fixed;inset:0;pointer-events:none;background:center / cover no-repeat'
@@ -350,7 +367,15 @@ export function createReaderAppearance(
         : Promise.resolve()
       ;[imageResources, fontResources] = await Promise.all([
         Promise.all(imageIds.map(id => resource('image', id, !liveUpdate))),
-        Promise.all(fonts.map(id => resource('font', id, !liveUpdate))),
+        Promise.all(fonts.map(async id => {
+          if (!liveUpdate && openingFont?.id === id) {
+            await openingFont.cached
+            // A download can finish while the publication opens. Never block
+            // first paint on the network; live apply joins any pending request.
+            return [id, resolvedURLs.get(`font/${id}`) ?? null] as [string, string | null]
+          }
+          return resource('font', id, !liveUpdate)
+        })),
         worker,
       ])
       if (stamp !== generation) return
@@ -418,7 +443,9 @@ export function createReaderAppearance(
     else renderer.removeAttribute('wallpaper-url')
     renderer.style.backgroundColor = wallpaper ? 'transparent' : background
 
-    const fontFamily = fontStacks.get(primaryFontId) ?? systemFonts.get(primaryFontId) ?? ''
+    const primaryFace = fontStacks.get(primaryFontId)
+    renderer.prepareSectionFont = primaryFace ? (doc: Document) => prepareSectionFont(doc, primaryFace) : undefined
+    const fontFamily = primaryFace ?? systemFonts.get(primaryFontId) ?? ''
     const input = pubInput()
     const isText = input.format === 'txt'
     const cleanReading = Boolean((layout as any).cleanReading || input.cleanReading) && input.format === 'epub' && !reader.isFixedLayout
@@ -598,6 +625,15 @@ export function createReaderAppearance(
 
   return {
     apply,
+    warmOpeningFont(id: string) {
+      if (!id || !source?.availableFonts?.includes(id) || source.hiddenFontIDs?.includes(id)) return
+      const cached = resource('font', id, true)
+      openingFont = { id, cached }
+      const stamp = generation
+      void cached.then(([, url]) => {
+        if (!url && stamp === generation) void resource('font', id, false)
+      })
+    },
     applyDocumentColors,
     setNativeCurl(enabled: boolean) {
       nativeCurl = Boolean(enabled)

@@ -36,7 +36,7 @@ import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Restore
-import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -608,7 +608,7 @@ fun TocRulesSettingsScreen(
                                 BookdockMenuItem(
                                     text = stringResource(R.string.toc_rule_export),
                                     enabled = items.isNotEmpty(),
-                                    leadingIcon = { Icon(Icons.Outlined.Share, null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
+                                    leadingIcon = { Icon(Icons.Outlined.IosShare, null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
                                     onClick = {
                                         menuExpanded = false
                                         exportRules(null)

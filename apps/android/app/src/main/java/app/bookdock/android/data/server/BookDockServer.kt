@@ -129,6 +129,12 @@ data class PublicationEntryBytes(
     val bytes: ByteArray,
 )
 
+data class PublicationMediaRequest(
+    val url: String,
+    val headers: Map<String, String>,
+    val mimeType: String,
+)
+
 sealed interface UploadTransferProgress {
     data object Preparing : UploadTransferProgress
     data class Uploading(val sent: Long, val total: Long) : UploadTransferProgress
@@ -1376,6 +1382,44 @@ class BookDockServer internal constructor(
             store(entry)
             entry
         }
+    }
+
+    /**
+     * Builds an authenticated streaming request for an oversized remote publication media entry.
+     * Mirrors iOS `BookDockServer.publicationPlayerItem`.
+     */
+    fun publicationMediaRequest(
+        bookId: String,
+        revisionId: String,
+        manifestJson: String,
+        entryIndex: Int,
+    ): PublicationMediaRequest? {
+        val activeAccount = account ?: return null
+        if (entryIndex < 0) return null
+        val entries = try {
+            JSONObject(manifestJson).optJSONArray("entries")
+        } catch (_: JSONException) {
+            return null
+        } ?: return null
+        if (entryIndex >= entries.length()) return null
+        val entry = entries.optJSONObject(entryIndex) ?: return null
+        val path = entry.optString("path").takeIf { it.isNotBlank() } ?: return null
+        val mediaType = entry.optString("mediaType").takeIf { it.isNotBlank() } ?: return null
+        if (!mediaType.startsWith("audio/", ignoreCase = true) && !mediaType.startsWith("video/", ignoreCase = true)) {
+            return null
+        }
+        val url = apiUrl("books", bookId, "reader", "media").newBuilder()
+            .addQueryParameter("revisionId", revisionId)
+            .addQueryParameter("path", path)
+            .build()
+        val headers = cookies.session(activeAccount)?.let { session ->
+            mapOf("Cookie" to "bd_token=${session.token}")
+        } ?: emptyMap()
+        return PublicationMediaRequest(
+            url = url.toString(),
+            headers = headers,
+            mimeType = mediaType,
+        )
     }
 
     suspend fun searchPublication(

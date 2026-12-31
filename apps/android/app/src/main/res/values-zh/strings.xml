@@ -161,6 +161,11 @@
     <string name="footnote_endnote">尾注</string>
     <string name="footnote_reference">参考文献</string>
     <string name="footnote_definition">释义</string>
+    <string name="reader_media_play">播放媒体</string>
+    <string name="reader_media_play_fullscreen">全屏播放</string>
+    <string name="reader_media_retry">重试播放</string>
+    <string name="reader_media_loading">正在加载视频…</string>
+    <string name="reader_media_play_failed">无法播放此音频或视频。</string>
 
     <!-- TOC -->
     <string name="toc_empty">暂无目录</string>
