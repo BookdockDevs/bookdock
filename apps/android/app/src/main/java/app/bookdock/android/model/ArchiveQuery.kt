@@ -138,16 +138,23 @@ enum class ArchiveSummaryCard(val wire: String) {
     }
 }
 
-data class ArchiveCardContent(val value: String, val unit: String? = null)
+sealed interface ArchiveMetricContent
+data class ArchiveCardContent(val value: String, val unit: String? = null) : ArchiveMetricContent
+data class ArchiveDurationContent(val seconds: Int) : ArchiveMetricContent
 
 fun formatWordCountInTenThousands(count: Int): String =
     String.format(Locale.US, "%.1f", count / 10_000.0).removeSuffix(".0")
 
-fun formatArchiveWordsLong(words: Int, english: Boolean): String = when {
-    !english && words >= 10_000 -> "${formatWordCountInTenThousands(words)}万字"
-    !english -> "${words}字"
-    words >= 10_000 -> "${formatWordCountInTenThousands(words)}k words"
-    else -> "$words words"
+internal fun archiveWordMetric(words: Int, english: Boolean): ArchiveCardContent = when {
+    words < 10_000 -> ArchiveCardContent(String.format(Locale.US, "%,d", words), if (english) "words" else "字")
+    english -> ArchiveCardContent(String.format(Locale.US, "%.1f", words / 1_000.0).removeSuffix(".0"), "k words")
+    else -> ArchiveCardContent(formatWordCountInTenThousands(words), "万字")
+}
+
+fun formatArchiveWordsLong(words: Int, english: Boolean): String {
+    val metric = archiveWordMetric(words, english)
+    val separator = if (english && words < 10_000) " " else ""
+    return metric.value + separator + metric.unit
 }
 
 private fun cardWordsValue(summary: ArchiveSummary, range: ArchiveStatsRange, selectedDay: String?): Int? {
@@ -165,40 +172,32 @@ fun summaryCardContent(
     range: ArchiveStatsRange,
     selectedDay: String?,
     english: Boolean,
-): ArchiveCardContent {
+): ArchiveMetricContent {
     val summary = snapshot.summary
     val seconds = summary.scopeSeconds
     val days = summary.totalReadingDays
     return when (card) {
-        ArchiveSummaryCard.DURATION -> ArchiveCardContent(formatArchiveDuration(seconds, english))
+        ArchiveSummaryCard.DURATION -> ArchiveDurationContent(seconds)
         ArchiveSummaryCard.DAYS -> ArchiveCardContent(
             days.toString(),
             if (english) "d" else "天",
         )
         ArchiveSummaryCard.WORDS -> {
             val words = cardWordsValue(summary, range, selectedDay)
-            if (words == null) {
-                ArchiveCardContent("—")
-            } else if (!english && words >= 10_000) {
-                ArchiveCardContent(formatWordCountInTenThousands(words), "万字")
-            } else if (!english) {
-                ArchiveCardContent(words.toString(), "字")
-            } else {
-                ArchiveCardContent(formatArchiveWordsLong(words, true))
-            }
+            if (words == null) ArchiveCardContent("—") else archiveWordMetric(words, english)
         }
         ArchiveSummaryCard.BOOKS -> ArchiveCardContent(
             summary.booksRead.toString(),
             if (english) "books" else "本",
         )
         ArchiveSummaryCard.AVERAGE -> if (days > 0) {
-            ArchiveCardContent(formatArchiveDuration(seconds / days, english))
+            ArchiveDurationContent(seconds / days)
         } else {
             ArchiveCardContent("—")
         }
         ArchiveSummaryCard.PEAK -> {
             val peak = snapshot.daily.maxOfOrNull { it.durationSeconds }?.takeIf { it > 0 }
-            if (peak != null) ArchiveCardContent(formatArchiveDuration(peak, english)) else ArchiveCardContent("—")
+            if (peak != null) ArchiveDurationContent(peak) else ArchiveCardContent("—")
         }
         ArchiveSummaryCard.STREAK -> ArchiveCardContent(
             summary.scopeLongestStreak.toString(),

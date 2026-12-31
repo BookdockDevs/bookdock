@@ -1,5 +1,8 @@
 package app.bookdock.android.ui.library
 
+import app.bookdock.android.data.server.ServerException
+import app.bookdock.android.ui.loadFailureMessage
+import androidx.compose.ui.platform.LocalContext
 import app.bookdock.android.ui.components.BookdockDelayedLoading
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -46,7 +49,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
-import app.bookdock.android.data.server.ServerException
 import app.bookdock.android.model.LibraryInvitePreview
 import app.bookdock.android.model.ServerLibrary
 import app.bookdock.android.model.extractInviteToken
@@ -69,6 +71,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun LibraryDiscoverySheet(
     initialLibraries: List<ServerLibrary>,
+    onShowToast: (String) -> Unit,
     instanceUrl: String?,
     onDismiss: () -> Unit,
     onLoadDiscoverable: suspend () -> Result<List<ServerLibrary>>,
@@ -77,6 +80,7 @@ fun LibraryDiscoverySheet(
     onJoinLibrary: suspend (ServerLibrary, String?) -> Result<ServerLibrary>,
     onEnterLibrary: (ServerLibrary) -> Unit,
 ) {
+    val errorContext = LocalContext.current
     val colors = BookdockTheme.colors
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
@@ -90,7 +94,7 @@ fun LibraryDiscoverySheet(
     var passwordTarget by remember { mutableStateOf<ServerLibrary?>(null) }
     var passwordInput by remember { mutableStateOf("") }
     var passwordError by remember { mutableStateOf<String?>(null) }
-    var actionError by remember { mutableStateOf<String?>(null) }
+    var loaded by remember { mutableStateOf(initialLibraries.isNotEmpty()) }
 
     var inviteInput by remember { mutableStateOf("") }
     var invitePreview by remember { mutableStateOf<LibraryInvitePreview?>(null) }
@@ -112,17 +116,27 @@ fun LibraryDiscoverySheet(
         }
     }
 
-    fun errorText(error: Throwable): String = when (error) {
-        is ServerException.Api -> error.serverMessage?.takeIf { it.isNotBlank() } ?: error.code ?: "HTTP ${error.httpStatus}"
-        else -> error.localizedMessage?.takeIf { it.isNotBlank() } ?: "Request failed"
+    val wrongPassword = stringResource(R.string.discovery_wrong_password)
+    val invalidInvite = stringResource(R.string.discovery_bad_invite)
+    fun errorText(error: Throwable): String = when ((error as? ServerException.Api)?.code) {
+        "INVALID_LIBRARY_PASSWORD" -> wrongPassword
+        "INVITE_CODE_INVALID" -> invalidInvite
+        else -> errorContext.loadFailureMessage(error, R.string.toc_rule_operation_failed)
     }
 
     suspend fun reload() {
         loading = true
         loadError = null
         onLoadDiscoverable()
-            .onSuccess { libraries = it }
-            .onFailure { loadError = errorText(it) }
+            .onSuccess { libraries = it; loaded = true }
+            .onFailure {
+                if (it is ServerException && it.deniesAccess) {
+                    libraries = emptyList()
+                    loaded = false
+                }
+                val message = errorContext.loadFailureMessage(it)
+                if (!loaded) loadError = message else if (refreshing) onShowToast(message)
+            }
         loading = false
         refreshing = false
     }
@@ -385,7 +399,7 @@ fun LibraryDiscoverySheet(
                     )
                     BookdockGroupedCard {
                         when {
-                            loading && libraries.isEmpty() -> {
+                            loading && !loaded -> {
                                 BookdockDelayedLoading {
                                     Row(
                                         modifier = Modifier
@@ -422,7 +436,7 @@ fun LibraryDiscoverySheet(
                             }
                             filteredLibraries.isEmpty() -> {
                                 Text(
-                                    text = stringResource(R.string.discovery_empty),
+                                    text = stringResource(if (search.isBlank()) R.string.discovery_empty else R.string.discovery_no_results),
                                     fontSize = 14.sp,
                                     color = colors.inkSecondary,
                                     modifier = Modifier.padding(16.dp),
@@ -493,7 +507,7 @@ fun LibraryDiscoverySheet(
                                                                 .onSuccess { joined ->
                                                                     libraries = libraries.map { if (it.id == lib.id) joined else it }
                                                                 }
-                                                                .onFailure { actionError = errorText(it) }
+                                                                .onFailure { onShowToast(errorText(it)) }
                                                             joiningId = null
                                                         }
                                                     }
@@ -561,20 +575,6 @@ fun LibraryDiscoverySheet(
         }
     }
 
-    val err = actionError
-    if (err != null) {
-        BookdockDialog(
-            onDismissRequest = { actionError = null },
-            title = stringResource(R.string.discovery_title),
-            message = err,
-        ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_ok),
-                emphasized = true,
-                onClick = { actionError = null },
-            )
-        }
-    }
 }
 
 @Composable

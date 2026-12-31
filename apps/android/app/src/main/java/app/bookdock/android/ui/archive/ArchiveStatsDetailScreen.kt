@@ -1,9 +1,13 @@
 package app.bookdock.android.ui.archive
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,8 +15,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,18 +26,20 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PieChart
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -46,9 +52,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -58,31 +68,45 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.model.ArchiveBookStat
+import app.bookdock.android.model.ArchiveCardContent
 import app.bookdock.android.model.ArchiveDailyPoint
 import app.bookdock.android.model.ArchiveStatsRange
+import app.bookdock.android.model.ArchiveStatsSnapshot
 import app.bookdock.android.model.ArchiveSummaryCard
 import app.bookdock.android.model.ArchiveTheme
 import app.bookdock.android.model.LibraryBookItem
+import app.bookdock.android.model.archiveWordMetric
 import app.bookdock.android.model.formatArchiveDuration
-import app.bookdock.android.model.formatArchiveDurationShort
 import app.bookdock.android.model.summaryCardComparison
 import app.bookdock.android.model.summaryCardContent
 import app.bookdock.android.ui.AppUiState
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockGroupedCard
+import app.bookdock.android.ui.components.BookdockLoadFailure
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockSegmentedControl
 import app.bookdock.android.ui.components.BookdockShapeTokens
+import app.bookdock.android.ui.components.BookdockSkeleton
 import app.bookdock.android.ui.components.BookdockSwitch
+import app.bookdock.android.ui.components.SkeletonLayout
 import app.bookdock.android.ui.theme.BookdockTheme
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
+import kotlin.math.roundToInt
+
+internal fun ArchiveStatsSnapshot.trendEmptyLabel(metric: TrendMetric): Int? = when {
+    daily.isEmpty() && summary.scopeSeconds == 0 && summary.scopeFinishedBooks == 0 -> R.string.archive_empty_stats
+    metric == TrendMetric.FINISHED && summary.scopeFinishedBooks == 0 &&
+        daily.none { it.finishedBookIds.isNotEmpty() } -> R.string.archive_empty_finished
+    metric == TrendMetric.WORDS && daily.none { it.totalWordsRead != null } -> R.string.archive_words_unavailable
+    else -> null
+}
 
 private enum class TaxonomyTab {
     CATEGORY,
@@ -202,6 +226,7 @@ fun ArchiveStatsDetailScreen(
         }
     }
 
+    var clearChartTick by remember { mutableIntStateOf(0) }
     val chartColor = ArchiveTheme.chartAccent(colors.isDark)
     val amberColor = ArchiveTheme.amberAccent(colors.isDark)
     val indigoColor = ArchiveTheme.indigoAccent(colors.isDark)
@@ -254,7 +279,7 @@ fun ArchiveStatsDetailScreen(
                         text = stringResource(returnLabelRes),
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = chartColor,
+                        color = colors.ink,
                         maxLines = 1,
                         modifier = Modifier
                             .clip(CircleShape)
@@ -312,204 +337,208 @@ fun ArchiveStatsDetailScreen(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            BookdockSegmentedControl(
-                options = ArchiveStatsRange.entries.map { item ->
-                    stringResource(when (item) {
-                        ArchiveStatsRange.WEEK -> R.string.archive_stats_period_week
-                        ArchiveStatsRange.MONTH -> R.string.archive_stats_period_month
-                        ArchiveStatsRange.YEAR -> R.string.archive_stats_period_year
-                        ArchiveStatsRange.ALL -> R.string.archive_stats_period_all
-                    })
-                },
-                selectedIndex = range.ordinal,
-                onSelect = { index ->
-                    selectedHeatmapDay = null
-                    selectedTrendKey = null
-                    onSelectRange(ArchiveStatsRange.entries[index])
-                },
-            )
-
-            if (dateTitle != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) { onSelectPeriodOffset(offset - 1) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-                            contentDescription = null,
-                            tint = colors.ink,
-                            modifier = Modifier.size(22.dp),
-                        )
+                // Match iOS: tapping empty page space clears every active drill-down selection.
+                .pointerInput(selectedTrendKey, selectedHeatmapDay, selectedDay) {
+                    detectTapGestures {
+                        selectedTrendKey = null
+                        selectedHeatmapDay = null
+                        clearChartTick++
+                        if (selectedDay != null) onSelectDay(null)
                     }
-                    Box {
-                        Row(
+                }
+                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                BookdockSegmentedControl(
+                    options = ArchiveStatsRange.entries.map { item ->
+                        stringResource(when (item) {
+                            ArchiveStatsRange.WEEK -> R.string.archive_stats_period_week
+                            ArchiveStatsRange.MONTH -> R.string.archive_stats_period_month
+                            ArchiveStatsRange.YEAR -> R.string.archive_stats_period_year
+                            ArchiveStatsRange.ALL -> R.string.archive_stats_period_all
+                        })
+                    },
+                    selectedIndex = range.ordinal,
+                    onSelect = { index ->
+                        selectedHeatmapDay = null
+                        selectedTrendKey = null
+                        onSelectRange(ArchiveStatsRange.entries[index])
+                    },
+                )
+
+                if (dateTitle != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Box(
                             modifier = Modifier
+                                .size(44.dp, 36.dp)
                                 .clip(CircleShape)
-                                .clickable(role = Role.Button) {
-                                    when (range) {
-                                        ArchiveStatsRange.YEAR -> yearMenuExpanded = true
-                                        ArchiveStatsRange.WEEK -> showWeekPicker = true
-                                        ArchiveStatsRange.MONTH -> showMonthJumpDialog = true
-                                        ArchiveStatsRange.ALL -> Unit
-                                    }
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .clickable(role = Role.Button) { onSelectPeriodOffset(offset - 1) },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = dateTitle,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.ink,
-                            )
                             Icon(
-                                imageVector = Icons.Outlined.ArrowDropDown,
+                                imageVector = Icons.Outlined.ChevronLeft,
                                 contentDescription = null,
-                                tint = colors.inkTertiary,
-                                modifier = Modifier.size(18.dp),
+                                tint = colors.ink,
+                                modifier = Modifier.size(24.dp),
                             )
                         }
-                        if (range == ArchiveStatsRange.YEAR) {
-                            val currentYear = LocalDate.now().year
-                            BookdockPopupMenu(
-                                expanded = yearMenuExpanded,
-                                onDismissRequest = { yearMenuExpanded = false },
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        when (range) {
+                                            ArchiveStatsRange.YEAR -> yearMenuExpanded = true
+                                            ArchiveStatsRange.WEEK -> showWeekPicker = true
+                                            ArchiveStatsRange.MONTH -> showMonthJumpDialog = true
+                                            ArchiveStatsRange.ALL -> Unit
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                (currentYear downTo currentYear - 10).forEach { year ->
-                                    BookdockMenuItem(
-                                        text = year.toString(),
-                                        selected = offset == (year - currentYear),
-                                        onClick = {
-                                            yearMenuExpanded = false
-                                            onSelectPeriodOffset(year - currentYear)
-                                        },
-                                    )
+                                Text(
+                                    text = dateTitle,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.ink,
+                                    style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.ExpandMore,
+                                    contentDescription = null,
+                                    tint = colors.inkTertiary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                            if (range == ArchiveStatsRange.YEAR) {
+                                val currentYear = LocalDate.now().year
+                                BookdockPopupMenu(
+                                    expanded = yearMenuExpanded,
+                                    onDismissRequest = { yearMenuExpanded = false },
+                                ) {
+                                    (currentYear downTo currentYear - 10).forEach { year ->
+                                        BookdockMenuItem(
+                                            text = year.toString(),
+                                            selected = offset == (year - currentYear),
+                                            onClick = {
+                                                yearMenuExpanded = false
+                                                onSelectPeriodOffset(year - currentYear)
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                    val canGoForward = offset < 0
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = canGoForward, role = Role.Button) { onSelectPeriodOffset(offset + 1) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = if (canGoForward) colors.ink else colors.inkTertiary.copy(alpha = 0.35f),
-                            modifier = Modifier.size(22.dp),
-                        )
+                        val canGoForward = offset < 0
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp, 36.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = canGoForward, role = Role.Button) { onSelectPeriodOffset(offset + 1) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ChevronRight,
+                                contentDescription = null,
+                                tint = if (canGoForward) colors.ink else colors.inkTertiary.copy(alpha = 0.35f),
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
                     }
                 }
             }
 
-            if (selectedDay != null) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.Start)
-                        .clip(BookdockShapeTokens.capsule)
-                        .background(chartColor.copy(alpha = 0.12f))
-                        .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = selectedDay,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = chartColor,
-                    )
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = stringResource(R.string.action_clear),
-                        tint = chartColor,
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clickable(role = Role.Button) { onSelectDay(null) }
-                            .padding(6.dp),
-                    )
+            if (state.archiveStatsDetail == null) {
+                if (state.archiveStatsFailed) {
+                    BookdockLoadFailure(stringResource(R.string.archive_load_failed), onRetryStats)
+                } else {
+                    BookdockSkeleton(SkeletonLayout.CHART)
+                    BookdockSkeleton(SkeletonLayout.METRIC_GRID)
                 }
+                return@Column
+            }
+
+            val shortDateFmt = remember { DateTimeFormatter.ofPattern("M/d") }
+            val trendLabel = selectedTrendKey?.let { key ->
+                if (key.length == 10) {
+                    runCatching { LocalDate.parse(key).format(shortDateFmt) }.getOrDefault(key)
+                } else key
+            } ?: stringResource(totalLabel)
+            val trendHeroCaption = if (selectedTrendKey != null || metric == TrendMetric.TIME) {
+                trendLabel
+            } else {
+                trendLabel + " · " + stringResource(metric.label)
             }
 
             // Trend chart card
-            BookdockGroupedCard {
+            BookdockGroupedCard(shape = RoundedCornerShape(16.dp), showBorder = false) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.Top) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = (selectedTrendKey ?: selectedDay ?: stringResource(totalLabel)) +
-                                    if (metric == TrendMetric.TIME) "" else " · " + stringResource(metric.label),
-                                fontSize = 12.5.sp, color = colors.inkSecondary, modifier = Modifier.weight(1f),
+                                text = trendHeroCaption,
+                                fontSize = 12.sp, color = colors.inkSecondary,
                             )
-                            TrendSwitch(metric, chartColor) { metric = metrics[(metrics.indexOf(metric) + 1) % metrics.size] }
+                            if (current == null || (dayUnavailable && selectedIndex < 0)) {
+                                Text("—", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = colors.inkSecondary)
+                            } else if (metric != TrendMetric.TIME) {
+                                val content = when (metric) {
+                                    TrendMetric.DAYS -> ArchiveCardContent(current.toString(), stringResource(R.string.archive_unit_days))
+                                    TrendMetric.FINISHED -> ArchiveCardContent(current.toString(), stringResource(R.string.archive_unit_books))
+                                    else -> archiveWordMetric(current, isEnglish)
+                                }
+                                ArchiveMetricNumberUnit(content.value, content.unit, numberSize = 26.sp, unitSize = 13.sp)
+                            } else ArchiveDurationHeroText(
+                                seconds = current,
+                                numberSize = 26.sp,
+                                unitSize = 13.sp,
+                                numberWeight = FontWeight.Bold,
+                            )
                         }
-                        if (dayUnavailable && selectedIndex < 0) {
-                            if (state.archiveDayLoading) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text(
-                                    stringResource(R.string.archive_load_failed) + " · " + stringResource(R.string.action_retry),
-                                    modifier = Modifier.clickable(role = Role.Button) { onSelectDay(selectedDay) }.padding(vertical = 12.dp),
-                                )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (selectedTrendKey != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.ink.copy(alpha = 0.08f))
+                                        .clickable(role = Role.Button) {
+                                            selectedTrendKey = null
+                                            if (range == ArchiveStatsRange.WEEK || range == ArchiveStatsRange.MONTH) onSelectDay(null)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = stringResource(R.string.action_clear),
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
                             }
-                        } else if (metric != TrendMetric.TIME) {
-                            val formatted = current?.let { count ->
-                                stringResource(when (metric) {
-                                    TrendMetric.DAYS -> R.string.archive_metric_days_fmt
-                                    TrendMetric.FINISHED -> R.string.archive_metric_books_fmt
-                                    else -> R.string.archive_words_fmt
-                                }, count)
-                            } ?: "—"
-                            Text(formatted, fontSize = 30.sp, fontWeight = FontWeight.Bold, color = colors.ink)
-                        } else ArchiveDurationHeroText(
-                            seconds = current ?: 0,
-                            numberSize = 30.sp,
-                            unitSize = 14.sp,
-                            numberWeight = FontWeight.Bold,
-                        )
-                    }
-                    if (state.archiveStatsFailed) {
-                        Text(stringResource(R.string.archive_load_failed) + " · " + stringResource(R.string.action_retry),
-                            Modifier.clickable(onClick = onRetryStats).padding(8.dp), color = colors.destructive)
-                    }
-                    if (state.archiveStatsDetail == null && !state.archiveStatsFailed) {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().height(92.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = colors.inkSecondary,
-                            )
+                            TrendSwitch(metric) { metric = metrics[(metrics.indexOf(metric) + 1) % metrics.size] }
                         }
-                    } else if (state.archiveStatsDetail == null) {
-                        Spacer(Modifier.height(8.dp))
-                    } else if (snapshot.daily.isEmpty()) {
+                    }
+                    val emptyLabel = snapshot.trendEmptyLabel(metric)
+                    if (emptyLabel != null) {
                         Box(
-                            modifier = Modifier.fillMaxWidth().height(72.dp),
+                            modifier = Modifier.fillMaxWidth().height(150.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = stringResource(R.string.archive_empty_stats),
-                                fontSize = 13.5.sp,
-                                color = colors.inkSecondary,
+                                text = stringResource(emptyLabel),
+                                fontSize = 12.sp,
+                                color = colors.inkTertiary,
                             )
                         }
                     } else {
@@ -523,7 +552,7 @@ fun ArchiveStatsDetailScreen(
                             }
                         }
                         ArchiveBars(values.map { it?.toFloat() ?: 0f }, labels, metric, chartColor, selectedIndex,
-                            scrollable = range == ArchiveStatsRange.ALL) { i ->
+                            axis = ArchiveAxis.TREND, english = isEnglish, scrollable = range == ArchiveStatsRange.ALL) { i ->
                             val next = keys[i].takeUnless { it == selectedTrendKey }
                             selectedTrendKey = next
                             selectedHeatmapDay = null
@@ -542,6 +571,10 @@ fun ArchiveStatsDetailScreen(
                     modifier = Modifier.clickable(role = Role.Button, onClick = onRetryComparison).padding(vertical = 12.dp),
                 )
             }
+            if (dayUnavailable) {
+                if (state.archiveDayLoading) BookdockSkeleton(SkeletonLayout.METRIC_GRID)
+                else BookdockLoadFailure(stringResource(R.string.archive_load_failed)) { onSelectDay(selectedDay) }
+            }
             if (!dayUnavailable) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 enabledCards.chunked(2).forEach { rowCards ->
                     Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -557,8 +590,7 @@ fun ArchiveStatsDetailScreen(
                             ArchiveMetricTile(
                                 key = card.wire,
                                 label = stringResource(card.labelRes()),
-                                value = content.value,
-                                unit = content.unit,
+                                content = content,
                                 comparisonText = comparison,
                                 accent = accent,
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -584,66 +616,30 @@ fun ArchiveStatsDetailScreen(
                 )
             }
 
-            if (!dayUnavailable) ArchiveHours(detailSnapshot.hourly, isEnglish)
+            if (!dayUnavailable) ArchiveHours(detailSnapshot.hourly, isEnglish, axis = ArchiveAxis.HOURLY, clearTick = clearChartTick)
 
-            if (detailSnapshot.byCategory.isNotEmpty() || detailSnapshot.byTag.isNotEmpty()) {
-                var donut by remember { mutableStateOf(true) }
-                val both = detailSnapshot.byCategory.isNotEmpty() && detailSnapshot.byTag.isNotEmpty()
-                val tags = detailSnapshot.byCategory.isEmpty() || (both && taxonomyTab == TaxonomyTab.TAG)
+            val hasCategories = detailSnapshot.byCategory.any { it.durationSeconds > 0 }
+            val hasTags = detailSnapshot.byTag.any { it.durationSeconds > 0 }
+            if (hasCategories || hasTags) {
+                val both = hasCategories && hasTags
+                val tags = !hasCategories || (both && taxonomyTab == TaxonomyTab.TAG)
                 val uncategorized = stringResource(R.string.directory_uncategorized)
-                val rows = (if (tags) detailSnapshot.byTag.map { it.name to it.durationSeconds }
-                    else detailSnapshot.byCategory.map { it.label.ifBlank { uncategorized } to it.durationSeconds })
-                    .sortedByDescending { it.second }.take(5)
-                val palette = listOf(chartColor, indigoColor, amberColor, plumColor, colors.destructive)
-                val total = rows.sumOf { it.second }.coerceAtLeast(1)
-                BookdockGroupedCard {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.archive_preferences), Modifier.weight(1f), color = colors.ink,
-                                fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                            if (both) BookdockSegmentedControl(
-                                listOf(stringResource(R.string.metadata_field_category), stringResource(R.string.metadata_field_tags)),
-                                taxonomyTab.ordinal, { taxonomyTab = TaxonomyTab.entries[it] }, Modifier.width(128.dp))
-                            Icon(if (donut) Icons.Outlined.BarChart else Icons.Outlined.PieChart,
-                                stringResource(R.string.archive_switch_chart),
-                                Modifier.size(36.dp).clip(CircleShape).clickable { donut = !donut }.padding(7.dp), tint = chartColor)
-                        }
-                        if (donut) Box(Modifier.align(Alignment.CenterHorizontally).size(166.dp), contentAlignment = Alignment.Center) {
-                            Canvas(Modifier.fillMaxSize().padding(13.dp)) {
-                                var angle = -90f
-                                rows.forEachIndexed { index, (_, seconds) ->
-                                    val sweep = 360f * seconds / total
-                                    drawArc(palette[index], angle, (sweep - 1f).coerceAtLeast(0f), false,
-                                        style = Stroke(width = 24.dp.toPx()))
-                                    angle += sweep
-                                }
-                            }
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(formatArchiveDurationShort(total, isEnglish), color = colors.ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                Text(stringResource(if (tags) R.string.archive_tag_count else R.string.archive_category_count, rows.size),
-                                    color = colors.inkSecondary, fontSize = 11.sp)
-                            }
-                        }
-                        rows.forEachIndexed { index, (name, seconds) ->
-                            val openTag: (() -> Unit)? = if (tags) ({ onOpenTagBooks(name) }) else null
-                            if (donut) Row(Modifier.fillMaxWidth().clickable(enabled = tags) { openTag?.invoke() },
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Box(Modifier.size(9.dp).background(palette[index], CircleShape))
-                                Text(name, Modifier.weight(1f), color = colors.ink, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(formatArchiveDurationShort(seconds, isEnglish), color = colors.inkSecondary, fontSize = 12.sp)
-                            } else StatsBarRow(name, formatArchiveDurationShort(seconds, isEnglish),
-                                seconds.toFloat() / rows.first().second.coerceAtLeast(1), palette[index], openTag)
-                        }
-                    }
-                }
+                val rows = (if (tags) detailSnapshot.byTag.map { PreferenceRow(it.name, it.durationSeconds, it.bookCount) }
+                    else detailSnapshot.byCategory.map { PreferenceRow(it.label.ifBlank { uncategorized }, it.durationSeconds, it.bookCount) })
+                    .filter { it.seconds > 0 }.sortedByDescending { it.seconds }.take(5)
+                var active by remember(range, offset, selectedDay, tags, rows, clearChartTick) { mutableStateOf<Int?>(null) }
+                ReadingPreferencesCard(
+                    rows, tags, both, isEnglish, active, { active = it },
+                    { taxonomyTab = TaxonomyTab.entries[it] }, onOpenTagBooks,
+                )
             }
 
             val ranked = detailSnapshot.byBook.filter { it.durationSeconds > 0 }.sortedByDescending { it.durationSeconds }
             if (ranked.isNotEmpty()) {
                 var expanded by remember(ranked) { mutableStateOf(false) }
-                BookdockGroupedCard {
-                    Column(Modifier.padding(16.dp)) {
-                        Text(stringResource(R.string.archive_section_by_book), Modifier.padding(bottom = 6.dp),
+                BookdockGroupedCard(shape = RoundedCornerShape(16.dp), showBorder = false) {
+                    Column(Modifier.padding(18.dp)) {
+                        Text(stringResource(R.string.archive_section_by_book), Modifier.padding(bottom = 10.dp),
                             fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = colors.ink)
                         (if (expanded) ranked else ranked.take(10)).forEachIndexed { index, entry ->
                             val match = resolveBook(entry)
@@ -663,16 +659,14 @@ fun ArchiveStatsDetailScreen(
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Text(formatArchiveDuration(entry.durationSeconds, isEnglish), color = colors.inkSecondary, fontSize = 12.sp)
-                                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(14.dp), tint = colors.inkTertiary)
+                                Icon(Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = colors.inkTertiary)
                             }
                         }
                         if (!expanded && ranked.size > 10) Text(stringResource(R.string.archive_show_ranked, ranked.size),
-                            Modifier.align(Alignment.CenterHorizontally).clickable { expanded = true }.padding(10.dp), color = chartColor)
+                            Modifier.align(Alignment.CenterHorizontally).clickable { expanded = true }.padding(10.dp), color = colors.ink)
                     }
                 }
             }
-
-            Spacer(Modifier.height(24.dp))
         }
     }
 
@@ -761,7 +755,7 @@ fun ArchiveStatsDetailScreen(
                                         .clip(BookdockShapeTokens.control)
                                         .background(
                                             when {
-                                                selected -> chartColor.copy(alpha = 0.18f)
+                                                selected -> colors.ink.copy(alpha = 0.14f)
                                                 enabledMonth -> colors.ink.copy(alpha = 0.05f)
                                                 else -> Color.Transparent
                                             },
@@ -842,17 +836,17 @@ private fun YearlyHeatmapCard(
         else -> accent
     }
 
-    BookdockGroupedCard {
+    BookdockGroupedCard(shape = RoundedCornerShape(16.dp), showBorder = false) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = stringResource(R.string.archive_heatmap_title),
-                    fontSize = 15.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.ink,
                     modifier = Modifier.weight(1f),
@@ -917,48 +911,123 @@ private fun YearlyHeatmapCard(
     }
 }
 
+private data class PreferenceRow(val name: String, val seconds: Int, val bookCount: Int?)
+
+internal fun preferenceSector(dx: Float, dy: Float, durations: List<Int>): Int? {
+    val distance = kotlin.math.hypot(dx, dy)
+    if (distance !in .62f..1f) return null
+    // Clockwise from twelve o'clock, in the same order as the legend.
+    val turns = kotlin.math.atan2(dx.toDouble(), -dy.toDouble()) / (2 * Math.PI)
+    val target = (if (turns < 0) turns + 1 else turns) * durations.sumOf { it.toLong() }
+    var cumulative = 0L
+    for ((index, seconds) in durations.withIndex()) {
+        cumulative += seconds
+        if (target < cumulative) return index
+    }
+    return null
+}
+
 @Composable
-private fun StatsBarRow(
-    label: String,
-    valueText: String,
-    fraction: Float,
-    accent: Color,
-    onClick: (() -> Unit)? = null,
+private fun ReadingPreferencesCard(
+    rows: List<PreferenceRow>, tags: Boolean, both: Boolean, english: Boolean,
+    selected: Int?, onSelect: (Int?) -> Unit, onMode: (Int) -> Unit, onOpenTagBooks: (String) -> Unit,
 ) {
     val colors = BookdockTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = label,
-                fontSize = 13.5.sp,
-                color = colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
-            )
-            Text(text = valueText, fontSize = 12.5.sp, color = colors.inkSecondary)
-            if (onClick != null) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = colors.inkTertiary,
-                    modifier = Modifier.size(14.dp),
-                )
+    val palette = listOf(ArchiveTheme.chartAccent(colors.isDark), ArchiveTheme.indigoAccent(colors.isDark),
+        ArchiveTheme.amberAccent(colors.isDark), ArchiveTheme.plumAccent(colors.isDark), colors.inkSecondary.copy(alpha = .45f))
+    val total = rows.sumOf { it.seconds.toLong() }
+    val active = selected?.let { rows.getOrNull(it) }
+    var donut by remember { mutableStateOf(true) }
+    fun toggle(index: Int?) = onSelect(index?.takeUnless { it == selected })
+    fun tint(index: Int): Color {
+        val color = palette[index]
+        return color.copy(alpha = color.alpha * if (active == null || selected == index) .92f else .28f)
+    }
+    BookdockGroupedCard(shape = RoundedCornerShape(16.dp), showBorder = false) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.archive_preferences), Modifier.weight(1f), color = colors.ink,
+                    fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                if (both) BookdockSegmentedControl(
+                    listOf(stringResource(R.string.metadata_field_category), stringResource(R.string.metadata_field_tags)),
+                    if (tags) 1 else 0, onMode, Modifier.width(if (english) 140.dp else 112.dp))
+                Icon(if (donut) Icons.Outlined.BarChart else Icons.Outlined.PieChart,
+                    stringResource(R.string.archive_switch_chart),
+                    Modifier.size(28.dp).clip(CircleShape).background(colors.ink.copy(alpha = .08f))
+                        .clickable(role = Role.Button) { donut = !donut }.padding(6.dp), tint = colors.inkSecondary)
             }
-        }
-        Box(modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(colors.ink.copy(alpha = 0.06f))) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction.coerceIn(0.03f, 1f))
-                    .height(6.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.85f)),
-            )
+            if (donut) {
+                Box(Modifier.align(Alignment.CenterHorizontally).size(176.dp)
+                    .pointerInput(rows, selected, onSelect) {
+                        detectTapGestures { point ->
+                            val radius = size.width / 2f
+                            toggle(preferenceSector(point.x / radius - 1f, point.y / radius - 1f, rows.map { it.seconds }))
+                        }
+                    }, contentAlignment = Alignment.Center) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val radius = size.minDimension / 2f
+                        var angle = -90f
+                        rows.forEachIndexed { index, row ->
+                            val sweep = 360f * row.seconds / total
+                            val outer = radius * if (selected == index) 1f else .94f
+                            val inner = radius * .62f
+                            val diameter = outer + inner
+                            val inset = (size.minDimension - diameter) / 2f
+                            val gap = if (rows.size > 1) minOf(2f, sweep * .25f) else 0f
+                            drawArc(tint(index), angle + gap / 2, sweep - gap, false,
+                                topLeft = Offset(inset, inset), size = Size(diameter, diameter), style = Stroke(outer - inner))
+                            angle += sweep
+                        }
+                    }
+                    Column(Modifier.width(96.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(active?.name ?: pluralStringResource(
+                            if (tags) R.plurals.archive_tag_count else R.plurals.archive_category_count, rows.size, rows.size),
+                            color = colors.inkSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(formatArchiveDuration(active?.seconds ?: total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), english),
+                            Modifier.fitMetricWidth(), color = colors.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        if (active != null) Text("${(active.seconds * 100.0 / total).roundToInt()}%",
+                            fontSize = 11.sp, color = colors.inkTertiary)
+                    }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    rows.forEachIndexed { index, row ->
+                        Box(Modifier.weight((row.seconds.toFloat() / total).coerceAtLeast(.015f)).height(32.dp)
+                            .selectable(selected == index, role = Role.Button) { toggle(index) }
+                            .semantics { contentDescription = row.name }
+                            .padding(vertical = 11.dp).background(tint(index), CircleShape))
+                    }
+                }
+            }
+            Column {
+                rows.forEachIndexed { index, row ->
+                    val chosen = selected == index
+                    Row(Modifier.fillMaxWidth().alpha(if (active == null || chosen) 1f else .45f),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).selectable(chosen, role = Role.Button) { toggle(index) }
+                            .padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.size(8.dp).background(palette[index], CircleShape))
+                            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text(row.name, Modifier.weight(1f, fill = false), color = colors.ink, fontSize = 14.sp,
+                                    fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                row.bookCount?.takeIf { it > 0 }?.let {
+                                    Text(pluralStringResource(R.plurals.archive_preference_books, it, it),
+                                        color = colors.inkTertiary, fontSize = 11.sp)
+                                }
+                            }
+                            Text(formatArchiveDuration(row.seconds, english), color = colors.inkSecondary, fontSize = 12.sp)
+                        }
+                        if (tags) Icon(Icons.Outlined.ChevronRight, stringResource(R.string.archive_open_tag_books, row.name),
+                            Modifier.size(32.dp).clip(CircleShape).clickable(role = Role.Button) { onOpenTagBooks(row.name) }
+                                .padding(7.dp), tint = colors.inkTertiary)
+                    }
+                    if (index < rows.lastIndex) HorizontalDivider(Modifier.padding(start = 16.dp), thickness = .5.dp, color = colors.hairline)
+                }
+            }
         }
     }
 }

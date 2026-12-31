@@ -1,5 +1,7 @@
 package app.bookdock.android.ui.library
 
+import app.bookdock.android.ui.components.BookdockDelayedLoading
+import app.bookdock.android.ui.components.BookdockLoadFailure
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
@@ -113,6 +115,7 @@ import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockMenuSection
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockSheet
+import app.bookdock.android.ui.components.HeaderOffset
 import app.bookdock.android.ui.theme.BookdockTheme
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -154,6 +157,7 @@ fun LibraryDirectorySheet(
         clear: Boolean,
     ) -> String?,
     onReorderDirectory: suspend (DirectoryKind, List<DirectoryOrderGroup>) -> String?,
+    onShowToast: (String) -> Unit,
     onLoadDiscoverableLibraries: suspend () -> Result<List<ServerLibrary>>,
     onPreviewLibraryInvite: suspend (String) -> Result<LibraryInvitePreview>,
     onJoinLibraryByInvite: suspend (String, LibraryInvitePreview) -> Result<ServerLibrary>,
@@ -308,9 +312,10 @@ fun LibraryDirectorySheet(
     val showUncategorized = DirectoryKind.CATEGORY in enabledModules &&
         (trimmedQuery.isEmpty() || uncategorizedLabel.lowercase().contains(trimmedQuery))
 
-    val showsEmptyState = !state.directoryLoading &&
-        !(state.isConnected && state.directoryError != null &&
-            state.directoryShelves.isEmpty() && state.directoryCategories.isEmpty() && state.directoryTags.isEmpty()) &&
+    val coldDirectory = state.isConnected && state.directoryShelves.isEmpty() &&
+        state.directoryCategories.isEmpty() && state.directoryTags.isEmpty() &&
+        (state.visibilityLoadedLibraryId == null || state.visibilityLoadedLibraryId != (state.activeLibrary?.id ?: state.personalLibrary?.id))
+    val showsEmptyState = !(coldDirectory && (state.directoryLoading || state.directoryError != null)) &&
         sortedShelves.isEmpty() &&
         sortedCategories.isEmpty() &&
         sortedTags.isEmpty() &&
@@ -1047,44 +1052,14 @@ fun LibraryDirectorySheet(
                         }
                     }
 
-                    // Loading / Error / Empty states
-                    if (state.isConnected && state.directoryLoading &&
-                        state.directoryShelves.isEmpty() && state.directoryCategories.isEmpty() && state.directoryTags.isEmpty()
-                    ) {
-                        BookdockGroupedCard {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Text(
-                                    text = stringResource(R.string.loading),
-                                    fontSize = 14.sp,
-                                    color = colors.inkSecondary,
-                                )
+                    if (coldDirectory && state.directoryLoading) {
+                        BookdockDelayedLoading {
+                            Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             }
                         }
-                    } else if (state.isConnected && state.directoryError != null) {
-                        BookdockGroupedCard {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = state.directoryError,
-                                    fontSize = 13.5.sp,
-                                    color = colors.inkSecondary,
-                                )
-                                TextButton(onClick = onRefreshDirectory) {
-                                    Text(text = stringResource(R.string.action_retry), color = colors.ink)
-                                }
-                            }
-                        }
+                    } else if (coldDirectory && state.directoryError != null) {
+                        BookdockLoadFailure(state.directoryError, onRefreshDirectory)
                     } else if (showsEmptyState) {
                         BookdockGroupedCard {
                             Text(
@@ -1170,6 +1145,7 @@ fun LibraryDirectorySheet(
             initialLibraries = state.libraries.filter { it.isShared && it.visibility != "private" },
             instanceUrl = state.connectedAccount?.instanceUrl,
             onDismiss = { showDiscovery = false },
+            onShowToast = onShowToast,
             onLoadDiscoverable = onLoadDiscoverableLibraries,
             onPreviewInvite = onPreviewLibraryInvite,
             onJoinByInvite = onJoinLibraryByInvite,

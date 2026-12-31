@@ -375,25 +375,34 @@ struct BookArchiveView: View {
                     .padding(.vertical, 32)
                 } else if resolvedDetail == nil && !isPreview {
                     DelayedLoadingView(active: true) {
-                        VStack(spacing: 12) {
-                            ForEach(0..<3, id: \.self) { _ in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text("第一章 章节标题占位")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                    Text("这里是一段阅读划线或想法占位文本，用于保持加载期间稳定的卡片高度。")
-                                        .font(.subheadline)
-                                        .lineLimit(2)
-                                    Text("2026-01-01 · 进度 42%")
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
+                        if segment == .notes {
+                            VStack(spacing: 12) {
+                                ForEach(0..<3, id: \.self) { _ in
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text("第一章 章节标题占位")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                        Text("这里是一段阅读划线或想法占位文本，用于保持加载期间稳定的卡片高度。")
+                                            .font(.subheadline)
+                                            .lineLimit(2)
+                                        Text("2026-01-01 · 进度 42%")
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(14)
+                                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(14)
-                                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
+                            .skeletonPlaceholder()
+                        } else {
+                            let preferences = model.appPreferences
+                            let cards = preferences.bookSummaryCardOrder.filter { preferences.enabledBookSummaryCards.contains($0) }
+                            ArchiveMetricGrid(items: cards) { _ in
+                                SkeletonBlock(height: 92, cornerRadius: 16)
+                            }
+                            .skeletonPlaceholder()
                         }
-                        .skeletonPlaceholder()
                     }
                 } else if segment == .notes {
                     notesContent

@@ -437,7 +437,7 @@ private fun ArchiveImportConfigPage(
     onNext: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
-    val accent = ArchiveTheme.chartAccent(colors.isDark)
+    val accent = ArchiveTheme.actionBlue(colors.isDark)
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -692,7 +692,7 @@ private fun SourceOptionRow(
         )
         Text(text = label, fontSize = 15.sp, color = colors.ink, modifier = Modifier.weight(1f))
         if (selected) {
-            Icon(Icons.Outlined.Check, contentDescription = null, tint = ArchiveTheme.chartAccent(colors.isDark), modifier = Modifier.size(18.dp))
+            Icon(Icons.Outlined.Check, contentDescription = null, tint = ArchiveTheme.actionBlue(colors.isDark), modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -815,7 +815,7 @@ private fun WeReadWebLoginSection(
 
     val dotColor = when {
         checking -> colors.inkTertiary
-        connected -> ArchiveTheme.chartAccent(colors.isDark)
+        connected -> if (colors.isDark) Color(0xFF30D158) else Color(0xFF34C759)
         qrBitmap != null -> ArchiveTheme.amberAccent(colors.isDark)
         else -> colors.inkTertiary
     }
@@ -870,7 +870,7 @@ private fun WeReadWebLoginSection(
                     },
                 ) { Text(stringResource(R.string.archive_weread_logout), color = colors.ink) }
                 qrBitmap == null -> TextButton(enabled = !busy, onClick = ::startQR) {
-                    Text(stringResource(R.string.archive_weread_login), fontWeight = FontWeight.Medium, color = ArchiveTheme.chartAccent(colors.isDark))
+                    Text(stringResource(R.string.archive_weread_login), fontWeight = FontWeight.Medium, color = ArchiveTheme.actionBlue(colors.isDark))
                 }
             }
         }
@@ -1313,7 +1313,7 @@ private fun ArchiveImportPreviewPage(
                                 Icon(
                                     imageVector = if (isSelected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
                                     contentDescription = null,
-                                    tint = if (isSelected) ArchiveTheme.chartAccent(colors.isDark) else colors.inkTertiary,
+                                    tint = if (isSelected) ArchiveTheme.actionBlue(colors.isDark) else colors.inkTertiary,
                                     modifier = Modifier.size(22.dp),
                                 )
                                 ImportCoverThumb(coverUrl = item.coverUrl, onLoadCoverBytes = onLoadCoverBytes)
@@ -1449,7 +1449,7 @@ private fun ArchiveImportPreviewPage(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (enabled) ArchiveTheme.chartAccent(colors.isDark) else colors.surfaceMuted)
+                    .background(if (enabled) ArchiveTheme.actionBlue(colors.isDark) else colors.surfaceMuted)
                     .clickable(enabled = enabled) { importBooks(selectedKeys.toList()) }
                     .padding(horizontal = 18.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1531,7 +1531,7 @@ private fun ArchiveImportConflictsDialog(
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.archive_import_conflicts_ok), fontWeight = FontWeight.SemiBold, color = ArchiveTheme.chartAccent(colors.isDark))
+                    Text(stringResource(R.string.archive_import_conflicts_ok), fontWeight = FontWeight.SemiBold, color = colors.ink)
                 }
             }
             Text(

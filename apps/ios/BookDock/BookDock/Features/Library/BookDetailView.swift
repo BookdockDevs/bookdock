@@ -333,21 +333,13 @@ struct BookDetailView: View {
 
         let wordCount = isSharedBook ? book.serverBook?.sharedWordCount : resolvedServerDetail?.wordCount
         if let words = wordCount ?? previewWordCount, words > 0 {
-            if words >= 10_000 {
-                items.append(MetricItem(
-                    id: "words",
-                    label: bookDockText("字数"),
-                    primary: formatWordCountInTenThousands(words),
-                    secondary: "万字"
-                ))
-            } else {
-                items.append(MetricItem(
-                    id: "words",
-                    label: bookDockText("字数"),
-                    primary: "\(words)",
-                    secondary: bookDockText("字")
-                ))
-            }
+            let metric = wordCountMetric(words)
+            items.append(MetricItem(
+                id: "words",
+                label: bookDockText("字数"),
+                primary: metric.number,
+                secondary: metric.unit
+            ))
         }
 
         if let language = meta.language, !language.isEmpty {

@@ -67,7 +67,7 @@
 "< 1分钟" = "< 1m";
 "小时" = "h";
 "分钟" = "m";
-"%.1f万字" = "%.1f0k words";
+"%.1f万字" = "%.1fk words";
 "%lld字" = "%lld words";
 "未来简史" = "Homo Deus";
 "尤瓦尔·赫拉利" = "Yuval Noah Harari";

@@ -770,11 +770,7 @@ final class BookDockServer {
         }
         if error is DecodingError {
             BookDockLog.network.error("Unable to decode the server response")
-            #if DEBUG
-            return "\(bookDockText("数据格式不匹配，无法读取响应。")) (\(error))"
-            #else
             return bookDockText("数据格式不匹配，无法读取响应。")
-            #endif
         }
         return error.localizedDescription
     }

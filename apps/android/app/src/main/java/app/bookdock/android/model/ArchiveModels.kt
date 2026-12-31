@@ -16,6 +16,9 @@ import kotlin.math.roundToInt
  * Editorial accent palette aligned with iOS ArchiveTheme.
  */
 object ArchiveTheme {
+    fun actionBlue(isDark: Boolean): Color = if (isDark) Color(0xFF0A84FF) else Color(0xFF007AFF)
+    fun startTeal(isDark: Boolean): Color = if (isDark) Color(0xFF40C8E0) else Color(0xFF30B0C7)
+    fun endOrange(isDark: Boolean): Color = if (isDark) Color(0xFFFF9F0A) else Color(0xFFFF9500)
     fun chartAccent(isDark: Boolean): Color = if (isDark) Color(0xFF61B39C) else Color(0xFF307A69)
     fun amberAccent(isDark: Boolean): Color = if (isDark) Color(0xFFE3AB5C) else Color(0xFFC27D29)
     fun indigoAccent(isDark: Boolean): Color = if (isDark) Color(0xFF85A1E0) else Color(0xFF4F6BA8)
@@ -397,11 +400,13 @@ data class ArchiveBookStat(
 data class ArchiveCategoryStat(
     val label: String,
     val durationSeconds: Int,
+    val bookCount: Int? = null,
 )
 
 data class ArchiveTagStat(
     val name: String,
     val durationSeconds: Int,
+    val bookCount: Int? = null,
 )
 
 data class ArchiveStatsSnapshot(
@@ -454,9 +459,6 @@ fun formatArchiveDuration(seconds: Int, english: Boolean = false): String {
         else -> if (english) "${hours}h ${remMinutes}m" else "${hours}小时${remMinutes}分"
     }
 }
-
-fun formatArchiveDurationShort(seconds: Int, english: Boolean = false): String =
-    formatArchiveDuration(seconds, english)
 
 fun epochMillisToIsoDate(epochMs: Long, zone: ZoneId = ZoneId.systemDefault()): String =
     Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)

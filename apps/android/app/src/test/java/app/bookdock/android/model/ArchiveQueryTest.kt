@@ -121,9 +121,9 @@ class ArchiveQueryTest {
             ),
             daily = listOf(ArchiveDailyPoint("2026-12-28", 6000), ArchiveDailyPoint("2026-12-29", 3000)),
         )
-        assertEquals(ArchiveCardContent("2小时30分"), summaryCardContent(ArchiveSummaryCard.DURATION, snap, ArchiveStatsRange.WEEK, null, false))
-        assertEquals(ArchiveCardContent("50分钟"), summaryCardContent(ArchiveSummaryCard.AVERAGE, snap, ArchiveStatsRange.WEEK, null, false))
-        assertEquals(ArchiveCardContent("1小时40分"), summaryCardContent(ArchiveSummaryCard.PEAK, snap, ArchiveStatsRange.WEEK, null, false))
+        assertEquals(ArchiveDurationContent(9000), summaryCardContent(ArchiveSummaryCard.DURATION, snap, ArchiveStatsRange.WEEK, null, false))
+        assertEquals(ArchiveDurationContent(3000), summaryCardContent(ArchiveSummaryCard.AVERAGE, snap, ArchiveStatsRange.WEEK, null, false))
+        assertEquals(ArchiveDurationContent(6000), summaryCardContent(ArchiveSummaryCard.PEAK, snap, ArchiveStatsRange.WEEK, null, false))
         assertEquals(ArchiveCardContent("1.2", "万字"), summaryCardContent(ArchiveSummaryCard.WORDS, snap, ArchiveStatsRange.WEEK, null, false))
         assertEquals(ArchiveCardContent("1", "本"), summaryCardContent(ArchiveSummaryCard.FINISHED, snap, ArchiveStatsRange.WEEK, null, false))
 

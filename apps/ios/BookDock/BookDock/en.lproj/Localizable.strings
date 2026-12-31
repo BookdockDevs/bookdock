@@ -499,7 +499,7 @@
 "暂无时段分布数据" = "No hourly data yet";
 "阅读偏好" = "Reading Breakdown";
 "书籍时长排行" = "Top Books by Time";
-"万字" = "0k words";
+"万字" = "k words";
 "今日" = "Today";
 "已读完 %lld 次" = "Finished %lld times";
 "预计剩余 %@" = "Est. %@ left";
@@ -1532,7 +1532,7 @@
 "管理操作" = "management action";
 "暂无相关动态" = "No matching activity";
 "书库动态将在这里展示" = "Library activity will appear here";
-"当前筛选条件下还没有动态。" = "There is no activity for the current filter.";
+"当前筛选条件下还没有动态。" = "Try another filter";
 "正在加载…" = "Loading…";
 "展开本次操作（%lld 项）" = "Expand this operation (%lld items)";
 "%lld 项" = "%lld items";
@@ -1785,7 +1785,7 @@
 "暂不支持导出此格式。" = "Exporting to this format is not supported yet.";
 "暂无书评" = "No reviews yet";
 "暂无历史对话" = "No conversations yet";
-"暂无可探索的公开书库" = "No public libraries to explore yet";
+"暂无可探索的公开书库" = "No shared libraries to explore";
 "暂无未读通知" = "No unread notifications";
 "最低评分" = "Lowest Rating";
 "最新" = "Newest";
@@ -1964,3 +1964,9 @@
 "后续消息与当前对话历史将发送至「%@ · %@」。" = "Future messages and this chat history will be sent to \"%@ · %@\".";
 "依据 · %lld 条" = "Sources · %lld";
 "引用了 %lld 处" = "%lld references";
+"当前周期暂无完读书籍" = "No books finished this period";
+"暂无可用的字数统计" = "Word counts unavailable";
+"当前筛选下暂无书评" = "No reviews match the current filter";
+"可以尝试清除当前筛选条件" = "Try clearing the current filters";
+"输入关键词并搜索" = "Enter a keyword to search";
+"尝试简化书名或切换刮削源" = "Try a shorter title or switch metadata sources";

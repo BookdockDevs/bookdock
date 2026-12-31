@@ -12,6 +12,8 @@ struct OfflineDownloadsView: View {
     @State private var confirmingBatchDelete = false
     @State private var pendingTrashDeviceBook: DeviceBook?
     @State private var loaded = false
+    @State private var loadError: String?
+    @State private var retry = 0
     @State private var deviceBookSizes: [UUID: Int64] = [:]
 
     private var downloadedTotalBytes: Int64 {
@@ -61,7 +63,14 @@ struct OfflineDownloadsView: View {
     var body: some View {
         Group {
             if !hasAnyBooks {
-                if !loaded {
+                if let loadError {
+                    VStack(spacing: 10) {
+                        Text(loadError).foregroundStyle(.secondary)
+                        Button(bookDockText("重试")) { retry += 1 }
+                            .buttonStyle(.bordered)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if !loaded {
                     DelayedLoadingView(active: true) {
                         ProgressView()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -124,9 +133,15 @@ struct OfflineDownloadsView: View {
                 selectionBar
             }
         }
-        .task {
+        .onChange(of: model.server?.account) { _, _ in
+            loaded = false
+            retry += 1
+        }
+        .task(id: retry) {
+            loadError = nil
+            let account = model.server?.account
             let books = model.deviceBooks
-            async let refresh: Void? = try? await model.refreshCachedServerBooks()
+            async let refresh: Void = model.refreshCachedServerBooks()
             let sizes = await Task.detached(priority: .utility) {
                 var result: [UUID: Int64] = [:]
                 for book in books {
@@ -134,7 +149,13 @@ struct OfflineDownloadsView: View {
                 }
                 return result
             }.value
-            _ = await refresh
+            do {
+                try await refresh
+            } catch {
+                guard !Task.isCancelled, !BookDockServer.isCancellation(error), account == model.server?.account else { return }
+                if !hasAnyBooks { loadError = BookDockServer.userFacingMessage(for: error) }
+            }
+            guard !Task.isCancelled, account == model.server?.account else { return }
             deviceBookSizes = sizes
             loaded = true
         }

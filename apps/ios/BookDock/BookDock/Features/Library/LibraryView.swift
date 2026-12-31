@@ -749,7 +749,15 @@ struct LibraryView: View {
 
     private var libraryLoadingPlaceholder: some View {
         ScrollView {
-            if model.viewMode.isGrid {
+            if effectiveViewMode == .gallery {
+                VStack(spacing: 16) {
+                    SkeletonBlock(width: 220, height: 306, cornerRadius: 10)
+                    SkeletonBlock(width: 174, height: 18, cornerRadius: 5)
+                    SkeletonBlock(width: 94, height: 12, cornerRadius: 4)
+                }
+                .padding(.top, 44)
+                .frame(maxWidth: .infinity)
+            } else if effectiveViewMode.isGrid {
                 let isThreeFour = model.appPreferences.coverDisplayMode == .crop3x4
                 LazyVGrid(columns: gridColumns, spacing: effectiveViewMode == .grid3 ? (isThreeFour ? 14 : 16) : (isThreeFour ? 18 : 20)) {
                     ForEach(0..<(effectiveViewMode == .grid3 ? 9 : 6), id: \.self) { _ in
@@ -810,7 +818,8 @@ struct LibraryView: View {
                     Label(bookDockText("未找到匹配的书籍"), systemImage: "magnifyingglass")
                 } description: {
                     if model.hasActiveFilters {
-                        Text(bookDockText("可以尝试调整搜索词或清除当前筛选条件。"))
+                        Text(bookDockText(model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? "可以尝试清除当前筛选条件" : "可以尝试调整搜索词或清除当前筛选条件。"))
                     }
                 } actions: {
                     if model.hasActiveFilters {

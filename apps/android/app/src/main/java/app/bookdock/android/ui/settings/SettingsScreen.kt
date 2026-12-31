@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,8 +39,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,7 +61,14 @@ import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPickerChevron
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockSwitch
+import app.bookdock.android.ui.components.BookdockCollapsingTopBar
+import app.bookdock.android.ui.components.HeaderOffset
+import app.bookdock.android.ui.components.collapsedFractionOf
+import app.bookdock.android.ui.components.rememberCollapsingHeaderScrollConnection
+import app.bookdock.android.ui.components.rememberContentUnderTopBar
 import app.bookdock.android.ui.theme.BookdockTheme
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import coil3.compose.AsyncImage
 
 @Composable
@@ -85,6 +95,7 @@ fun SettingsScreen(
     onSetDefaultImportDestination: (BookImportDestination) -> Unit = {},
     onSetNormalizeTitle: (Boolean) -> Unit = {},
     onSetTrashAutoCleanDays: (Int) -> Unit = {},
+    active: Boolean = true,
     onRefreshStorage: () -> Unit = {},
     peekAvatar: () -> ByteArray? = { null },
     loadAvatar: suspend () -> ByteArray? = { null },
@@ -95,68 +106,34 @@ fun SettingsScreen(
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showClearFailedConfirm by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.deviceBooks.size, state.downloadedBookIds.size, state.connectedAccount) {
-        onRefreshStorage()
+    LaunchedEffect(active, state.deviceBooks.size, state.downloadedBookIds.size, state.connectedAccount) {
+        if (active) onRefreshStorage()
     }
 
+    val density = LocalDensity.current
+    val settingsScrollState = rememberScrollState()
+    val maxTitleHeightPx = with(density) { 40.dp.toPx() }
+    val headerCollapse = remember { HeaderOffset(0f) }
+    val collapseFraction = collapsedFractionOf(headerCollapse, maxTitleHeightPx)
+    val contentUnderBar = rememberContentUnderTopBar(settingsScrollState)
+    val headerScrollConnection = rememberCollapsingHeaderScrollConnection(headerCollapse, maxTitleHeightPx)
+    val topBarHazeState = rememberHazeState()
+    val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val headerHeight = statusTopPadding + 48.dp + with(density) { (maxTitleHeightPx - headerCollapse.value).toDp() }
+
+    Box(modifier = modifier.fillMaxSize().background(colors.groupedCanvas)) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
-            .background(colors.groupedCanvas)
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .verticalScroll(rememberScrollState())
+            .hazeSource(topBarHazeState)
+            .nestedScroll(headerScrollConnection)
+            .verticalScroll(settingsScrollState)
+            .padding(top = headerHeight + 12.dp * (1f - collapseFraction))
             .padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 4.dp, top = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.tab_settings),
-                fontSize = 25.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.3).sp,
-                color = colors.ink,
-                modifier = Modifier.weight(1f),
-            )
-            if (state.connectedAccount != null) {
-                val bellLabel = if (state.unreadNotificationCount > 0) {
-                    stringResource(R.string.notifications_unread_a11y_fmt, state.unreadNotificationCount)
-                } else {
-                    stringResource(R.string.notifications_title)
-                }
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onOpenNotifications),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Notifications,
-                        contentDescription = bellLabel,
-                        tint = colors.ink,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    if (state.unreadNotificationCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 8.dp, end = 8.dp)
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(androidx.compose.ui.graphics.Color(0xFFFF3B30)),
-                        )
-                    }
-                }
-            }
-        }
-
         // Section 1: Account
-        SettingsSection(title = stringResource(R.string.section_account)) {
+        BookdockGroupedCard {
             val account = state.connectedAccount
             if (account == null) {
                 val localName = state.localProfile.displayName.ifBlank { stringResource(R.string.profile_default_reader) }
@@ -248,8 +225,8 @@ fun SettingsScreen(
                 val bio = state.accountProfile?.bio?.trim().orEmpty()
                 val avatarKey = state.accountProfile?.avatarKey ?: state.accountProfile?.avatarUrl
                 var avatarBytes by remember(account.scopeKey, avatarKey) { mutableStateOf(peekAvatar()) }
-                LaunchedEffect(account.scopeKey, avatarKey) {
-                    if (avatarBytes == null) {
+                LaunchedEffect(active, account.scopeKey, avatarKey) {
+                    if (active && avatarBytes == null) {
                         avatarBytes = loadAvatar()
                     }
                 }
@@ -735,6 +712,48 @@ fun SettingsScreen(
             modifier = Modifier
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .height(20.dp + 54.dp),
+        )
+    }
+        BookdockCollapsingTopBar(
+            title = stringResource(R.string.tab_settings),
+            collapseFraction = collapseFraction,
+            contentUnderBar = contentUnderBar,
+            background = colors.groupedCanvas,
+            hazeState = topBarHazeState,
+            modifier = Modifier.align(Alignment.TopCenter),
+            trailing = {
+            if (state.connectedAccount != null) {
+                val bellLabel = if (state.unreadNotificationCount > 0) {
+                    stringResource(R.string.notifications_unread_a11y_fmt, state.unreadNotificationCount)
+                } else {
+                    stringResource(R.string.notifications_title)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onOpenNotifications),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Notifications,
+                        contentDescription = bellLabel,
+                        tint = colors.ink,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    if (state.unreadNotificationCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 8.dp, end = 8.dp)
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(androidx.compose.ui.graphics.Color(0xFFFF3B30)),
+                        )
+                    }
+                }
+            }
+            },
         )
     }
 

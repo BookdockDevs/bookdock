@@ -11,6 +11,7 @@ struct LibraryDiscoverySheet: View {
     @State private var libraries: [ServerLibrary] = []
     @State private var loading = true
     @State private var loadError: String?
+    @State private var loaded = false
     @State private var joiningID: String?
     @State private var passwordTarget: ServerLibrary?
 
@@ -62,11 +63,12 @@ struct LibraryDiscoverySheet: View {
                 }
             }
             .refreshable {
-                await loadLibraries()
+                await loadLibraries(userInitiated: true)
             }
             .task(id: model.server?.account) {
                 guard !isPreview else { return }
                 libraries = []
+                loaded = false
                 inviteInput = ""
                 invitePreview = nil
                 previewedToken = nil
@@ -296,23 +298,30 @@ struct LibraryDiscoverySheet: View {
         .padding(.vertical, 2)
     }
 
-    private func loadLibraries() async {
+    private func loadLibraries(userInitiated: Bool = false) async {
         guard !isPreview else { return }
         guard let server = model.server, let account = server.account else {
             loading = false
             loadError = bookDockText("未连接到服务器。")
             return
         }
-        loading = libraries.isEmpty
+        loading = !loaded
         loadError = nil
         defer { loading = false }
         do {
             let fetched = try await server.libraries()
             guard server === model.server, server.account == account, !Task.isCancelled else { return }
             libraries = fetched
+            loaded = true
         } catch {
-            guard !BookDockServer.isCancellation(error) else { return }
-            loadError = BookDockServer.userFacingMessage(for: error)
+            guard !Task.isCancelled, !BookDockServer.isCancellation(error),
+                  server === model.server, server.account == account else { return }
+            if (error as? ServerError)?.deniesAccess == true {
+                libraries = []
+                loaded = false
+            }
+            if !loaded { loadError = BookDockServer.userFacingMessage(for: error) }
+            else if userInitiated { model.showError(error) }
         }
     }
 

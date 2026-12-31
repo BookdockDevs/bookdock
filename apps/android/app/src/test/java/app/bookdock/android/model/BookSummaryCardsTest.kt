@@ -53,15 +53,15 @@ class BookSummaryCardsTest {
     @Test
     fun summaryCardsMatchIOSFormulasAndPlaceholders() {
         val d = detail()
-        assertEquals(ArchiveCardContent("2小时30分"), bookSummaryCardContent(BookSummaryCard.DURATION, d, false))
+        assertEquals(ArchiveDurationContent(9000), bookSummaryCardContent(BookSummaryCard.DURATION, d, false))
         assertEquals(ArchiveCardContent("3", "天"), bookSummaryCardContent(BookSummaryCard.DAYS, d, false))
-        assertEquals(ArchiveCardContent("50分钟"), bookSummaryCardContent(BookSummaryCard.AVERAGE, d, false))
-        assertEquals(ArchiveCardContent("1小时40分"), bookSummaryCardContent(BookSummaryCard.PEAK, d, false))
+        assertEquals(ArchiveDurationContent(3000), bookSummaryCardContent(BookSummaryCard.AVERAGE, d, false))
+        assertEquals(ArchiveDurationContent(6000), bookSummaryCardContent(BookSummaryCard.PEAK, d, false))
         assertEquals(ArchiveCardContent("—"), bookSummaryCardContent(BookSummaryCard.AVERAGE, detail(days = 0), false))
         assertEquals(ArchiveCardContent("—"), bookSummaryCardContent(BookSummaryCard.PEAK, detail(daily = listOf(ArchiveDailyPoint("2026-12-28", 0))), false))
         assertEquals(ArchiveCardContent("2026-12-01"), bookSummaryCardContent(BookSummaryCard.STARTED, d, false))
         assertEquals(ArchiveCardContent("—"), bookSummaryCardContent(BookSummaryCard.STARTED, detail(earliest = null), false))
-        assertEquals(ArchiveCardContent("30分钟"), bookSummaryCardContent(BookSummaryCard.REMAINING, detail(remaining = 1800), false))
+        assertEquals(ArchiveDurationContent(1800), bookSummaryCardContent(BookSummaryCard.REMAINING, detail(remaining = 1800), false))
         assertEquals(ArchiveCardContent("—"), bookSummaryCardContent(BookSummaryCard.REMAINING, detail(remaining = 0), false))
         assertEquals(ArchiveCardContent("1.2", "万字"), bookSummaryCardContent(BookSummaryCard.WORDS, detail(words = 12_300), false))
     }
@@ -74,7 +74,7 @@ class BookSummaryCardsTest {
         assertEquals(ArchiveCardContent("10.0", "分钟"), bookSummaryCardContent(BookSummaryCard.PACE, detail(seconds = 6000, words = 10_000), false))
         assertEquals(ArchiveCardContent("10.0", "Minutes"), bookSummaryCardContent(BookSummaryCard.PACE, detail(seconds = 6000, words = 10_000), true))
         // 7200s per 1k words -> duration format
-        assertEquals(ArchiveCardContent("2小时"), bookSummaryCardContent(BookSummaryCard.PACE, detail(seconds = 7200, words = 1000), false))
+        assertEquals(ArchiveDurationContent(7200), bookSummaryCardContent(BookSummaryCard.PACE, detail(seconds = 7200, words = 1000), false))
         assertEquals(ArchiveCardContent("—"), bookSummaryCardContent(BookSummaryCard.PACE, detail(seconds = 5000, words = null), false))
     }
 }

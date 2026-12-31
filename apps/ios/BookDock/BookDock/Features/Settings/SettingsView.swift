@@ -19,6 +19,7 @@ struct SettingsView: View {
                 logoutSection
             }
             .listStyle(.insetGrouped)
+            .contentMargins(.top, 16, for: .scrollContent)
             .navigationTitle(bookDockText("设置"))
             .navigationBarTitleDisplayMode(.large)
             .toolbar {

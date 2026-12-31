@@ -151,7 +151,7 @@ struct BookNotesSectionView<ReviewContent: View>: View {
                 .padding(.vertical, 32)
             } else if filteredMarks.isEmpty && reviewRows.isEmpty {
                 ContentUnavailableView {
-                    Label(bookDockText("当前筛选下没有笔记"), systemImage: "line.3.horizontal.decrease.circle")
+                    Label(bookDockText(noteFilter == .review ? "当前筛选下暂无书评" : "当前筛选下没有笔记"), systemImage: "line.3.horizontal.decrease.circle")
                 } actions: {
                     Button(bookDockText("清除筛选")) {
                         noteFilter = nil

@@ -257,6 +257,10 @@ data class AppUiState(
     val serverBooks: List<ServerBook> = emptyList(),
     val trashedServerBooks: List<ServerBook> = emptyList(),
     val loadingTrash: Boolean = false,
+    val trashError: String? = null,
+    val trashResolved: Boolean = false,
+    val storageResolved: Boolean = false,
+    val storageError: String? = null,
     val catalogVisibility: CatalogVisibility? = null,
     val cachedCatalogVisibility: CatalogVisibility? = null,
     val visibilityLoadedLibraryId: String? = null,
@@ -2140,8 +2144,8 @@ class AppViewModel(context: Context) {
             fetch()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            if (e is ServerException && e.isPermissionOrMissing && !isPersonal) denied = true
-            firstError = firstError ?: directoryMessage(e)
+            if (e is ServerException && (e.deniesAccess || (e.isPermissionOrMissing && !isPersonal))) denied = true
+            firstError = firstError ?: localizedContext.loadFailureMessage(e)
             previous
         }
         // Private counts exclude books hidden through any rule. Management still needs every row.
@@ -2498,9 +2502,6 @@ class AppViewModel(context: Context) {
                 serverSearchLoading = false,
                 authorFilter = null,
                 seriesFilter = null,
-                selectedShelfId = null,
-                selectedCategoryPath = null,
-                selectedTagName = null,
             )
         }
     }
@@ -2512,21 +2513,39 @@ class AppViewModel(context: Context) {
         if (viewing) refreshTrash()
     }
 
-    fun refreshTrash() {
-        scope.launch {
-            reloadDeviceBooks()
-            val server = activeServer ?: return@launch
-            val account = _state.value.connectedAccount ?: return@launch
-            _state.update { it.copy(loadingTrash = true) }
+    private var trashJob: Job? = null
+
+    fun refreshTrash(userInitiated: Boolean = false) {
+        trashJob?.cancel()
+        val server = activeServer
+        val account = _state.value.connectedAccount
+        _state.update { it.copy(loadingTrash = true, trashError = null) }
+        trashJob = scope.launch {
             try {
-                val trashed = server.listTrashBooks()
+                reloadDeviceBooks()
+                val books = if (server != null && account != null) server.listTrashBooks() else emptyList()
+                currentCoroutineContext().ensureActive()
                 if (activeServer === server && _state.value.connectedAccount == account) {
-                    _state.update { it.copy(trashedServerBooks = trashed, loadingTrash = false) }
+                    _state.update { it.copy(trashedServerBooks = books, loadingTrash = false, trashResolved = true, trashError = null) }
                 }
-            } catch (e: IOException) {
-                if (activeServer === server && _state.value.connectedAccount == account) {
-                    _state.update { it.copy(loadingTrash = false) }
-                    showToast(formatServerError(e as? ServerException ?: ServerException.Transport(e)))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+                val denied = e is ServerException && (e.deniesAccess || e.isPermissionOrMissing)
+                val message = localizedContext.loadFailureMessage(e)
+                _state.update {
+                    it.copy(
+                        loadingTrash = false,
+                        trashedServerBooks = if (denied) emptyList() else it.trashedServerBooks,
+                        trashResolved = !denied && it.trashResolved,
+                        trashError = message.takeIf { _ -> denied || !it.trashResolved },
+                    )
+                }
+                val current = _state.value
+                if (userInitiated && current.viewingTrash && (current.trashResolved || current.visibleBooks.isNotEmpty())) {
+                    showToast(message)
                 }
             }
         }
@@ -4153,6 +4172,8 @@ class AppViewModel(context: Context) {
                 activeLibrary = null,
                 serverBooks = emptyList(),
                 trashedServerBooks = emptyList(),
+                trashError = null, loadingTrash = false, trashResolved = false,
+                storageResolved = false, storageError = null,
                 catalogVisibility = null,
                 cachedCatalogVisibility = null,
                 visibilityLoadedLibraryId = null,
@@ -4277,6 +4298,10 @@ class AppViewModel(context: Context) {
             it.copy(
                 directorySession = it.directorySession + 1,
                 connectedAccount = account,
+                trashedServerBooks = if (switchingAccount) emptyList() else it.trashedServerBooks,
+                trashResolved = !switchingAccount && it.trashResolved,
+                trashError = null, loadingTrash = false,
+                storageResolved = !switchingAccount && it.storageResolved, storageError = null,
                 cachedServerStorage = if (switchingAccount) emptyList() else it.cachedServerStorage,
                 normalizeTitle = prefs.cachedNormalizeTitle(account.scopeKey),
                 trashAutoCleanDays = prefs.cachedRetention(account.scopeKey),
@@ -4843,37 +4868,48 @@ class AppViewModel(context: Context) {
 
     fun refreshStorageSummary(force: Boolean = true) {
         if (!force && (storageJob?.isActive == true ||
-                (storageRefreshAt != 0L && android.os.SystemClock.elapsedRealtime() - storageRefreshAt < 5_000L))) return
+                (_state.value.storageResolved && storageRefreshAt != 0L && android.os.SystemClock.elapsedRealtime() - storageRefreshAt < 5_000L))) return
         storageJob?.cancel()
         storageJob = scope.launch {
             val account = _state.value.connectedAccount
             val serverBooksById = _state.value.serverBooks.associateBy { it.id }
             val deviceBooks = _state.value.deviceBooks + _state.value.trashedDeviceBooks
-            val (serverEntries, deviceSizes) = withContext(Dispatchers.IO) {
-                val cached = if (account != null) {
-                    remoteStore.listCachedBooks(account).map { entry ->
-                        val book = serverBooksById[entry.bookId]
-                        CachedServerStorageItem(
-                            bookId = entry.bookId,
-                            title = book?.title ?: entry.bookId,
-                            author = book?.displayAuthor,
-                            format = book?.format ?: "epub",
-                            bytes = entry.bytes,
-                            isExplicitDownload = entry.isExplicitDownload,
-                            serverBook = book,
-                        )
+            _state.update { it.copy(storageError = null) }
+            val (serverEntries, deviceSizes) = try {
+                withContext(Dispatchers.IO) {
+                    val cached = if (account != null) {
+                        remoteStore.listCachedBooks(account).map { entry ->
+                            val book = serverBooksById[entry.bookId]
+                            CachedServerStorageItem(
+                                bookId = entry.bookId,
+                                title = book?.title ?: entry.bookId,
+                                author = book?.displayAuthor,
+                                format = book?.format ?: "epub",
+                                bytes = entry.bytes,
+                                isExplicitDownload = entry.isExplicitDownload,
+                                serverBook = book,
+                            )
+                        }
+                    } else {
+                        emptyList()
                     }
-                } else {
-                    emptyList()
+                    val sizes = deviceBooks.associate { it.id to vault.bookStorageBytes(it.id) }
+                    cached to sizes
                 }
-                val sizes = deviceBooks.associate { it.id to vault.bookStorageBytes(it.id) }
-                cached to sizes
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (_state.value.connectedAccount == account && !_state.value.storageResolved) {
+                    _state.update { it.copy(storageError = localizedContext.loadFailureMessage(e)) }
+                }
+                return@launch
             }
             if (_state.value.connectedAccount != account) return@launch
             storageRefreshAt = android.os.SystemClock.elapsedRealtime()
             _state.update {
                 it.copy(
-                    cachedServerStorage = serverEntries,
+                    cachedServerStorage = serverEntries, storageResolved = true, storageError = null,
                     deviceBookStorageBytes = deviceSizes,
                 )
             }
@@ -5349,11 +5385,11 @@ class AppViewModel(context: Context) {
             isLibraryVisible(_state.value) && _state.value.viewingTrash
         return try {
             val books = server.listTrashBooks()
-            if (isCurrent()) _state.update { it.copy(trashedServerBooks = books) }
+            if (isCurrent() && !_state.value.loadingTrash) _state.update { it.copy(trashedServerBooks = books, trashResolved = true, trashError = null) }
             false
         } catch (error: ServerException) {
-            if (isCurrent() && error.isPermissionOrMissing) {
-                _state.update { it.copy(trashedServerBooks = emptyList()) }
+            if (isCurrent() && (error.deniesAccess || error.isPermissionOrMissing)) {
+                _state.update { it.copy(trashedServerBooks = emptyList(), trashResolved = false, trashError = localizedContext.loadFailureMessage(error)) }
             }
             isCurrent() && (error is ServerException.Transport ||
                 (error is ServerException.Api && error.httpStatus in 500..599))
@@ -6065,22 +6101,22 @@ class AppViewModel(context: Context) {
 
     fun refreshArchiveBooksList() {
         lastDeviceArchiveAllBooks = emptyList()
-        scheduleArchiveListLoad(delayMs = 0L)
+        scheduleArchiveListLoad(delayMs = 0L, userInitiated = true)
     }
 
     fun resetArchiveBookQuery() {
         updateArchiveBookQuery(app.bookdock.android.model.ArchiveBookQuery(), immediate = true)
     }
 
-    private fun scheduleArchiveListLoad(delayMs: Long) {
+    private fun scheduleArchiveListLoad(delayMs: Long, userInitiated: Boolean = false) {
         archiveListJob?.cancel()
         val query = _state.value.archiveBookQuery
         val server = activeServer
         val account = _state.value.connectedAccount
         val showHidden = _state.value.showsHiddenBooks
+        _state.update { it.copy(archiveListLoading = true, archiveListError = null, archiveListBooks = listCache.peek(query).orEmpty()) }
         archiveListJob = scope.launch {
             if (delayMs > 0L) kotlinx.coroutines.delay(delayMs)
-            _state.update { it.copy(archiveListLoading = true) }
             var listError: String? = null
             val deviceAll = try {
                 withContext(Dispatchers.IO) {
@@ -6103,7 +6139,7 @@ class AppViewModel(context: Context) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                listError = e.message ?: localizedContext.getString(R.string.archive_load_failed)
+                listError = localizedContext.loadFailureMessage(e, R.string.archive_load_failed)
                 emptyList()
             }
             val deviceTags = _state.value.deviceCatalogSnapshot.membership.mapValues { it.value.tags }
@@ -6114,7 +6150,7 @@ class AppViewModel(context: Context) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    listError = e.message ?: localizedContext.getString(R.string.archive_load_failed)
+                    listError = localizedContext.loadFailureMessage(e, R.string.archive_load_failed)
                     if (e is ServerException && e.deniesAccess) listCache.clear()
                     listCache.peek(query).orEmpty().filterNot { it.isDevice }
                 }
@@ -6128,11 +6164,12 @@ class AppViewModel(context: Context) {
             currentCoroutineContext().ensureActive()
             if (_state.value.archiveBookQuery != query || _state.value.showsHiddenBooks != showHidden) return@launch
             if (listError == null) listCache.put(query, combined)
+            else if (userInitiated && (combined.isNotEmpty() || listCache.peek(query) != null)) showToast(listError)
             _state.update {
                 it.copy(
                     archiveListBooks = combined,
                     archiveListLoading = false,
-                    archiveListError = listError,
+                    archiveListError = listError.takeIf { listCache.peek(query) == null },
                 )
             }
         }
@@ -6321,12 +6358,12 @@ class AppViewModel(context: Context) {
         _state.update { it.copy(hiddenArchiveModules = next) }
     }
 
-    fun refreshArchive() {
+    fun refreshArchive(userInitiated: Boolean = false) {
         invalidateArchiveReads()
-        refreshArchiveHome(allowDisk = false)
+        refreshArchiveHome(allowDisk = false, userInitiated = userInitiated)
     }
 
-    private fun refreshArchiveHome(allowDisk: Boolean = true, preloadOnly: Boolean = false) {
+    private fun refreshArchiveHome(allowDisk: Boolean = true, preloadOnly: Boolean = false, userInitiated: Boolean = false) {
         archiveRefreshJob?.cancel()
         val st = _state.value
         val range = ArchiveStatsRange.WEEK
@@ -6417,7 +6454,7 @@ class AppViewModel(context: Context) {
                         it.copy(
                             archiveHasSnapshot = failure == null || remote != null, archiveSnapshot = snapshot,
                             archiveBooks = books, archiveLoading = loading,
-                            archiveError = failure?.let { err -> err.message ?: localizedContext.getString(R.string.archive_load_failed) },
+                            archiveError = failure?.let { err -> localizedContext.loadFailureMessage(err, R.string.archive_load_failed) },
                             archiveListBooks = if (it.archiveBookQuery == ArchiveBookQuery()) books else it.archiveListBooks,
                         )
                     }
@@ -6447,6 +6484,7 @@ class AppViewModel(context: Context) {
                 } catch (e: Exception) {
                     if (_state.value.archiveHasSnapshot || (e is ServerException && e.deniesAccess)) throw e
                     publish(cached, loading = false, failure = e)
+                    if (userInitiated && _state.value.archiveBooks.isNotEmpty()) showToast(localizedContext.loadFailureMessage(e))
                     return@launch
                 }
                 currentCoroutineContext().ensureActive()
@@ -6466,6 +6504,7 @@ class AppViewModel(context: Context) {
                     archiveListJob?.cancel()
                     if (_state.value.archiveOwner?.isDevice == false) resetArchiveDetail()
                 }
+                if (userInitiated && !denied && _state.value.archiveHasSnapshot) showToast(localizedContext.loadFailureMessage(e))
                 _state.update {
                     it.copy(
                         archiveHasSnapshot = !denied && it.archiveHasSnapshot,
@@ -6474,7 +6513,7 @@ class AppViewModel(context: Context) {
                         archiveListBooks = if (denied) emptyList() else it.archiveListBooks,
                         archiveListLoading = !denied && it.archiveListLoading,
                         archiveLoading = false,
-                        archiveError = e.message ?: localizedContext.getString(R.string.archive_load_failed),
+                        archiveError = localizedContext.loadFailureMessage(e, R.string.archive_load_failed),
                     )
                 }
             }
@@ -6527,13 +6566,18 @@ class AppViewModel(context: Context) {
         device.hourly.forEach { hourlyMap[it.hour] = (hourlyMap[it.hour] ?: 0) + it.durationSeconds }
         serverHourly.forEach { hourlyMap[it.hour] = (hourlyMap[it.hour] ?: 0) + it.durationSeconds }
 
-        val catMap = mutableMapOf<String, Int>()
-        device.byCategory.forEach { catMap[it.label] = (catMap[it.label] ?: 0) + it.durationSeconds }
-        serverByCategory.forEach { catMap[it.label] = (catMap[it.label] ?: 0) + it.durationSeconds }
-
-        val tagMap = mutableMapOf<String, Int>()
-        device.byTag.forEach { tagMap[it.name] = (tagMap[it.name] ?: 0) + it.durationSeconds }
-        serverByTag.forEach { tagMap[it.name] = (tagMap[it.name] ?: 0) + it.durationSeconds }
+        val categories = (device.byCategory + serverByCategory).groupBy { it.label }.values.map { items ->
+            items.first().copy(
+                durationSeconds = items.sumOf { it.durationSeconds },
+                bookCount = if (items.any { it.bookCount == null }) null else items.sumOf { it.bookCount ?: 0 },
+            )
+        }
+        val tags = (device.byTag + serverByTag).groupBy { it.name }.values.map { items ->
+            items.first().copy(
+                durationSeconds = items.sumOf { it.durationSeconds },
+                bookCount = if (items.any { it.bookCount == null }) null else items.sumOf { it.bookCount ?: 0 },
+            )
+        }
 
         val qualifiedDays = dailyMap.filterValues { it >= 60 }.keys
 
@@ -6573,8 +6617,8 @@ class AppViewModel(context: Context) {
             yearlyDaily = yearlyMap.entries.sortedBy { it.key }.map { app.bookdock.android.model.ArchiveDailyPoint(it.key, it.value) },
             hourly = hourlyMap.entries.sortedBy { it.key }.map { app.bookdock.android.model.ArchiveHourlyPoint(it.key, it.value) },
             byBook = (device.byBook + serverByBook).sortedByDescending { it.durationSeconds },
-            byCategory = catMap.entries.sortedByDescending { it.value }.map { app.bookdock.android.model.ArchiveCategoryStat(it.key, it.value) },
-            byTag = tagMap.entries.sortedByDescending { it.value }.map { app.bookdock.android.model.ArchiveTagStat(it.key, it.value) },
+            byCategory = categories.sortedByDescending { it.durationSeconds },
+            byTag = tags.sortedByDescending { it.durationSeconds },
         )
     }
 
@@ -6741,11 +6785,17 @@ class AppViewModel(context: Context) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (_state.value.archiveOwner != target || _state.value.showsHiddenBooks != showHidden ||
+                    (!target.isDevice && (activeServer !== server || _state.value.connectedAccount != account))) return@launch
+                val denied = e is ServerException && (e.deniesAccess || e.isPermissionOrMissing)
                 _state.update {
                     it.copy(
                         archiveBookDetailLoading = false,
-                        archiveBookDetail = if (e is ServerException && e.deniesAccess) null else it.archiveBookDetail,
-                        archiveBookDetailError = e.message ?: localizedContext.getString(R.string.archive_load_failed),
+                        archiveBookDetail = if (denied) null else it.archiveBookDetail,
+                        archiveBookDetailError = if (denied || it.archiveBookDetail == null) {
+                            localizedContext.loadFailureMessage(e, R.string.archive_load_failed)
+                        } else null,
                     )
                 }
             }
@@ -6754,7 +6804,6 @@ class AppViewModel(context: Context) {
 
     fun loadArchiveBookNotes(target: app.bookdock.android.model.BookArchiveTarget) {
         if (_state.value.archiveOwner != target) return
-        notesCache.remove(archiveBookKey(target))
         archiveBookNotesJob?.cancel()
         archiveBookNotesJob = scope.launch {
             _state.update { it.copy(
@@ -6765,10 +6814,18 @@ class AppViewModel(context: Context) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (_state.value.archiveOwner != target) return@launch
+                val denied = e is ServerException && (e.deniesAccess || e.isPermissionOrMissing)
+                val key = archiveBookKey(target)
+                if (denied) notesCache.remove(key)
+                val cached = notesCache.peek(key)
                 _state.update {
                     it.copy(
                         archiveBookNotesLoading = false,
-                        archiveBookNotesError = e.message ?: localizedContext.getString(R.string.archive_load_failed),
+                        archiveBookMarks = if (denied) emptyList() else it.archiveBookMarks,
+                        archiveBookReviews = if (denied) emptyList() else it.archiveBookReviews,
+                        archiveBookNotesError = if (cached == null) localizedContext.loadFailureMessage(e, R.string.archive_load_failed) else null,
                     )
                 }
             }
@@ -6861,9 +6918,8 @@ class AppViewModel(context: Context) {
                 loadArchiveBookNotes(target)
                 if (failure == null) refreshArchiveHome(allowDisk = false)
                 if (failure != null) {
-                    val message = failure.message ?: localizedContext.getString(R.string.archive_save_failed)
+                    val message = localizedContext.loadFailureMessage(failure, R.string.archive_save_failed)
                     _state.update { it.copy(archiveBookNotesMutationError = message) }
-                    showToast(message)
                 }
             } finally {
                 if (generation == archiveGeneration) _state.update { it.copy(archiveBookNotesBusy = false) }
@@ -6988,7 +7044,7 @@ class AppViewModel(context: Context) {
                 throw e
             } catch (e: Exception) {
                 _state.update { it.copy(archiveBookSessionsLoadingMore = false) }
-                showToast(e.message ?: localizedContext.getString(R.string.archive_load_failed))
+                showToast(localizedContext.loadFailureMessage(e, R.string.archive_load_failed))
             }
         }
     }

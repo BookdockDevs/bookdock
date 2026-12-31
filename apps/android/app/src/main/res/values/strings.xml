@@ -27,7 +27,7 @@
     <string name="no_books_title">No books</string>
     <string name="no_books_subtitle">Import an EPUB or TXT file to start reading.</string>
     <string name="no_matching_books_title">No matching books</string>
-    <string name="no_matching_books_subtitle">Try another source filter or clear filters.</string>
+    <string name="no_matching_books_subtitle">Try changing your search or clearing the current filters</string>
     <string name="clear_filters">Clear filters</string>
     <string name="load_failed_title">Failed to Load</string>
     <string name="filters_and_view">Filters and view</string>
@@ -370,10 +370,8 @@
     <string name="detail_collapse">Less</string>
     <string name="detail_expand_more">Show More Info</string>
     <string name="detail_subjects">Subjects</string>
-    <string name="detail_metric_ten_thousand_words">× 10,000 words</string>
     <string name="detail_metric_category">Category</string>
     <string name="detail_metric_words">Words</string>
-    <string name="detail_metric_word_unit">words</string>
     <string name="detail_metric_language">Language</string>
     <string name="detail_metric_published">Published</string>
     <string name="detail_metric_format">Format</string>
@@ -616,7 +614,7 @@
     <string name="discovery_invite_placeholder">Paste invite link or 16-char code</string>
     <string name="discovery_lookup">Look Up</string>
     <string name="discovery_libraries_section">Discoverable Shared Libraries</string>
-    <string name="discovery_empty">No shared libraries available to join</string>
+    <string name="discovery_empty">No shared libraries to explore</string>
     <string name="discovery_join">Join</string>
     <string name="discovery_enter">Open</string>
     <string name="discovery_work_count_fmt">%1$d works</string>
@@ -815,8 +813,7 @@
     <string name="archive_metric_duration">Reading Time</string>
     <string name="archive_metric_days">Reading Days</string>
     <string name="archive_metric_books">Books Read</string>
-    <string name="archive_metric_days_fmt">%1$d days</string>
-    <string name="archive_metric_books_fmt">%1$d</string>
+    <string name="archive_unit_days">d</string>
     <string name="archive_section_hourly">Reading by Hour</string>
     <string name="archive_section_by_book">Reading Time by Book</string>
     <string name="archive_empty_stats">No reading records for this period</string>
@@ -824,7 +821,7 @@
     <string name="archive_book_title">Reading Archive</string>
     <string name="archive_book_entry">Reading Archive</string>
     <string name="archive_book_add_completion">Log Finish</string>
-    <string name="archive_book_sessions">Reading Details</string>
+    <string name="archive_book_sessions">Reading History</string>
     <string name="archive_book_no_sessions">No reading time recorded</string>
     <string name="archive_add_time">Log Reading Time</string>
     <string name="archive_time_date">Date</string>
@@ -850,10 +847,17 @@
     <string name="archive_overlap_unreplaceable">This time range overlaps an existing reading record. Adjust the start time or duration.</string>
     <string name="archive_overlap_replaceable">This time range overlaps existing records. Enable the option below to replace them and save.</string>
     <string name="archive_overlap_edit">This time range overlaps an existing reading record. Adjust the start time or duration.</string>
+    <string name="archive_manual_entry">Manual entry</string>
+    <string name="archive_session_seconds">%1$ds</string>
+    <plurals name="archive_session_count">
+        <item quantity="one">%1$d session</item>
+        <item quantity="other">%1$d sessions</item>
+    </plurals>
+    <string name="archive_timeline_day">Day %1$d</string>
     <string name="archive_source_auto">Auto</string>
     <string name="archive_source_manual">Manual</string>
-    <string name="archive_source_retroactive">Added</string>
-    <string name="archive_source_legacy">Legacy</string>
+    <string name="archive_source_retroactive">Logged</string>
+    <string name="archive_source_legacy">Session</string>
     <string name="archive_customize_modules">Customize Modules</string>
     <string name="archive_module_goals">Reading Goals</string>
     <string name="archive_module_reading_now">Reading Now</string>
@@ -973,7 +977,6 @@
     <string name="archive_completion_date_title">Change Finish Date</string>
     <string name="archive_completion_badge">Finished</string>
     <string name="archive_reference_duration_fmt">Reference time %1$s</string>
-    <string name="archive_filter_by_date_fmt">Filtered: %1$s</string>
     <string name="archive_section_trend">Reading Trend</string>
     <string name="archive_select_notes">Select Notes</string>
     <string name="archive_read">Read</string>
@@ -992,10 +995,21 @@
     <string name="archive_started_label">Started</string>
     <string name="archive_finished_label">Finished</string>
     <string name="archive_read_label">Read</string>
-    <string name="archive_empty_day">No reading records for this day</string>
-    <string name="archive_short_add">Log Time</string>
-    <string name="archive_category_count">%1$d categories</string>
-    <string name="archive_tag_count">%1$d tags</string>
+    <string name="archive_empty_day">No reading records on this day</string>
+    <string name="archive_short_add">Add Record</string>
+    <plurals name="archive_category_count">
+        <item quantity="one">%1$d category</item>
+        <item quantity="other">%1$d categories</item>
+    </plurals>
+    <string name="archive_open_tag_books">Show books tagged %1$s</string>
+    <plurals name="archive_preference_books">
+        <item quantity="one">%1$d book</item>
+        <item quantity="other">%1$d books</item>
+    </plurals>
+    <plurals name="archive_tag_count">
+        <item quantity="one">%1$d tag</item>
+        <item quantity="other">%1$d tags</item>
+    </plurals>
     <string name="archive_read_days">Read for %1$d days</string>
     <string name="archive_show_ranked">View all %1$d books</string>
     <string name="archive_nth_completion">Completion %1$d</string>
@@ -1008,8 +1022,10 @@
     <string name="archive_delete_all">Delete Archive</string>
     <string name="archive_delete_finish">Delete Completion</string>
     <string name="archive_vs_last_week">vs. last week %1$s</string>
-    <string name="archive_ten_k_words">%1$s × 10k words</string>
-    <string name="archive_month_summary">%1$s · %2$d days</string>
+    <plurals name="archive_month_summary">
+        <item quantity="one">%1$s · %2$d day</item>
+        <item quantity="other">%1$s · %2$d days</item>
+    </plurals>
     <string name="archive_confirm_period">Confirm</string>
     <string name="reader_timer_start">Start timer</string>
     <string name="reader_timer_pause">Pause timer</string>
@@ -1208,8 +1224,6 @@
     <string name="reader_data_reading_days">Reading Days</string>
     <string name="reader_data_words_read">Words Read</string>
     <string name="reader_data_unit_day">d</string>
-    <string name="reader_data_unit_words">words</string>
-    <string name="reader_data_unit_wan_words">0k</string>
     <string name="reader_data_op_failed">Operation Failed</string>
     <!-- Phase 2: Reviews & Markdown -->
     <string name="review_section_title">Reviews</string>
@@ -1316,7 +1330,7 @@
     <string name="activity_empty_title">No Activity</string>
     <string name="activity_empty_filtered_title">No Matching Activity</string>
     <string name="activity_empty_desc">Library activity will appear here</string>
-    <string name="activity_empty_filtered_desc">There is no activity for the current filter.</string>
+    <string name="activity_empty_filtered_desc">Try another filter</string>
     <string name="activity_posted_idea">posted an idea</string>
     <string name="activity_posted_review">posted a review</string>
     <string name="activity_work_added">uploaded a new work</string>
@@ -1899,4 +1913,11 @@
     <string name="ai_view_reply">View new answer</string>
     <string name="ai_model_group">AI Model</string>
     <string name="ai_alert_title">BookDock</string>
+    <string name="archive_empty_finished">No books finished this period</string>
+    <string name="archive_words_unavailable">Word counts unavailable</string>
+    <string name="reviews_empty_filtered">No reviews match the current filter</string>
+    <string name="no_matching_filter_hint">Try clearing the current filters</string>
+    <string name="discovery_no_results">No matching shared libraries</string>
+    <string name="discovery_wrong_password">Incorrect password. Check with the library owner.</string>
+    <string name="discovery_bad_invite">This invitation code is invalid, exhausted or expired.</string>
 </resources>

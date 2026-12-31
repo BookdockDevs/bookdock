@@ -1,5 +1,8 @@
 package app.bookdock.android.ui.settings
 
+import app.bookdock.android.ui.components.BookdockSkeleton
+import app.bookdock.android.ui.components.SkeletonLayout
+import app.bookdock.android.ui.components.BookdockLoadFailure
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -188,7 +191,10 @@ fun StorageManagementScreen(
             }
         }
 
-        if (!hasAnyBooks) {
+        if (!hasAnyBooks && !state.storageResolved) {
+            if (state.storageError != null) BookdockLoadFailure(state.storageError, onRefresh)
+            else BookdockSkeleton(SkeletonLayout.BOOKS)
+        } else if (!hasAnyBooks) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

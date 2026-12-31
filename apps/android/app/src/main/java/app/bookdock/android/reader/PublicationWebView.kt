@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.view.ActionMode
@@ -330,6 +331,9 @@ class PublicationWebView(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
         )
+        // Stay transparent so the themed Compose background shows while the renderer repaints
+        // after returning to the foreground; the default opaque white flashes before a new frame arrives.
+        setBackgroundColor(Color.TRANSPARENT)
         val assets = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
             .build()

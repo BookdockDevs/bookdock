@@ -36,10 +36,12 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.FormatUnderlined
 import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -75,6 +77,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -162,6 +165,7 @@ internal fun ReaderNotesSheet(
     var filterStyles by remember { mutableStateOf<Set<ReaderHighlightStyle>>(emptySet()) }
     var sort by remember(initialSort) { mutableStateOf(initialSort) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var showPaletteMenu by remember { mutableStateOf(false) }
     var showFilterMenu by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
@@ -428,6 +432,231 @@ internal fun ReaderNotesSheet(
         )
     }
 
+    val embeddedFilterBar: @Composable () -> Unit = {
+        val filterDesc = stringResource(R.string.notes_filter_and_sort)
+        val clearFilter = {
+            filterType = null
+            filterReviewOnly = false
+            filterColors = emptySet()
+            filterStyles = emptySet()
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box {
+                val filtered = isFiltered
+                Row(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(CircleShape)
+                        .then(if (filtered) Modifier.background(colors.ink.copy(alpha = 0.10f)) else Modifier)
+                        .clickable(role = Role.Button) { showFilterMenu = true }
+                        .padding(horizontal = if (filtered) 10.dp else 4.dp)
+                        .semantics { contentDescription = filterDesc },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Icons.Outlined.FilterList, null, Modifier.size(13.dp),
+                        tint = if (filtered) colors.ink else colors.inkSecondary)
+                    Text(filterSummary?.substringBefore(" · ") ?: allLabel, fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (filtered) colors.ink else colors.inkSecondary, maxLines = 1)
+                    Icon(Icons.Outlined.ExpandMore, null, Modifier.size(15.dp), tint = colors.inkTertiary)
+                }
+                BookdockPopupMenu(expanded = showFilterMenu, onDismissRequest = { showFilterMenu = false }) {
+                    fun countOf(type: ReaderMarkType): Int = marks.count { it.type == type }
+                    val total = marks.size + reviews.size
+                    BookdockMenuItem(
+                        text = if (total > 0) "$allLabel ($total)" else allLabel,
+                        selected = filterType == null && !filterReviewOnly,
+                        onClick = { clearFilter(); showFilterMenu = false },
+                    )
+                    BookdockMenuDivider()
+                    BookdockMenuItem(
+                        text = "$highlightsLabel (${countOf(ReaderMarkType.HIGHLIGHT)})",
+                        selected = filterType == ReaderMarkType.HIGHLIGHT,
+                        onClick = { filterReviewOnly = false; filterType = ReaderMarkType.HIGHLIGHT; showFilterMenu = false },
+                    )
+                    BookdockMenuItem(
+                        text = "$notesLabel (${countOf(ReaderMarkType.NOTE)})",
+                        selected = filterType == ReaderMarkType.NOTE,
+                        onClick = { filterReviewOnly = false; filterType = ReaderMarkType.NOTE; filterColors = emptySet(); filterStyles = emptySet(); showFilterMenu = false },
+                    )
+                    BookdockMenuItem(
+                        text = "$bookmarksLabel (${countOf(ReaderMarkType.BOOKMARK)})",
+                        selected = filterType == ReaderMarkType.BOOKMARK,
+                        onClick = { filterReviewOnly = false; filterType = ReaderMarkType.BOOKMARK; filterColors = emptySet(); filterStyles = emptySet(); showFilterMenu = false },
+                    )
+                    if (reviews.isNotEmpty()) {
+                        BookdockMenuItem(
+                            text = "$reviewsLabel (${reviews.size})",
+                            selected = filterReviewOnly,
+                            onClick = { filterReviewOnly = true; filterType = null; filterColors = emptySet(); filterStyles = emptySet(); showFilterMenu = false },
+                        )
+                    }
+                    if (isFiltered) {
+                        BookdockMenuDivider()
+                        BookdockMenuItem(
+                            text = stringResource(R.string.notes_clear_filter),
+                            destructive = true,
+                            onClick = { clearFilter(); showFilterMenu = false },
+                        )
+                    }
+                }
+            }
+            if (filterType == ReaderMarkType.HIGHLIGHT) {
+                Box {
+                    val hasSubFilter = filterColors.isNotEmpty() || filterStyles.isNotEmpty()
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(if (hasSubFilter) colors.ink.copy(alpha = 0.10f) else colors.ink.copy(alpha = 0.08f))
+                            .clickable(role = Role.Button) { showPaletteMenu = true }
+                            .semantics { contentDescription = filterDesc },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Outlined.Palette, null, Modifier.size(15.dp),
+                            tint = if (hasSubFilter) colors.ink else colors.inkSecondary)
+                    }
+                    BookdockPopupMenu(expanded = showPaletteMenu, onDismissRequest = { showPaletteMenu = false }) {
+                        for (c in ReaderHighlightColor.entries) {
+                            val checked = c in filterColors
+                            BookdockMenuItem(
+                                text = stringResource(c.labelRes()),
+                                leadingIcon = { Box(Modifier.size(12.dp).background(c.color, CircleShape)) },
+                                selected = checked,
+                                onClick = { filterColors = if (checked) filterColors - c else filterColors + c },
+                            )
+                        }
+                        BookdockMenuDivider()
+                        for (st in ReaderHighlightStyle.entries) {
+                            val checked = st in filterStyles
+                            BookdockMenuItem(
+                                text = stringResource(st.labelRes()),
+                                selected = checked,
+                                onClick = { filterStyles = if (checked) filterStyles - st else filterStyles + st },
+                            )
+                        }
+                        if (filterColors.isNotEmpty() || filterStyles.isNotEmpty()) {
+                            BookdockMenuDivider()
+                            BookdockMenuItem(
+                                text = stringResource(R.string.notes_clear_filter),
+                                destructive = true,
+                                onClick = { filterColors = emptySet(); filterStyles = emptySet(); showPaletteMenu = false },
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Box {
+                Row(
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(CircleShape)
+                        .clickable { showSortMenu = true }
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Outlined.SwapVert, null, Modifier.size(15.dp), tint = colors.inkSecondary)
+                    Text(stringResource(sort.labelRes()), fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                        color = colors.inkSecondary, maxLines = 1)
+                }
+                BookdockPopupMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                    for (option in BookNoteSort.entries) {
+                        BookdockMenuItem(
+                            text = stringResource(option.labelRes()),
+                            selected = sort == option,
+                            onClick = { sort = option; onSortChange(option); showSortMenu = false },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val embeddedTimeRows = remember(sortedTimeMarks, reviewsForDisplay, sort) {
+        (sortedTimeMarks.map { NotesTimeRow.MarkRow(it) } + reviewsForDisplay.map { NotesTimeRow.ReviewRow(it) })
+            .sortedWith { a, b ->
+                if (a.createdAt != b.createdAt) {
+                    if (sort == BookNoteSort.EARLIEST) a.createdAt.compareTo(b.createdAt)
+                    else b.createdAt.compareTo(a.createdAt)
+                } else a.key.compareTo(b.key)
+            }
+    }
+
+    val renderNoteCard: @Composable (ReaderMark) -> Unit = { mark ->
+        val cfi = mark.navigation(revisionId)
+        val showTimeMeta = !sort.isChapter
+        NoteCardRow(
+            imageStore = imageStore,
+            onShareMark = onShareMark,
+            mark = mark,
+            showTimeMeta = showTimeMeta,
+            selecting = selecting,
+            isSelected = mark.id in selectedIds,
+            menuExpanded = actionMenuMark?.id == mark.id,
+            canJump = cfi != null,
+            canMutate = canMutate,
+            bodyLineLimit = if (embedded) null else 5,
+            onClick = {
+                if (selecting) {
+                    selectedIds = if (mark.id in selectedIds) selectedIds - mark.id else selectedIds + mark.id
+                } else {
+                    if (cfi != null) {
+                        onDismiss()
+                        onJump(cfi)
+                    } else {
+                        onJumpUnavailable()
+                    }
+                }
+            },
+            isLifted = notesContextMenu.activeRequest?.anchorKey == mark.id,
+            onLongClickBounds = { bounds ->
+                openNoteContextMenu(mark, bounds, showTimeMeta = showTimeMeta)
+            },
+            onLongClick = {
+                if (!selecting) actionMenuMark = mark
+            },
+            onDismissMenu = { actionMenuMark = null },
+            onJump = {
+                actionMenuMark = null
+                if (cfi != null) {
+                    onDismiss()
+                    onJump(cfi)
+                } else {
+                    onJumpUnavailable()
+                }
+            },
+            onCopy = {
+                actionMenuMark = null
+                val payload = copyPayload(mark)
+                if (payload != null) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Bookdock", payload))
+                    onCopied()
+                }
+            },
+            onEdit = {
+                actionMenuMark = null
+                onEditMark(mark)
+            },
+            onStartMultiSelect = {
+                actionMenuMark = null
+                selecting = true
+                selectedIds = setOf(mark.id)
+            },
+            onDelete = {
+                actionMenuMark = null
+                onDeleteMark(mark)
+            },
+        )
+    }
+
     val sheetBody: @Composable () -> Unit = {
         Box(
             modifier = Modifier
@@ -441,189 +670,135 @@ internal fun ReaderNotesSheet(
                 .hazeSource(notesMenuHazeState),
         ) {
             if (!embedded) BookdockDragHandle()
-            // Top bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                if (selecting) {
-                    val visibleIds = visibleMarks.map { it.id }
-                    val allSelected = visibleIds.isNotEmpty() && visibleIds.all { it in selectedIds }
-                    TextButton(
-                        enabled = visibleIds.isNotEmpty(),
-                        onClick = {
-                            selectedIds = if (allSelected) selectedIds - visibleIds.toSet() else selectedIds + visibleIds
-                        },
-                    ) {
+            // Top bar (modal sheet only; the archive tab embeds its filter bar inside the scrolling list)
+            if (!embedded) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    if (selecting) {
+                        val visibleIds = visibleMarks.map { it.id }
+                        val allSelected = visibleIds.isNotEmpty() && visibleIds.all { it in selectedIds }
+                        TextButton(
+                            enabled = visibleIds.isNotEmpty(),
+                            onClick = {
+                                selectedIds = if (allSelected) selectedIds - visibleIds.toSet() else selectedIds + visibleIds
+                            },
+                        ) {
+                            Text(
+                                text = stringResource(if (allSelected) R.string.notes_deselect_all else R.string.notes_select_all),
+                                fontSize = 14.5.sp,
+                                color = colors.ink,
+                            )
+                        }
                         Text(
-                            text = stringResource(if (allSelected) R.string.notes_deselect_all else R.string.notes_select_all),
-                            fontSize = 14.5.sp,
-                            color = colors.ink,
-                        )
-                    }
-                    if (!embedded) Text(
-                        text = stringResource(R.string.notes_title),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.ink,
-                    )
-                    TextButton(
-                        onClick = {
-                            selecting = false
-                            selectedIds = emptySet()
-                        },
-                    ) {
-                        Text(
-                            text = stringResource(R.string.action_done),
-                            fontSize = 14.5.sp,
+                            text = stringResource(R.string.notes_title),
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.ink,
                         )
-                    }
-                } else {
-                    Box {
-                        if (embedded) {
-                            Row(Modifier.clip(CircleShape).clickable(role = Role.Button) { showFilterMenu = true }
-                                .padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                val tint = if (isFiltered) colors.ink else colors.inkSecondary
-                                Icon(Icons.Outlined.FilterList, null, Modifier.size(17.dp), tint = tint)
-                                Text(filterSummary?.substringBefore(" · ") ?: allLabel, fontSize = 15.sp, color = tint,
-                                    fontWeight = FontWeight.Medium)
-                                Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(14.dp), tint = tint)
-                            }
-                        } else if (marks.isNotEmpty() || reviews.isNotEmpty()) {
-                            val filterDesc = stringResource(R.string.notes_filter_and_sort)
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .clickable(role = Role.Button) { showFilterMenu = true }
-                                    .semantics { contentDescription = filterDesc },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.FilterList,
-                                    contentDescription = null,
-                                    tint = if (isFiltered) colors.ink else colors.ink,
-                                    modifier = Modifier.size(21.dp),
-                                )
-                            }
-                        } else {
-                            Spacer(Modifier.size(36.dp))
-                        }
-
-                        BookdockPopupMenu(
-                            expanded = showFilterMenu,
-                            onDismissRequest = { showFilterMenu = false },
+                        TextButton(
+                            onClick = {
+                                selecting = false
+                                selectedIds = emptySet()
+                            },
                         ) {
-                            fun countOf(type: ReaderMarkType): Int = marks.count { it.type == type }
-                            BookdockMenuItem(
-                                text = "$allLabel (${marks.size + reviews.size})",
-                                selected = filterType == null && !filterReviewOnly,
-                                onClick = { filterReviewOnly = false; filterType = null; filterColors = emptySet(); filterStyles = emptySet(); if (embedded) showFilterMenu = false },
+                            Text(
+                                text = stringResource(R.string.action_done),
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.ink,
                             )
-                            BookdockMenuItem(
-                                text = "$highlightsLabel (${countOf(ReaderMarkType.HIGHLIGHT)})",
-                                selected = filterType == ReaderMarkType.HIGHLIGHT,
-                                onClick = { filterReviewOnly = false; filterType = ReaderMarkType.HIGHLIGHT; if (embedded) showFilterMenu = false },
-                            )
-                            BookdockMenuItem(
-                                text = "$notesLabel (${countOf(ReaderMarkType.NOTE)})",
-                                selected = filterType == ReaderMarkType.NOTE,
-                                onClick = { filterReviewOnly = false; filterType = ReaderMarkType.NOTE; filterColors = emptySet(); filterStyles = emptySet(); if (embedded) showFilterMenu = false },
-                            )
-                            BookdockMenuItem(
-                                text = "$bookmarksLabel (${countOf(ReaderMarkType.BOOKMARK)})",
-                                selected = filterType == ReaderMarkType.BOOKMARK,
-                                onClick = { filterReviewOnly = false; filterType = ReaderMarkType.BOOKMARK; filterColors = emptySet(); filterStyles = emptySet(); if (embedded) showFilterMenu = false },
-                            )
-
-                            if (reviews.isNotEmpty()) {
-                                BookdockMenuItem(
-                                    text = "$reviewsLabel (${reviews.size})",
-                                    selected = filterReviewOnly,
-                                    onClick = { filterReviewOnly = true; filterType = null; filterColors = emptySet(); filterStyles = emptySet(); if (embedded) showFilterMenu = false },
-                                )
-                            }
-
-                            if (filterType == ReaderMarkType.HIGHLIGHT) {
-                                BookdockMenuDivider()
-                                for (c in ReaderHighlightColor.entries) {
-                                    val checked = c in filterColors
-                                    BookdockMenuItem(
-                                        text = stringResource(c.labelRes()),
-                                        leadingIcon = {
-                                            Box(Modifier.size(12.dp).background(c.color, CircleShape))
-                                        },
-                                        selected = checked,
-                                        onClick = {
-                                            filterColors = if (checked) filterColors - c else filterColors + c
-                                        },
-                                    )
-                                }
-                                BookdockMenuDivider()
-                                for (s in ReaderHighlightStyle.entries) {
-                                    val checked = s in filterStyles
-                                    BookdockMenuItem(
-                                        text = stringResource(s.labelRes()),
-                                        selected = checked,
-                                        onClick = {
-                                            filterStyles = if (checked) filterStyles - s else filterStyles + s
-                                        },
-                                    )
-                                }
-                            }
-
-                            if (!embedded) BookdockMenuDivider()
-                            if (!embedded) for (option in BookNoteSort.entries) {
-                                BookdockMenuItem(
-                                    text = stringResource(option.labelRes()),
-                                    selected = sort == option,
-                                    onClick = {
-                                        sort = option
-                                        onSortChange(option)
-                                        showFilterMenu = false
-                                    },
-                                )
-                            }
-
-                            if (isFiltered) {
-                                BookdockMenuDivider()
-                                BookdockMenuItem(
-                                    text = stringResource(R.string.notes_clear_filter),
-                                    destructive = true,
-                                    onClick = {
-                                        filterType = null
-                                        filterReviewOnly = false
-                                        filterColors = emptySet()
-                                        filterStyles = emptySet()
-                                        showFilterMenu = false
-                                    },
-                                )
-                            }
                         }
-                    }
-
-                    if (!embedded) Text(
-                        text = stringResource(R.string.notes_title),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.ink,
-                    )
-
-                    if (embedded) {
+                    } else {
                         Box {
-                            Row(Modifier.clip(CircleShape).clickable { showSortMenu = true }
-                                .padding(horizontal = 4.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Icon(Icons.Outlined.SwapVert, null, Modifier.size(17.dp), tint = colors.inkSecondary)
-                                Text(stringResource(sort.labelRes()), fontSize = 15.sp, color = colors.inkSecondary)
+                            if (marks.isNotEmpty() || reviews.isNotEmpty()) {
+                                val filterDesc = stringResource(R.string.notes_filter_and_sort)
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button) { showFilterMenu = true }
+                                        .semantics { contentDescription = filterDesc },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.FilterList,
+                                        contentDescription = null,
+                                        tint = colors.ink,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                            } else {
+                                Spacer(Modifier.size(36.dp))
                             }
-                            BookdockPopupMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+
+                            BookdockPopupMenu(
+                                expanded = showFilterMenu,
+                                onDismissRequest = { showFilterMenu = false },
+                            ) {
+                                fun countOf(type: ReaderMarkType): Int = marks.count { it.type == type }
+                                BookdockMenuItem(
+                                    text = "$allLabel (${marks.size + reviews.size})",
+                                    selected = filterType == null && !filterReviewOnly,
+                                    onClick = { filterReviewOnly = false; filterType = null; filterColors = emptySet(); filterStyles = emptySet(); showFilterMenu = false },
+                                )
+                                BookdockMenuItem(
+                                    text = "$highlightsLabel (${countOf(ReaderMarkType.HIGHLIGHT)})",
+                                    selected = filterType == ReaderMarkType.HIGHLIGHT,
+                                    onClick = { filterReviewOnly = false; filterType = ReaderMarkType.HIGHLIGHT; showFilterMenu = false },
+                                )
+                                BookdockMenuItem(
+                                    text = "$notesLabel (${countOf(ReaderMarkType.NOTE)})",
+                                    selected = filterType == ReaderMarkType.NOTE,
+                                    onClick = { filterReviewOnly = false; filterType = ReaderMarkType.NOTE; filterColors = emptySet(); filterStyles = emptySet(); showFilterMenu = false },
+                                )
+                                BookdockMenuItem(
+                                    text = "$bookmarksLabel (${countOf(ReaderMarkType.BOOKMARK)})",
+                                    selected = filterType == ReaderMarkType.BOOKMARK,
+                                    onClick = { filterReviewOnly = false; filterType = ReaderMarkType.BOOKMARK; filterColors = emptySet(); filterStyles = emptySet(); showFilterMenu = false },
+                                )
+
+                                if (reviews.isNotEmpty()) {
+                                    BookdockMenuItem(
+                                        text = "$reviewsLabel (${reviews.size})",
+                                        selected = filterReviewOnly,
+                                        onClick = { filterReviewOnly = true; filterType = null; filterColors = emptySet(); filterStyles = emptySet(); showFilterMenu = false },
+                                    )
+                                }
+
+                                if (filterType == ReaderMarkType.HIGHLIGHT) {
+                                    BookdockMenuDivider()
+                                    for (c in ReaderHighlightColor.entries) {
+                                        val checked = c in filterColors
+                                        BookdockMenuItem(
+                                            text = stringResource(c.labelRes()),
+                                            leadingIcon = {
+                                                Box(Modifier.size(12.dp).background(c.color, CircleShape))
+                                            },
+                                            selected = checked,
+                                            onClick = {
+                                                filterColors = if (checked) filterColors - c else filterColors + c
+                                            },
+                                        )
+                                    }
+                                    BookdockMenuDivider()
+                                    for (s in ReaderHighlightStyle.entries) {
+                                        val checked = s in filterStyles
+                                        BookdockMenuItem(
+                                            text = stringResource(s.labelRes()),
+                                            selected = checked,
+                                            onClick = {
+                                                filterStyles = if (checked) filterStyles - s else filterStyles + s
+                                            },
+                                        )
+                                    }
+                                }
+
+                                BookdockMenuDivider()
                                 for (option in BookNoteSort.entries) {
                                     BookdockMenuItem(
                                         text = stringResource(option.labelRes()),
@@ -631,24 +806,46 @@ internal fun ReaderNotesSheet(
                                         onClick = {
                                             sort = option
                                             onSortChange(option)
-                                            showSortMenu = false
+                                            showFilterMenu = false
+                                        },
+                                    )
+                                }
+
+                                if (isFiltered) {
+                                    BookdockMenuDivider()
+                                    BookdockMenuItem(
+                                        text = stringResource(R.string.notes_clear_filter),
+                                        destructive = true,
+                                        onClick = {
+                                            filterType = null
+                                            filterReviewOnly = false
+                                            filterColors = emptySet()
+                                            filterStyles = emptySet()
+                                            showFilterMenu = false
                                         },
                                     )
                                 }
                             }
                         }
-                    } else {
+
+                        Text(
+                            text = stringResource(R.string.notes_title),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.ink,
+                        )
+
                         BookdockCloseButton(
                             contentDescription = stringResource(R.string.action_close),
                             onClick = onDismiss,
                         )
                     }
                 }
+
+                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
             }
 
-            if (!embedded) HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
-
-            if (filterSummary != null && (!embedded || filterColors.isNotEmpty() || filterStyles.isNotEmpty())) {
+            if (!embedded && filterSummary != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -723,7 +920,7 @@ internal fun ReaderNotesSheet(
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.ink,
                             )
-                            Text(
+                            if (!embedded) Text(
                                 text = stringResource(R.string.notes_empty_desc),
                                 fontSize = 13.5.sp,
                                 color = colors.inkSecondary,
@@ -732,18 +929,26 @@ internal fun ReaderNotesSheet(
                     }
                 }
                 visibleMarks.isEmpty() && reviewsForDisplay.isEmpty() -> {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
                     ) {
+                        if (embedded) {
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp)) { embeddedFilterBar() }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = stringResource(R.string.notes_empty_filtered),
+                                text = stringResource(if (filterReviewOnly) R.string.reviews_empty_filtered else R.string.notes_empty_filtered),
                                 fontSize = 14.5.sp,
                                 color = colors.inkSecondary,
                             )
@@ -758,6 +963,7 @@ internal fun ReaderNotesSheet(
                                 Text(stringResource(R.string.notes_clear_filter), color = colors.ink)
                             }
                         }
+                        }
                     }
                 }
                 else -> {
@@ -765,193 +971,81 @@ internal fun ReaderNotesSheet(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(
+                            start = if (embedded) 20.dp else 16.dp,
+                            end = if (embedded) 20.dp else 16.dp,
+                            top = if (embedded) 0.dp else 12.dp,
+                            bottom = if (embedded) 36.dp else 12.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(if (embedded) 12.dp else 10.dp),
                     ) {
+                        if (embedded) {
+                            item(key = "filter-bar") {
+                                Box(Modifier.fillMaxWidth().padding(bottom = 2.dp)) { embeddedFilterBar() }
+                            }
+                        }
                         if (sort.isChapter) {
-                            chapterGroups.forEachIndexed { groupIdx, group ->
-                                item(key = "hdr:${group.id}") {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(
-                                                start = 4.dp,
-                                                end = 4.dp,
-                                                top = if (groupIdx == 0) 0.dp else 8.dp,
-                                                bottom = 0.dp,
-                                            ),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = group.title,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Text(
-                                            text = group.items.size.toString(),
-                                            fontSize = 12.sp,
-                                            color = colors.inkSecondary,
-                                        )
-                                    }
+                            val reviewCard: @Composable (ArchiveReviewItem) -> Unit = { review ->
+                                ReviewNoteRow(
+                                    review = review,
+                                    onDelete = if (review.canDelete && onDeleteReview != null && !selecting) {
+                                        { onDeleteReview.invoke(review) }
+                                    } else null,
+                                )
+                            }
+                            if (embedded && sort == BookNoteSort.CHAPTER && reviewsForDisplay.isNotEmpty()) {
+                                items(reviewsForDisplay, key = { "review:" + it.id }) { review -> reviewCard(review) }
+                            }
+                            chapterGroups.forEach { group ->
+                                val headerContent: @Composable () -> Unit = {
+                                    ChapterHeaderRow(group.title, group.items.size, embedded)
                                 }
-                                items(group.items, key = { it.id }) { mark ->
-                                    NoteCardRow(
-                                        imageStore = imageStore, onShareMark = onShareMark,
-                                        mark = mark,
-                                        showTimeMeta = false,
-                                        selecting = selecting,
-                                        isSelected = mark.id in selectedIds,
-                                        menuExpanded = actionMenuMark?.id == mark.id,
-                                        canJump = mark.navigation(revisionId) != null,
-                                    canMutate = canMutate,
-                                        onClick = {
-                                            if (selecting) {
-                                                selectedIds = if (mark.id in selectedIds) selectedIds - mark.id else selectedIds + mark.id
-                                            } else {
-                                                val cfi = mark.navigation(revisionId)
-                                                if (cfi != null) {
-                                                    onDismiss()
-                                                    onJump(cfi)
-                                                } else {
-                                                    onJumpUnavailable()
-                                                }
-                                            }
-                                        },
-                                        isLifted = notesContextMenu.activeRequest?.anchorKey == mark.id,
-                                        onLongClickBounds = { bounds ->
-                                            openNoteContextMenu(mark, bounds, showTimeMeta = false)
-                                        },
-                                        onLongClick = {
-                                            if (!selecting) actionMenuMark = mark
-                                        },
-                                        onDismissMenu = { actionMenuMark = null },
-                                        onJump = {
-                                            actionMenuMark = null
-                                            val cfi = mark.navigation(revisionId)
-                                            if (cfi != null) {
-                                                onDismiss()
-                                                onJump(cfi)
-                                            } else {
-                                                onJumpUnavailable()
-                                            }
-                                        },
-                                        onCopy = {
-                                            actionMenuMark = null
-                                            val payload = copyPayload(mark)
-                                            if (payload != null) {
-                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                cm?.setPrimaryClip(ClipData.newPlainText("Bookdock", payload))
-                                                onCopied()
-                                            }
-                                        },
-                                        onEdit = {
-                                            actionMenuMark = null
-                                            onEditMark(mark)
-                                        },
-                                        onStartMultiSelect = {
-                                            actionMenuMark = null
-                                            selecting = true
-                                            selectedIds = setOf(mark.id)
-                                        },
-                                        onDelete = {
-                                            actionMenuMark = null
-                                            onDeleteMark(mark)
-                                        },
+                                if (embedded) {
+                                    stickyHeader(key = "hdr:${group.id}") { headerContent() }
+                                } else {
+                                    item(key = "hdr:${group.id}") { headerContent() }
+                                }
+                                items(group.items, key = { it.id }) { mark -> renderNoteCard(mark) }
+                            }
+                            if (embedded && sort == BookNoteSort.CHAPTER_DESCENDING && reviewsForDisplay.isNotEmpty()) {
+                                items(reviewsForDisplay, key = { "review:" + it.id }) { review -> reviewCard(review) }
+                            }
+                        } else if (embedded) {
+                            items(embeddedTimeRows, key = { it.key }) { row ->
+                                when (row) {
+                                    is NotesTimeRow.MarkRow -> renderNoteCard(row.mark)
+                                    is NotesTimeRow.ReviewRow -> ReviewNoteRow(
+                                        review = row.review,
+                                        onDelete = if (row.review.canDelete && onDeleteReview != null && !selecting) {
+                                            { onDeleteReview.invoke(row.review) }
+                                        } else null,
                                     )
                                 }
                             }
                         } else {
-                            items(sortedTimeMarks, key = { it.id }) { mark ->
-                                NoteCardRow(
-                                        imageStore = imageStore, onShareMark = onShareMark,
-                                    mark = mark,
-                                    showTimeMeta = true,
-                                    selecting = selecting,
-                                    isSelected = mark.id in selectedIds,
-                                    menuExpanded = actionMenuMark?.id == mark.id,
-                                    canJump = mark.navigation(revisionId) != null,
-                                    canMutate = canMutate,
-                                    onClick = {
-                                        if (selecting) {
-                                            selectedIds = if (mark.id in selectedIds) selectedIds - mark.id else selectedIds + mark.id
-                                        } else {
-                                            val cfi = mark.navigation(revisionId)
-                                            if (cfi != null) {
-                                                onDismiss()
-                                                onJump(cfi)
-                                            } else {
-                                                onJumpUnavailable()
-                                            }
-                                        }
-                                    },
-                                    isLifted = notesContextMenu.activeRequest?.anchorKey == mark.id,
-                                    onLongClickBounds = { bounds ->
-                                        openNoteContextMenu(mark, bounds, showTimeMeta = true)
-                                    },
-                                    onLongClick = {
-                                        if (!selecting) actionMenuMark = mark
-                                    },
-                                    onDismissMenu = { actionMenuMark = null },
-                                    onJump = {
-                                        actionMenuMark = null
-                                        val cfi = mark.navigation(revisionId)
-                                        if (cfi != null) {
-                                            onDismiss()
-                                            onJump(cfi)
-                                        } else {
-                                            onJumpUnavailable()
-                                        }
-                                    },
-                                    onCopy = {
-                                        actionMenuMark = null
-                                        val payload = copyPayload(mark)
-                                        if (payload != null) {
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            cm?.setPrimaryClip(ClipData.newPlainText("Bookdock", payload))
-                                            onCopied()
-                                        }
-                                    },
-                                    onEdit = {
-                                        actionMenuMark = null
-                                        onEditMark(mark)
-                                    },
-                                    onStartMultiSelect = {
-                                        actionMenuMark = null
-                                        selecting = true
-                                        selectedIds = setOf(mark.id)
-                                    },
-                                    onDelete = {
-                                        actionMenuMark = null
-                                        onDeleteMark(mark)
-                                    },
+                            items(sortedTimeMarks, key = { it.id }) { mark -> renderNoteCard(mark) }
+                        }
+                        if (!embedded && reviewsForDisplay.isNotEmpty()) {
+                            if (!filterReviewOnly && filteredMarks.isNotEmpty() && !selecting) {
+                                item(key = "review-section-header") {
+                                    Text(
+                                        text = reviewsLabel,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.inkSecondary,
+                                        modifier = Modifier.padding(start = 4.dp, top = 8.dp),
+                                    )
+                                }
+                            }
+                            items(reviewsForDisplay, key = { "review:" + it.id }) { review ->
+                                ReviewNoteRow(
+                                    review = review,
+                                    onDelete = if (review.canDelete && onDeleteReview != null && !selecting) {
+                                        { onDeleteReview.invoke(review) }
+                                    } else null,
                                 )
                             }
                         }
-                    if (reviewsForDisplay.isNotEmpty()) {
-                        if (!filterReviewOnly && filteredMarks.isNotEmpty() && !selecting) {
-                            item(key = "review-section-header") {
-                                Text(
-                                    text = reviewsLabel,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.inkSecondary,
-                                    modifier = Modifier.padding(start = 4.dp, top = 8.dp),
-                                )
-                            }
-                        }
-                        items(reviewsForDisplay, key = { "review:" + it.id }) { review ->
-                            ReviewNoteRow(
-                                review = review,
-                                onDelete = if (review.canDelete && onDeleteReview != null && !selecting) {
-                                    { onDeleteReview.invoke(review) }
-                                } else null,
-                            )
-                        }
-                    }
                     }
                 }
             }
@@ -1074,6 +1168,49 @@ internal fun ReaderNotesSheet(
     }
 }
 
+private sealed interface NotesTimeRow {
+    val key: String
+    val createdAt: Long
+
+    data class MarkRow(val mark: ReaderMark) : NotesTimeRow {
+        override val key: String = "mark:" + mark.id
+        override val createdAt: Long = mark.createdAt ?: 0L
+    }
+
+    data class ReviewRow(val review: ArchiveReviewItem) : NotesTimeRow {
+        override val key: String = "review:" + review.id
+        override val createdAt: Long = review.createdAt
+    }
+}
+
+@Composable
+private fun ChapterHeaderRow(title: String, count: Int, embedded: Boolean) {
+    val colors = BookdockTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (embedded) Modifier.background(colors.groupedCanvas) else Modifier)
+            .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = count.toString(),
+            fontSize = 12.sp,
+            color = colors.inkSecondary,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NoteCardRow(
@@ -1086,6 +1223,7 @@ private fun NoteCardRow(
     menuExpanded: Boolean,
     canJump: Boolean,
     canMutate: Boolean = true,
+    bodyLineLimit: Int? = 5,
     isLifted: Boolean = false,
     onLongClickBounds: ((Rect) -> Unit)? = null,
     onClick: () -> Unit,
@@ -1098,8 +1236,8 @@ private fun NoteCardRow(
     onDelete: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
+    val cardShape = ContinuousRoundedCornerShape(14.dp)
     val cardBg = if (selecting && isSelected) colors.ink.copy(alpha = 0.08f) else colors.surface
-    val borderColor = if (selecting && isSelected) colors.ink.copy(alpha = 0.4f) else colors.hairline
     var cardBounds by remember { mutableStateOf<Rect?>(null) }
 
     Box {
@@ -1114,9 +1252,9 @@ private fun NoteCardRow(
                         size = Size(coords.size.width.toFloat(), coords.size.height.toFloat()),
                     )
                 }
-                .clip(ContinuousRoundedCornerShape(11.dp))
+                .clip(cardShape)
                 .background(cardBg)
-                .border(0.5.dp, borderColor, ContinuousRoundedCornerShape(11.dp))
+                .then(if (selecting && isSelected) Modifier.border(1.dp, colors.ink.copy(alpha = 0.35f), cardShape) else Modifier)
                 .combinedClickable(
                     role = Role.Button,
                     onClickLabel = if (selecting) null else stringResource(R.string.notes_jump_to_text),
@@ -1136,7 +1274,7 @@ private fun NoteCardRow(
                     },
                 )
                 .semantics { if (selecting) selected = isSelected }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 13.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.Top,
         ) {
@@ -1153,27 +1291,27 @@ private fun NoteCardRow(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 when (mark.type) {
                     ReaderMarkType.BOOKMARK -> {
                         val bm = mark.bookmarkText
                         val heading = bm.title ?: if (bm.excerpt == null) mark.chapter else null
                         if (!heading.isNullOrBlank()) {
-                            ExpandableNoteText(heading, 2, colors.ink, 14.5, 21, FontWeight.Medium)
+                            ExpandableNoteText(heading, 2, colors.ink, 15.0, 22, FontWeight.Medium)
                         }
                         if (!bm.excerpt.isNullOrBlank()) {
                             if (!heading.isNullOrBlank()) {
                                 ExcerptQuote(bm.excerpt)
                             } else {
-                                ExpandableNoteText(bm.excerpt, 4, colors.ink, 14.0, 20)
+                                ExpandableNoteText(bm.excerpt, 4, colors.ink, 15.0, 22)
                             }
                         }
                     }
                     ReaderMarkType.NOTE -> {
                         val noteBody = mark.note?.trim().orEmpty()
                         if (noteBody.isNotEmpty()) {
-                            ExpandableNoteText(noteBody, 5, colors.ink, 14.5, 21, FontWeight.Medium)
+                            ExpandableNoteText(noteBody, bodyLineLimit ?: Int.MAX_VALUE, colors.ink, 15.0, 22, FontWeight.Medium)
                         }
                         IdeaStrip(imageStore, mark.images, 52)
                         val quote = mark.text.trim()
@@ -1181,7 +1319,7 @@ private fun NoteCardRow(
                     }
                     ReaderMarkType.HIGHLIGHT -> {
                         val quote = mark.text.trim().ifEmpty { mark.chapter.orEmpty() }
-                        ExpandableNoteText(quote, 5, colors.ink, 14.0, 21)
+                        ExpandableNoteText(quote, bodyLineLimit ?: Int.MAX_VALUE, colors.ink, 15.0, 22)
                     }
                 }
 
@@ -1193,7 +1331,7 @@ private fun NoteCardRow(
                     if (parts.isNotEmpty()) {
                         Text(
                             text = parts.joinToString(" · "),
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             color = colors.inkTertiary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1258,10 +1396,9 @@ private fun ReviewNoteRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(ContinuousRoundedCornerShape(11.dp))
+            .clip(ContinuousRoundedCornerShape(14.dp))
             .background(colors.surface)
-            .border(0.5.dp, colors.hairline, ContinuousRoundedCornerShape(11.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -1280,26 +1417,26 @@ private fun ReviewNoteRow(
         }
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val rating = review.rating
             if (!review.title.isNullOrBlank()) {
                 Text(
                     text = review.title.orEmpty(),
-                    fontSize = 14.5.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.ink,
                 )
             }
             if (review.body.isNotBlank()) {
-                ExpandableNoteText(review.body.trim(), 6, colors.ink, 14.0, 20)
+                ExpandableNoteText(review.body.trim(), 6, colors.ink, 15.0, 21)
             }
             val meta = buildList {
                 if (rating != null) add(stringResource(R.string.archive_review_rating_fmt, rating))
                 if (review.createdAt > 0L) add(formatMarkDate(review.createdAt))
             }
             if (meta.isNotEmpty()) {
-                Text(text = meta.joinToString(" · "), fontSize = 11.5.sp, color = colors.inkTertiary)
+                Text(text = meta.joinToString(" · "), fontSize = 11.sp, color = colors.inkTertiary)
             }
         }
         if (onDelete != null) {
@@ -1319,24 +1456,24 @@ private fun ReviewNoteRow(
 private fun NoteTypeBadge(mark: ReaderMark) {
     when (mark.type) {
         ReaderMarkType.NOTE -> {
-            val tint = Color(0xFFF59E0B)
+            val tint = Color(0xFFFF9500)
             Box(
                 modifier = Modifier
                     .padding(top = 1.dp)
                     .size(22.dp)
-                    .background(tint.copy(alpha = 0.14f), CircleShape),
+                    .background(tint.copy(alpha = 0.13f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Filled.Lightbulb,
                     contentDescription = null,
                     tint = tint,
-                    modifier = Modifier.size(12.5.dp),
+                    modifier = Modifier.size(11.dp),
                 )
             }
         }
         ReaderMarkType.BOOKMARK -> {
-            val tint = Color(0xFF3B82F6)
+            val tint = Color(0xFF007AFF)
             Box(
                 modifier = Modifier
                     .padding(top = 1.dp)
@@ -1348,7 +1485,7 @@ private fun NoteTypeBadge(mark: ReaderMark) {
                     imageVector = Icons.Filled.Bookmark,
                     contentDescription = null,
                     tint = tint,
-                    modifier = Modifier.size(12.dp),
+                    modifier = Modifier.size(10.5.dp),
                 )
             }
         }
@@ -1364,17 +1501,17 @@ private fun NoteTypeBadge(mark: ReaderMark) {
                 when (ReaderHighlightStyle.fromRaw(mark.style)) {
                     ReaderHighlightStyle.HIGHLIGHT -> HighlighterGlyph(
                         color = tint,
-                        modifier = Modifier.size(12.5.dp),
+                        modifier = Modifier.size(11.dp),
                     )
                     ReaderHighlightStyle.UNDERLINE -> Icon(
                         imageVector = Icons.Outlined.FormatUnderlined,
                         contentDescription = null,
                         tint = tint,
-                        modifier = Modifier.size(13.dp),
+                        modifier = Modifier.size(12.dp),
                     )
                     ReaderHighlightStyle.SQUIGGLY -> SquigglyLineGlyph(
                         color = tint,
-                        modifier = Modifier.size(width = 13.dp, height = 5.dp),
+                        modifier = Modifier.size(width = 12.dp, height = 5.dp),
                         strokeWidthDp = 1.5f,
                     )
                 }
@@ -1396,10 +1533,10 @@ private fun ExcerptQuote(text: String) {
             modifier = Modifier
                 .width(2.dp)
                 .fillMaxHeight()
-                .background(colors.ink.copy(alpha = 0.16f), RoundedCornerShape(1.dp)),
+                .background(colors.ink.copy(alpha = 0.14f), RoundedCornerShape(1.dp)),
         )
         Box(Modifier.weight(1f)) {
-            ExpandableNoteText(text, 3, colors.inkSecondary, 12.5, 18)
+            ExpandableNoteText(text, 3, colors.inkSecondary, 12.0, 18)
         }
     }
 }

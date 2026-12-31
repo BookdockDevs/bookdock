@@ -1,5 +1,7 @@
 package app.bookdock.android.ui.library
 
+import app.bookdock.android.ui.components.BookdockSkeleton
+import app.bookdock.android.ui.components.SkeletonLayout
 import app.bookdock.android.ui.components.BookdockDelayedLoading
 import android.net.Uri
 import android.text.format.DateFormat
@@ -129,7 +131,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.Velocity
-import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.launch
@@ -177,29 +178,11 @@ import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockMenuSection
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockPrimaryButton
+import app.bookdock.android.ui.components.BookdockCollapsingTopBar
 import app.bookdock.android.ui.components.BookdockSheet
+import app.bookdock.android.ui.components.HeaderOffset
 import app.bookdock.android.ui.theme.BookdockTheme
 import java.util.Date
-
-// Drag deltas must take effect before nested scroll reports them as consumed.
-internal class HeaderOffset(initial: Float) {
-    var value by mutableFloatStateOf(initial)
-        private set
-    private var animation: AnimationState<Float, *>? = null
-
-    fun snapTo(target: Float) {
-        animation = null
-        value = target
-    }
-
-    suspend fun animateTo(target: Float) {
-        val current = AnimationState(value)
-        animation = current
-        current.animateTo(target, spring(stiffness = Spring.StiffnessMediumLow)) {
-            if (animation === current) this@HeaderOffset.value = value else cancelAnimation()
-        }
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -389,7 +372,6 @@ fun LibraryScreen(
     val searchRevealPx = remember { HeaderOffset(0f) }
 
     val titleCollapseFraction = (titleCollapsePx.value / maxTitleHeightPx).coerceIn(0f, 1f)
-    val largeTitleAlpha = (1f - titleCollapseFraction * 1.6f).coerceIn(0f, 1f)
     val centerTitleAlpha = ((titleCollapseFraction - 0.45f) / 0.55f).coerceIn(0f, 1f)
 
     LaunchedEffect(searchActive, state.viewingTrash) {
@@ -651,14 +633,23 @@ fun LibraryScreen(
             ) {
                 when {
                     !state.catalogInitialized ||
-                        ((if (state.viewingTrash) state.loadingTrash else (state.loadingCatalog && !state.hasCatalogSnapshot) || state.serverSearchLoading) && visibleBooks.isEmpty()) -> {
-                        BookdockDelayedLoading {
-                            Box(modifier = Modifier.fillMaxSize().padding(top = headerHeightDp)) {
-                                LibrarySkeletonGrid(
-                                    gridColumns = state.gridColumns,
-                                    coverDisplayMode = state.coverDisplayMode,
-                                )
+                        ((if (state.viewingTrash) state.loadingTrash && !state.trashResolved else (state.loadingCatalog && !state.hasCatalogSnapshot) || state.serverSearchLoading) && visibleBooks.isEmpty()) -> {
+                        Box(modifier = Modifier.fillMaxSize().padding(top = headerHeightDp)) {
+                            when (effectiveViewMode) {
+                                LibraryViewMode.LIST -> BookdockSkeleton(SkeletonLayout.BOOKS)
+                                LibraryViewMode.GALLERY -> BookdockSkeleton(SkeletonLayout.GALLERY)
+                                else -> BookdockDelayedLoading {
+                                    LibrarySkeletonGrid(
+                                        gridColumns = state.gridColumns,
+                                        coverDisplayMode = state.coverDisplayMode,
+                                    )
+                                }
                             }
+                        }
+                    }
+                    state.viewingTrash && visibleBooks.isEmpty() && state.trashError != null -> {
+                        Box(Modifier.fillMaxSize().padding(top = headerHeightDp)) {
+                            LibraryErrorState(message = state.trashError, onRetry = onRefresh)
                         }
                     }
                     !state.viewingTrash && visibleBooks.isEmpty() && state.libraryLoadError != null -> {
@@ -674,12 +665,13 @@ fun LibraryScreen(
                             if (state.viewingTrash) {
                                 TrashEmptyState()
                             } else {
-                                val isFiltered = state.activeLibrary != null || hasDirectoryChip || state.hasActiveFilters
+                                val isFiltered = state.hasActiveFilters
                                 LibraryEmptyState(
                                     isFiltered = isFiltered,
+                                    searching = state.searchQuery.isNotBlank(),
+                                    scoped = state.activeLibrary != null || hasDirectoryChip,
                                     canImport = canImport,
                                     onClearFilters = {
-                                        if (state.activeLibrary != null) onSelectLibrary(null)
                                         dismissSearch()
                                         onResetFilters()
                                     },
@@ -939,33 +931,17 @@ fun LibraryScreen(
             }
         }
 
-        // Frosted top header floating above the scrolling grid; transparent over Gallery ambient canvas!
-        val restingAlpha = 1f
-        val scrolledAlpha = if (colors.isDark) 0.78f else 0.82f
-        val headerTintAlpha = restingAlpha - (restingAlpha - scrolledAlpha) * titleCollapseFraction
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                .then(
-                    if (effectiveViewMode == LibraryViewMode.GALLERY) {
-                        Modifier
-                    } else {
-                        Modifier.hazeEffect(
-                            state = topBarHazeState,
-                            style = bookdockFrostStyle(tintAlpha = headerTintAlpha),
-                        )
-                    },
-                )
-                .windowInsetsPadding(WindowInsets.statusBars),
-        ) {
-            // Calm, editorial top bar + large title collapsing to centered title (mirrors iOS LibraryView).
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .padding(horizontal = 10.dp),
-            ) {
+        BookdockCollapsingTopBar(
+            title = title,
+            collapseFraction = titleCollapseFraction,
+            contentUnderBar = contentUnderBar,
+            background = colors.canvas,
+            hazeState = topBarHazeState,
+            showLargeTitle = !gallery,
+            frostEnabled = !gallery,
+            dividerAlpha = dividerAlpha,
+            modifier = Modifier.align(Alignment.TopCenter),
+            leading = {
                 Box(modifier = Modifier.align(Alignment.CenterStart)) {
                     if (selectingBooks) {
                         val allSelected = visibleBooks.isNotEmpty() && visibleBooks.all { it.stableId in selectedBookIds }
@@ -991,25 +967,8 @@ fun LibraryScreen(
                         )
                     }
                 }
-
-                if (!gallery) Text(
-                    text = title,
-                    fontSize = 16.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(horizontal = 96.dp)
-                        .alpha(centerTitleAlpha),
-                )
-
-                Row(
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
+            },
+            trailing = {
                     if (selectingBooks) {
                         Text(
                             text = stringResource(R.string.action_done),
@@ -1132,37 +1091,8 @@ fun LibraryScreen(
                             }
                         }
                     }
-                }
-            }
-
-            if (dividerAlpha > 0f) {
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = colors.hairline.copy(alpha = colors.hairline.alpha * dividerAlpha),
-                )
-            }
-
-            if (!gallery) Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(largeTitleHeight)
-                    .clipToBounds(),
-                contentAlignment = Alignment.BottomStart,
-            ) {
-                Text(
-                    text = title,
-                    fontSize = 25.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.3).sp,
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
-                        .alpha(largeTitleAlpha),
-                )
-            }
-
+            },
+            belowLargeTitle = {
             if (!state.viewingTrash && (!gallery || searchActive)) {
                 val revealFraction = (searchRevealPx.value / maxSearchRevealPx).coerceIn(0f, 1f)
                 Box(
@@ -1379,7 +1309,8 @@ fun LibraryScreen(
                     }
                 }
             }
-        }
+            },
+        )
 
         if (selectingBooks) {
             val exportableTargets = remember(selectedBooks, state.isConnected) {
@@ -1656,6 +1587,7 @@ fun LibraryScreen(
             onDeleteShelf = onDeleteShelf,
             onApplyDirectoryChange = onApplyDirectoryChange,
             onReorderDirectory = onReorderDirectory,
+            onShowToast = onShowToast,
             onLoadDiscoverableLibraries = onLoadDiscoverableLibraries,
             onPreviewLibraryInvite = onPreviewLibraryInvite,
             onJoinLibraryByInvite = onJoinLibraryByInvite,
@@ -2354,6 +2286,8 @@ private fun LibrarySkeletonGrid(
 
 @Composable
 private fun LibraryEmptyState(
+    searching: Boolean,
+    scoped: Boolean,
     isFiltered: Boolean,
     canImport: Boolean,
     onClearFilters: () -> Unit,
@@ -2377,14 +2311,18 @@ private fun LibraryEmptyState(
                 modifier = Modifier.size(40.dp),
             )
             Text(
-                text = stringResource(if (isFiltered) R.string.no_matching_books_title else R.string.no_books_title),
+                text = stringResource(if (isFiltered || scoped) R.string.no_matching_books_title else R.string.no_books_title),
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.ink,
                 textAlign = TextAlign.Center,
             )
-            Text(
-                text = stringResource(if (isFiltered) R.string.no_matching_books_subtitle else R.string.no_books_subtitle),
+            if (isFiltered || !scoped) Text(
+                text = stringResource(when {
+                    searching -> R.string.no_matching_books_subtitle
+                    isFiltered -> R.string.no_matching_filter_hint
+                    else -> R.string.no_books_subtitle
+                }),
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 color = colors.inkSecondary,
@@ -2403,7 +2341,7 @@ private fun LibraryEmptyState(
                         fontWeight = FontWeight.Medium,
                     )
                 }
-            } else if (canImport) {
+            } else if (canImport && !scoped) {
                 BookdockPrimaryButton(
                     onClick = onImport,
                     shape = CircleShape,

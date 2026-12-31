@@ -1,5 +1,7 @@
 package app.bookdock.android.ui.archive
 
+import app.bookdock.android.ui.components.BookdockSkeleton
+import app.bookdock.android.ui.components.SkeletonLayout
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -123,7 +125,7 @@ fun ArchiveBooksListScreen(
 ) {
     val colors = BookdockTheme.colors
     val isEnglish = LocalConfiguration.current.locales.get(0)?.language == "en"
-    val accent = ArchiveTheme.chartAccent(colors.isDark)
+    val accent = ArchiveTheme.actionBlue(colors.isDark)
     val query = state.archiveBookQuery
     var showFilterSheet by remember { mutableStateOf(false) }
 
@@ -243,7 +245,7 @@ fun ArchiveBooksListScreen(
             }
         }
 
-        val listError = state.archiveListError ?: state.archiveError
+        val listError = state.archiveListError
         PullToRefreshBox(
             isRefreshing = pulling && state.archiveListLoading,
             onRefresh = { pulling = true; onRefreshQuery() },
@@ -253,7 +255,7 @@ fun ArchiveBooksListScreen(
                 modifier = Modifier.fillMaxSize().nestedScroll(searchScroll),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
             ) {
-                if (!listError.isNullOrBlank()) {
+                if (!listError.isNullOrBlank() && state.archiveListBooks.isEmpty()) {
                     item(key = "archive-list-error") {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -275,8 +277,9 @@ fun ArchiveBooksListScreen(
                             )
                         }
                     }
-                }
-                if (state.archiveListBooks.isEmpty()) {
+                } else if (state.archiveListBooks.isEmpty() && state.archiveListLoading) {
+                    item(key = "archive-list-loading") { BookdockSkeleton(SkeletonLayout.BOOKS) }
+                } else if (state.archiveListBooks.isEmpty()) {
                     item(key = "archive-list-empty") {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
@@ -285,7 +288,7 @@ fun ArchiveBooksListScreen(
                         ) {
                             Text(
                                 text = stringResource(
-                                    if (state.archiveListLoading && listError == null) R.string.loading else R.string.archive_books_empty_search,
+                                    if (query.hasActiveFilters || query.trimmedSearch.isNotEmpty()) R.string.archive_books_empty_search else R.string.archive_empty_home,
                                 ),
                                 fontSize = 14.sp,
                                 color = colors.inkSecondary,
@@ -294,7 +297,7 @@ fun ArchiveBooksListScreen(
                                 Text(
                                     text = stringResource(R.string.archive_clear_filters),
                                     fontSize = 13.5.sp,
-                                    color = accent,
+                                    color = colors.ink,
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier
                                         .clip(CircleShape)
@@ -349,7 +352,7 @@ fun ArchiveBooksListScreen(
                             Text(
                                 text = stringResource(R.string.archive_clear_filters),
                                 fontSize = 13.sp,
-                                color = accent,
+                                color = colors.ink,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier
                                     .clip(CircleShape)
@@ -441,7 +444,7 @@ fun ArchiveBooksListScreen(
                     query.tag?.takeIf { it.isNotBlank() }?.let { tag ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(stringResource(R.string.archive_tag_filter, tag), Modifier.weight(1f), color = colors.ink)
-                            Text(stringResource(R.string.action_clear), Modifier.clickable { onQueryChange(query.copy(tag = null)) }, color = accent)
+                            Text(stringResource(R.string.action_clear), Modifier.clickable { onQueryChange(query.copy(tag = null)) }, color = colors.ink)
                         }
                     }
                 }

@@ -1,5 +1,9 @@
 package app.bookdock.android.ui.interactions
 
+import app.bookdock.android.ui.components.BookdockSkeleton
+import app.bookdock.android.ui.components.SkeletonLayout
+import app.bookdock.android.ui.loadFailureMessage
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,7 +54,6 @@ import app.bookdock.android.model.ReviewDraft
 import app.bookdock.android.model.markdownPlainTextExcerpt
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
-import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
@@ -90,9 +93,11 @@ fun BookReviewSectionView(
     onOpenAllReviews: (InstanceReviewContext) -> Unit,
     onOpenReviewDiscussion: (String) -> Unit,
     onOpenAuthor: (InteractionAuthor) -> Unit,
+    onShowToast: (String) -> Unit,
     onMenuStateChange: (BookReviewMenuState) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val errorContext = LocalContext.current
     val colors = BookdockTheme.colors
     val scope = rememberCoroutineScope()
     val bookKey = book.stableId
@@ -116,11 +121,15 @@ fun BookReviewSectionView(
             },
         )
     }
-    var loading by remember(bookKey) { mutableStateOf(false) }
+    var loading by remember(bookKey, isConnected) { mutableStateOf(isConnected && book is LibraryBookItem.Server && serverContext == null) }
     var errorMessage by remember(bookKey) { mutableStateOf<String?>(null) }
     var editorMode by remember(bookKey) { mutableStateOf<ReviewEditorMode?>(null) }
     var deletingDevice by remember(bookKey) { mutableStateOf(false) }
     var deletingServer by remember(bookKey) { mutableStateOf<InstanceReview?>(null) }
+
+    fun reportActionError(error: Throwable) {
+        onShowToast(errorContext.loadFailureMessage(error, R.string.toc_rule_operation_failed))
+    }
 
     fun reload(force: Boolean = false) {
         errorMessage = null
@@ -144,7 +153,10 @@ fun BookReviewSectionView(
                     }
                     loading = false
                     res.onSuccess { serverContext = it }
-                        .onFailure { errorMessage = it.message }
+                        .onFailure {
+                            if (it is app.bookdock.android.data.server.ServerException && (it.deniesAccess || it.isPermissionOrMissing)) serverContext = null
+                            if (serverContext == null) errorMessage = errorContext.loadFailureMessage(it)
+                        }
                 }
             }
         }
@@ -292,7 +304,8 @@ fun BookReviewSectionView(
                     !ctx.composer.bookVersionId.isNullOrBlank() && own == null
                 val hasReviews = featured != null || (summary?.count ?: 0) > 0
 
-                if (hasReviews || (!hideWhenEmpty && !loading)) {
+                if (loading && ctx == null) BookdockSkeleton(SkeletonLayout.REVIEW)
+                if (hasReviews || (!hideWhenEmpty && !loading && errorMessage == null)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (allVisible.size > 1 && ctx != null) {
                             Row(
@@ -332,23 +345,21 @@ fun BookReviewSectionView(
                             )
                         }
                         Spacer(modifier = Modifier.weight(1f))
-                        if (featured != null && canWriteOwn && ctx != null) {
+                        if (featured != null && canWriteOwn) {
                             val versionId = ctx.composer.bookVersionId
-                            if (versionId != null) {
-                                Text(
-                                    text = stringResource(R.string.review_write),
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = colors.ink,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(colors.surfaceMuted)
-                                        .clickable(role = Role.Button) {
-                                            editorMode = ReviewEditorMode.Server(versionId, ctx.composer, null)
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                                )
-                            }
+                            Text(
+                                text = stringResource(R.string.review_write),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.ink,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceMuted)
+                                    .clickable(role = Role.Button) {
+                                        editorMode = ReviewEditorMode.Server(versionId, ctx.composer, null)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
                         }
                     }
 
@@ -378,7 +389,7 @@ fun BookReviewSectionView(
                                 scope.launch {
                                     toggleServerLike(featured.id, !featured.liked)
                                         .onSuccess { reload(force = true) }
-                                        .onFailure { errorMessage = it.message }
+                                        .onFailure(::reportActionError)
                                 }
                             },
                         )
@@ -456,7 +467,7 @@ fun BookReviewSectionView(
                     deletingDevice = false
                     saveDeviceReview(book.book.id, null, deviceReview)
                         .onSuccess { deviceReview = null }
-                        .onFailure { errorMessage = it.message }
+                        .onFailure(::reportActionError)
                 },
             )
             BookdockMenuDivider()
@@ -480,7 +491,7 @@ fun BookReviewSectionView(
                     scope.launch {
                         deleteServerReview(target.id)
                             .onSuccess { reload(force = true) }
-                            .onFailure { errorMessage = it.message }
+                            .onFailure(::reportActionError)
                     }
                 },
             )

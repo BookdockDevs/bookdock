@@ -1583,7 +1583,7 @@ struct BookMetadataLookupSheet: View {
                     systemImage: searched ? "magnifyingglass" : "sparkles"
                 )
             } description: {
-                Text(bookDockText(searched ? "可以尝试简化书名或切换上方其他刮削源。" : "支持从内置源或已安装的个人刮削源获取书籍详情和封面。"))
+                Text(bookDockText(searched ? "尝试简化书名或切换刮削源" : "支持从内置源或已安装的个人刮削源获取书籍详情和封面。"))
             }
         } else {
             List(results) { item in

@@ -1,5 +1,11 @@
 package app.bookdock.android.ui.reader
 
+import app.bookdock.android.ui.archive.fitMetricWidth
+import androidx.compose.foundation.layout.BoxWithConstraints
+import app.bookdock.android.ui.archive.ArchiveDurationHeroText
+import app.bookdock.android.ui.archive.ArchiveMetricNumberUnit
+import app.bookdock.android.ui.components.BookdockSkeleton
+import app.bookdock.android.ui.components.SkeletonLayout
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,13 +19,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
@@ -41,7 +45,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
@@ -51,7 +54,7 @@ import app.bookdock.android.model.ReaderReadStatus
 import app.bookdock.android.model.ReadingCompletion
 import app.bookdock.android.model.ReadingSession
 import app.bookdock.android.model.epochMillisToIsoDate
-import app.bookdock.android.model.formatArchiveDuration
+import app.bookdock.android.model.archiveWordMetric
 import app.bookdock.android.ui.archive.ArchiveTimeFormMode
 import app.bookdock.android.ui.archive.ArchiveTimeFormSheet
 import app.bookdock.android.ui.archive.BookDatePickerRow
@@ -194,18 +197,7 @@ internal fun ReaderDataSheet(
             }
 
             when {
-                isWaitingFirst -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(
-                            color = colors.inkSecondary,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-                }
+                isWaitingFirst -> BookdockSkeleton(SkeletonLayout.READER_DATA)
 
                 errorMessage != null && detail == null -> {
                     Column(
@@ -275,7 +267,7 @@ internal fun ReaderDataSheet(
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 16.dp)
-                            .padding(top = 4.dp, bottom = 28.dp),
+                            .padding(top = 12.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
                         ReaderDataOverviewCard(
@@ -291,6 +283,7 @@ internal fun ReaderDataSheet(
 
                         BookReadingTimelineSection(
                             sessions = effectiveSessions,
+                            daily = detail?.daily.orEmpty(),
                             completions = effectiveCompletions,
                             canAddTime = canMutate && !mutating,
                             canMutateSessions = canMutate && !mutating,
@@ -470,77 +463,51 @@ private fun ReaderDataOverviewCard(
     english: Boolean,
 ) {
     val colors = BookdockTheme.colors
-    BookdockGroupedCard(shape = BookdockShapeTokens.card) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ReaderCoverageRing(
-                    intervals = intervals,
-                    centerText = progressPercentText,
-                    modifier = Modifier.size(84.dp),
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(colors.surfaceMuted)
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                ) {
-                    Text(
-                        text = statusBadgeLabel,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.inkSecondary,
-                        maxLines = 1,
-                    )
+    val ring = @Composable {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ReaderCoverageRing(intervals, progressPercentText, Modifier.size(84.dp))
+            Text(
+                statusBadgeLabel, Modifier.clip(CircleShape).background(colors.surfaceMuted)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                fontSize = 11.sp, fontWeight = FontWeight.Medium, color = colors.inkSecondary,
+            )
+        }
+    }
+    val metrics = @Composable {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                OverviewMetricCell(stringResource(R.string.reader_data_total_time), Modifier.weight(1f)) {
+                    ArchiveDurationHeroText(totalSeconds, 19.sp, 11.sp)
+                }
+                OverviewMetricCell(stringResource(R.string.reader_data_est_remaining), Modifier.weight(1f)) {
+                    if (remainingSeconds != null) ArchiveDurationHeroText(remainingSeconds, 19.sp, 11.sp)
+                    else MissingMetric()
                 }
             }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    OverviewMetricCell(
-                        label = stringResource(R.string.reader_data_total_time),
-                        value = formatArchiveDuration(totalSeconds, english),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OverviewMetricCell(
-                        label = stringResource(R.string.reader_data_est_remaining),
-                        value = remainingSeconds?.let { formatArchiveDuration(it, english) } ?: "—",
-                        secondary = remainingSeconds == null,
-                        modifier = Modifier.weight(1f),
-                    )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                OverviewMetricCell(stringResource(R.string.reader_data_reading_days), Modifier.weight(1f)) {
+                    ArchiveMetricNumberUnit(readingDays.toString(), stringResource(R.string.reader_data_unit_day), 19.sp, 11.sp)
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    OverviewMetricCell(
-                        label = stringResource(R.string.reader_data_reading_days),
-                        value = "$readingDays",
-                        unit = stringResource(R.string.reader_data_unit_day),
-                        modifier = Modifier.weight(1f),
-                    )
-                    val wordsText = totalWordsRead?.takeIf { it > 0 }?.let { formatReaderWords(it, english) }
-                    OverviewMetricCell(
-                        label = stringResource(R.string.reader_data_words_read),
-                        value = wordsText?.first ?: "—",
-                        unit = wordsText?.second,
-                        secondary = wordsText == null,
-                        modifier = Modifier.weight(1f),
-                    )
+                OverviewMetricCell(stringResource(R.string.reader_data_words_read), Modifier.weight(1f)) {
+                    if (totalWordsRead != null && totalWordsRead > 0) {
+                        val words = archiveWordMetric(totalWordsRead, english)
+                        ArchiveMetricNumberUnit(words.value, words.unit, 19.sp, 11.sp)
+                    } else MissingMetric()
+                }
+            }
+        }
+    }
+    BookdockGroupedCard(shape = BookdockShapeTokens.card, showBorder = false) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(16.dp)) {
+            if (maxWidth < 100.dp + (if (english) 196.dp else 172.dp) * androidx.compose.ui.platform.LocalDensity.current.fontScale) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    ring()
+                    metrics()
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    ring()
+                    Box(Modifier.weight(1f)) { metrics() }
                 }
             }
         }
@@ -548,48 +515,15 @@ private fun ReaderDataOverviewCard(
 }
 
 @Composable
-private fun OverviewMetricCell(
-    label: String,
-    value: String,
-    unit: String? = null,
-    secondary: Boolean = false,
-    modifier: Modifier = Modifier,
-) {
-    val colors = BookdockTheme.colors
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            color = colors.inkSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Text(
-                text = value,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold,
-                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                color = if (secondary) colors.inkSecondary else colors.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.alignByBaseline(),
-            )
-            if (!unit.isNullOrEmpty()) {
-                Text(
-                    text = unit,
-                    fontSize = 11.sp,
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    modifier = Modifier.alignByBaseline(),
-                )
-            }
-        }
+private fun MissingMetric() {
+    Text("—", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = BookdockTheme.colors.inkSecondary)
+}
+
+@Composable
+private fun OverviewMetricCell(label: String, modifier: Modifier, content: @Composable () -> Unit) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, fontSize = 12.sp, lineHeight = 15.sp, color = BookdockTheme.colors.inkSecondary)
+        content()
     }
 }
 
@@ -625,6 +559,8 @@ private fun ReaderCoverageRing(
         }
         Text(
             text = centerText,
+            modifier = Modifier.padding(horizontal = 12.dp).fitMetricWidth(),
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
             color = colors.ink,
@@ -632,16 +568,3 @@ private fun ReaderCoverageRing(
         )
     }
 }
-
-private fun formatReaderWords(words: Int, english: Boolean): Pair<String, String> =
-    if (!english && words >= 10_000) {
-        val wan = words / 10_000.0
-        val text = String.format(java.util.Locale.US, "%.1f", wan).removeSuffix(".0")
-        text to "万字"
-    } else if (english && words >= 1_000) {
-        val k = words / 1_000.0
-        val text = String.format(java.util.Locale.US, "%.1f", k).removeSuffix(".0")
-        "${text}k" to "words"
-    } else {
-        "$words" to if (english) "words" else "字"
-    }

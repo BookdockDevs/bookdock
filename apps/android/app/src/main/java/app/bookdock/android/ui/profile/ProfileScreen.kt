@@ -1,6 +1,11 @@
 package app.bookdock.android.ui.profile
 
-import app.bookdock.android.ui.components.BookdockDelayedLoading
+import app.bookdock.android.model.archiveWordMetric
+import app.bookdock.android.ui.components.BookdockSkeleton
+import app.bookdock.android.ui.components.SkeletonLayout
+import app.bookdock.android.ui.components.BookdockLoadFailure
+import app.bookdock.android.ui.loadFailureMessage
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -63,7 +68,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -72,7 +76,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
-import app.bookdock.android.model.ActivityItem
 import app.bookdock.android.model.ActivityPage
 import app.bookdock.android.model.CoverDisplayMode
 import app.bookdock.android.model.DeviceBookReview
@@ -96,7 +99,6 @@ import app.bookdock.android.ui.interactions.UserAvatarCircle
 import app.bookdock.android.ui.library.BookCoverView
 import app.bookdock.android.ui.reader.formatRelativeIdeaTime
 import app.bookdock.android.ui.theme.BookdockTheme
-import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -140,6 +142,7 @@ fun ProfileScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val errorContext = LocalContext.current
     val colors = BookdockTheme.colors
     val scope = rememberCoroutineScope()
     val english = LocalConfiguration.current.locales.get(0)?.language == "en"
@@ -158,7 +161,8 @@ fun ProfileScreen(
     var activityLoaded by remember(userId) {
         mutableStateOf(userId?.let { peekActivity(it, PersonalActivityFilter.ALL) != null } == true)
     }
-    var activityLoading by remember(userId) { mutableStateOf(false) }
+    var activityError by remember(userId) { mutableStateOf<String?>(null) }
+    var activityRequest by remember(userId) { mutableStateOf(0) }
     var activityLoadingMore by remember(userId) { mutableStateOf(false) }
     var activityFilterMenu by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
@@ -181,10 +185,11 @@ fun ProfileScreen(
 
     fun reloadActivity(targetFilter: PersonalActivityFilter, force: Boolean) {
         val uid = userId ?: return
+        val request = ++activityRequest
+        activityError = null
         scope.launch {
-            if (!activityLoaded) activityLoading = true
             val res = loadActivity(uid, targetFilter, null, force)
-            activityLoading = false
+            if (request != activityRequest || targetFilter != activityFilter) return@launch
             res.onSuccess { page ->
                 if (targetFilter == activityFilter) {
                     activities = page.items
@@ -192,7 +197,13 @@ fun ProfileScreen(
                     activityLoaded = true
                 }
             }.onFailure {
-                if (targetFilter == activityFilter && activities.isEmpty()) it.message?.let(onShowToast)
+                if (it is app.bookdock.android.data.server.ServerException && (it.deniesAccess || it.isPermissionOrMissing)) {
+                    activities = emptyList()
+                    activityNextCursor = null
+                    activityLoaded = false
+                }
+                val message = errorContext.loadFailureMessage(it)
+                if (!activityLoaded) activityError = message else if (force) onShowToast(message)
             }
         }
     }
@@ -220,10 +231,10 @@ fun ProfileScreen(
                         activities = emptyList()
                         activityLoaded = false
                     }
-                    profileError = it.message
-                    if (userInitiated && profile != null) it.message?.let(onShowToast)
+                    val message = errorContext.loadFailureMessage(it)
+                    if (profile == null) profileError = message else if (userInitiated) onShowToast(message)
                 }
-            reloadActivity(activityFilter, force)
+            if (profile != null) reloadActivity(activityFilter, force)
         }
     }
 
@@ -572,13 +583,11 @@ fun ProfileScreen(
                                         }
                                     }
                                     when {
-                                        !activityLoaded && activityLoading -> {
+                                        !activityLoaded -> {
                                             item(key = "activity-loading") {
-                                                BookdockDelayedLoading {
-                                                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
-                                                        CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(22.dp))
-                                                    }
-                                                }
+                                                val error = activityError
+                                                if (error == null) BookdockSkeleton(SkeletonLayout.ACTIVITY)
+                                                else BookdockLoadFailure(error) { reloadActivity(activityFilter, true) }
                                             }
                                         }
                                         activities.isEmpty() -> {
@@ -636,14 +645,8 @@ fun ProfileScreen(
                                 }
                             }
                         }
-                        loadingProfile -> {
-                            item(key = "loading") {
-                                BookdockDelayedLoading {
-                                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                                        CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(26.dp))
-                                    }
-                                }
-                            }
+                        loadingProfile || (profileError == null && initialAuthor == null && userId != null) -> {
+                            item(key = "loading") { BookdockSkeleton(SkeletonLayout.PROFILE) }
                         }
                         profileError != null -> {
                             item(key = "error") {
@@ -752,7 +755,8 @@ private fun ProfileStatsGrid(
         buildStatSegmentsText(durationSegments(summary.totalSeconds, english), colors.ink, colors.inkSecondary)
     }
     val wordsText = remember(summary.totalWordsRead, english) {
-        buildStatSegmentsText(wordsSegments(summary.totalWordsRead, english), colors.ink, colors.inkSecondary)
+        val words = archiveWordMetric(summary.totalWordsRead, english)
+        buildStatSegmentsText(listOf(words.value to true, words.unit.orEmpty() to false), colors.ink, colors.inkSecondary)
     }
     val booksText = remember(summary.totalBooks, english) {
         buildStatSegmentsText(
@@ -900,19 +904,6 @@ private fun durationSegments(seconds: Int, english: Boolean): List<Pair<String, 
         listOf("$minutes" to true, (if (english) "min" else "分钟") to false)
     }
 }
-
-private fun wordsSegments(words: Int, english: Boolean): List<Pair<String, Boolean>> =
-    if (!english && words >= 10_000) {
-        val wan = words / 10_000.0
-        val formatted = String.format(Locale.US, "%.1f", wan).removeSuffix(".0")
-        listOf(formatted to true, "万字" to false)
-    } else if (english && words >= 1_000) {
-        val k = words / 1_000.0
-        val formatted = String.format(Locale.US, "%.1f", k).removeSuffix(".0")
-        listOf("${formatted}k" to true, "words" to false)
-    } else {
-        listOf("$words" to true, (if (english) "words" else "字") to false)
-    }
 
 @Composable
 private fun ProfileStatTile(

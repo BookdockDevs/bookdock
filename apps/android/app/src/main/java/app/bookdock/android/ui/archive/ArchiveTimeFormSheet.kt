@@ -366,7 +366,6 @@ internal fun ArchiveTimeFormSheet(
     }
 
     val scroll = rememberScrollState()
-    val accent = ArchiveTheme.chartAccent(colors.isDark)
     val amber = ArchiveTheme.amberAccent(colors.isDark)
 
     BookdockSheet(
@@ -515,7 +514,7 @@ internal fun ArchiveTimeFormSheet(
                             text = dateValue.toString(),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
-                            color = accent,
+                            color = colors.ink,
                         )
                     }
                     AnimatedVisibility(
@@ -561,7 +560,7 @@ internal fun ArchiveTimeFormSheet(
                                     text = formattedTime,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = accent,
+                                    color = colors.ink,
                                 )
                             }
                         }

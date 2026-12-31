@@ -54,7 +54,8 @@ struct TocRulesSettingsView: View {
         }
         nonmutating set { loaded = (model.server?.account, newValue) }
     }
-    @State private var loading = false
+    @State private var loading = true
+    @State private var readError: String?
     @State private var busy = false
     @State private var editingRule: DisplayRule?
     @State private var creatingNew = false
@@ -85,12 +86,23 @@ struct TocRulesSettingsView: View {
             if model.server?.account != nil {
                 ResourceOrderRetry(orderKey: orderKey, write: orderWriter)
             }
+            if let readError {
+                VStack(spacing: 8) {
+                    Text(readError)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button(bookDockText("重试")) { Task { await loadRules() } }
+                        .buttonStyle(.bordered)
+                }
+                .frame(maxWidth: .infinity)
+            }
             if loading && rules.isEmpty {
                 DelayedLoadingView(active: true) {
                     ProgressView()
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
-            } else if rules.isEmpty {
+            } else if rules.isEmpty && readError == nil {
                 ContentUnavailableView(
                     bookDockText("暂无目录规则"),
                     systemImage: "list.bullet.indent"
@@ -314,10 +326,13 @@ struct TocRulesSettingsView: View {
         let account = server?.account
         let request = UUID()
         loadID = request
+        readError = nil
+        var hasCachedRules = false
         defer { if request == loadID { loading = false } }
         do {
             let device = try ReadingRules.seededDeviceRules()
             let cached = server?.cachedTocRules()
+            hasCachedRules = cached != nil
             if !busy || account == nil { rules = rows(device, cached ?? [], account: account) }
             guard let server, account != nil else { return }
             loading = cached == nil && rules.isEmpty
@@ -326,9 +341,12 @@ struct TocRulesSettingsView: View {
             rules = rows(try ReadingRules.deviceRules(), remote, account: account)
         } catch {
             guard request == loadID, !Task.isCancelled, model.server === server, server?.account == account else { return }
-            if let error = error as? ServerError, error.httpStatus == 403 || error.httpStatus == 404 {
+            guard !BookDockServer.isCancellation(error) else { return }
+            if let failure = error as? ServerError, failure.deniesAccess || failure.httpStatus == 404 {
                 rules.removeAll { $0.account != nil }
+                hasCachedRules = false
             }
+            if !hasCachedRules { readError = BookDockServer.userFacingMessage(for: error) }
         }
     }
 
@@ -805,7 +823,8 @@ struct ReplacementsSettingsView: View {
         }
         nonmutating set { loaded = (model.server?.account, newValue) }
     }
-    @State private var loading = false
+    @State private var loading = true
+    @State private var readError: String?
     @State private var busy = false
     @State private var creatingNew = false
     @State private var editingRule: DisplayRule?
@@ -845,12 +864,23 @@ struct ReplacementsSettingsView: View {
             if model.server?.account != nil {
                 ResourceOrderRetry(orderKey: orderKey, write: orderWriter)
             }
+            if let readError {
+                VStack(spacing: 8) {
+                    Text(readError)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button(bookDockText("重试")) { Task { await loadRules() } }
+                        .buttonStyle(.bordered)
+                }
+                .frame(maxWidth: .infinity)
+            }
             if loading && rules.isEmpty {
                 DelayedLoadingView(active: true) {
                     ProgressView()
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
-            } else if rules.isEmpty {
+            } else if rules.isEmpty && readError == nil {
                 ContentUnavailableView(
                     bookDockText("暂无替换规则"),
                     systemImage: "arrow.left.arrow.right"
@@ -1109,10 +1139,13 @@ struct ReplacementsSettingsView: View {
         let account = server?.account
         let request = UUID()
         loadID = request
+        readError = nil
+        var hasCachedRules = false
         defer { if request == loadID { loading = false } }
         do {
             let device = try ReadingRules.deviceRules()
             let cached = server?.cachedReplacements()
+            hasCachedRules = cached != nil
             if !busy || account == nil { rules = rows(device, cached ?? [], account: account) }
             guard let server, account != nil else { return }
             loading = cached == nil && rules.isEmpty
@@ -1121,9 +1154,12 @@ struct ReplacementsSettingsView: View {
             rules = rows(try ReadingRules.deviceRules(), remote, account: account)
         } catch {
             guard request == loadID, !Task.isCancelled, model.server === server, server?.account == account else { return }
-            if let error = error as? ServerError, error.httpStatus == 403 || error.httpStatus == 404 {
+            guard !BookDockServer.isCancellation(error) else { return }
+            if let failure = error as? ServerError, failure.deniesAccess || failure.httpStatus == 404 {
                 rules.removeAll { $0.account != nil }
+                hasCachedRules = false
             }
+            if !hasCachedRules { readError = BookDockServer.userFacingMessage(for: error) }
         }
     }
 

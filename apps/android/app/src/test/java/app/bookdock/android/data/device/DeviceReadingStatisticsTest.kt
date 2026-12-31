@@ -84,6 +84,8 @@ class DeviceReadingStatisticsTest {
         assertEquals(setOf("device:b1"), snap.daily.single { it.date == today.toString() }.finishedBookIds)
         assertEquals(listOf("Fiction / Sci-Fi"), snap.byCategory.map { it.label })
         assertEquals(setOf("Classic", "Hugo"), snap.byTag.map { it.name }.toSet())
+        assertEquals(1, snap.byCategory.single().bookCount)
+        assertEquals(listOf(1, 1), snap.byTag.map { it.bookCount })
     }
 
     @Test

@@ -1,5 +1,6 @@
 package app.bookdock.android.ui.library
 
+import app.bookdock.android.model.archiveWordMetric
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -130,7 +131,6 @@ import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -381,25 +381,8 @@ fun BookDetailScreen(
             )
         }
         if (wordCount != null && wordCount > 0) {
-            if (wordCount >= 10_000) {
-                val wan = remember(wordCount, locale) {
-                    NumberFormat.getNumberInstance(locale).apply {
-                        isGroupingUsed = false
-                        maximumFractionDigits = 1
-                        roundingMode = java.math.RoundingMode.HALF_UP
-                    }.format(wordCount / 10_000.0)
-                }
-                add(DetailMetric("words", stringResource(R.string.detail_metric_words), wan, stringResource(R.string.detail_metric_ten_thousand_words)))
-            } else {
-                add(
-                    DetailMetric(
-                        id = "words",
-                        label = stringResource(R.string.detail_metric_words),
-                        primary = wordCount.toString(),
-                        secondary = stringResource(R.string.detail_metric_word_unit),
-                    ),
-                )
-            }
+            val words = archiveWordMetric(wordCount, locale.language == "en")
+            add(DetailMetric("words", stringResource(R.string.detail_metric_words), words.value, words.unit))
         }
         if (language != null) {
             add(

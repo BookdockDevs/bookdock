@@ -162,7 +162,7 @@ fun ArchiveLocatorSheet(
         errorMessage = null
     }
 
-    val accent = ArchiveTheme.chartAccent(colors.isDark)
+    val accent = ArchiveTheme.actionBlue(colors.isDark)
     BookdockSheet(onDismissRequest = { if (!mounting) onDismiss() }) {
         AnimatedContent(
             targetState = selectedTarget,

@@ -81,11 +81,7 @@ struct ArchiveStatsDetailView: View {
             switch self {
             case .time: return formatArchiveDuration(Int((value * 60).rounded()))
             case .words:
-                let words = Int(value.rounded())
-                if words >= 10_000 {
-                    return "\(formatWordCountInTenThousands(words))\(bookDockText("万字"))"
-                }
-                return "\(words.formatted())\(bookDockText("字"))"
+                return wordCountMetric(Int(value.rounded())).text
             case .days: return bookDockText("\(Int(value.rounded())) 天")
             case .finished: return bookDockText("\(Int(value.rounded())) 本")
             }
@@ -119,9 +115,10 @@ struct ArchiveStatsDetailView: View {
     @State private var snapshot: ArchiveStatsSnapshot?
     @State private var loadedScopeKey: String?
     @State private var daySnapshot: ArchiveStatsSnapshot?
+    @State private var dayFailure: (day: String, message: String)?
+    @State private var dayRetry = 0
     @State private var loadedDayKey: String?
     @State private var cachedYearlyDaily: [BookDockServer.ReadingDailyItem] = []
-    @State private var loading = false
     @State private var errorMessage: String?
     @State private var selectedTrendKey: String?
     @State private var trendMetric: TrendMetric = .time
@@ -313,7 +310,7 @@ struct ArchiveStatsDetailView: View {
             VStack(alignment: .leading, spacing: 22) {
                 periodControlSection
 
-                if loading && resolvedSnapshot == nil {
+                if errorMessage == nil && resolvedSnapshot == nil {
                     DelayedLoadingView(active: true) {
                         statsLoadingPlaceholder
                     }
@@ -332,13 +329,30 @@ struct ArchiveStatsDetailView: View {
                     .padding(.vertical, 36)
                 } else {
                     trendChartCard
-                    metricsGridCard
-                    if period == .year || period == .all { heatmapCard }
-                    hourlyDistributionCard
-                    if !detailSnapshot.byCategory.isEmpty || !detailSnapshot.byTag.isEmpty {
-                        taxonomyCard
+                    if let day = selectedDay, !isPreview, (loadedDayKey != day || daySnapshot == nil) {
+                        if let failure = dayFailure, failure.day == day {
+                            VStack(spacing: 10) {
+                                Text(failure.message)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                Button(bookDockText("重试")) { dayRetry += 1 }
+                            }
+                            .frame(maxWidth: .infinity)
+                        } else {
+                            DelayedLoadingView(active: true) {
+                                SkeletonBlock(height: 110, cornerRadius: 16)
+                                    .skeletonPlaceholder()
+                            }
+                        }
+                    } else {
+                        metricsGridCard
+                        if period == .year || period == .all { heatmapCard }
+                        hourlyDistributionCard
+                        if hasCategories || hasTags {
+                            taxonomyCard
+                        }
+                        if !detailSnapshot.byBook.isEmpty { topBooksCard }
                     }
-                    if !detailSnapshot.byBook.isEmpty { topBooksCard }
                 }
             }
             .padding(.horizontal, 20)
@@ -408,7 +422,11 @@ struct ArchiveStatsDetailView: View {
         .task(id: "\(period.rawValue)-\(periodOffset)-\(model.appPreferences.archiveSummaryComparison)") {
             await loadComparison()
         }
-        .task(id: selectedDay) {
+        .onChange(of: period) { _, _ in selectedTaxonomyID = nil }
+        .onChange(of: periodOffset) { _, _ in selectedTaxonomyID = nil }
+        .onChange(of: selectedDay) { _, _ in selectedTaxonomyID = nil }
+        .task(id: "\(selectedDay ?? "")-\(dayRetry)") {
+            dayFailure = nil
             guard !isPreview else { return }
             guard let day = selectedDay else {
                 daySnapshot = nil
@@ -594,6 +612,20 @@ struct ArchiveStatsDetailView: View {
         }
     }
 
+    private var trendEmptyMessage: String? {
+        let finished = effectiveSnapshot.summary?.scope?.finishedBooks ?? 0
+        if effectiveSnapshot.daily.isEmpty && scopedTotalSeconds == 0 && finished == 0 {
+            return bookDockText("当前周期暂无阅读记录")
+        }
+        if trendMetric == .finished && finished == 0 && effectiveSnapshot.daily.allSatisfy({ $0.finishedBookIds?.isEmpty ?? true }) {
+            return bookDockText("当前周期暂无完读书籍")
+        }
+        if trendMetric == .words && !effectiveSnapshot.daily.contains(where: { $0.totalWordsRead != nil }) {
+            return bookDockText("暂无可用的字数统计")
+        }
+        return nil
+    }
+
     private var trendChartCard: some View {
         let buckets = trendBuckets
         let rawMax = max(1, buckets.compactMap(\.value).max() ?? 0)
@@ -619,10 +651,6 @@ struct ArchiveStatsDetailView: View {
                 Spacer()
 
                 HStack(spacing: 8) {
-                    if loading {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
                     if selectedTrendKey != nil {
                         Button {
                             withAnimation(.easeInOut(duration: 0.16)) {
@@ -661,8 +689,8 @@ struct ArchiveStatsDetailView: View {
                 }
             }
 
-            if buckets.allSatisfy({ ($0.value ?? 0) == 0 }) {
-                Text(bookDockText("当前周期暂无阅读记录"))
+            if let trendEmptyMessage {
+                Text(trendEmptyMessage)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity)
@@ -1223,29 +1251,36 @@ struct ArchiveStatsDetailView: View {
         return bookDockText("\(m)分")
     }
 
+    private func toggleTaxonomy(_ id: String?) {
+        withAnimation(.easeInOut(duration: 0.16)) {
+            selectedTaxonomyID = selectedTaxonomyID == id ? nil : id
+        }
+    }
+
+    private var hasCategories: Bool { detailSnapshot.byCategory.contains { $0.durationSeconds > 0 } }
+    private var hasTags: Bool { detailSnapshot.byTag.contains { $0.durationSeconds > 0 } }
+
     private var taxonomyCard: some View {
-        let showPicker = !detailSnapshot.byCategory.isEmpty && !detailSnapshot.byTag.isEmpty
-        let effectiveMode: TaxonomyMode = {
-            if taxonomyMode == .category && detailSnapshot.byCategory.isEmpty { return .tag }
-            if taxonomyMode == .tag && detailSnapshot.byTag.isEmpty { return .category }
-            return taxonomyMode
-        }()
+        let showPicker = hasCategories && hasTags
+        let effectiveMode: TaxonomyMode = showPicker ? taxonomyMode : (hasCategories ? .category : .tag)
 
         let rows: [(id: String, name: String, seconds: Int, bookCount: Int?)] = {
             if effectiveMode == .category {
                 return detailSnapshot.byCategory
+                    .filter { $0.durationSeconds > 0 }
                     .sorted { $0.durationSeconds > $1.durationSeconds }
                     .prefix(5)
                     .map { item in
                         let title = item.categoryPath?.joined(separator: " / ") ?? item.name ?? bookDockText("未分类")
-                        return (item.id, title, item.durationSeconds, item.bookCount)
+                        return ("category:" + item.id, title, item.durationSeconds, item.bookCount)
                     }
             } else {
                 return detailSnapshot.byTag
+                    .filter { $0.durationSeconds > 0 }
                     .sorted { $0.durationSeconds > $1.durationSeconds }
                     .prefix(5)
                     .map { item in
-                        (item.id, item.name, item.durationSeconds, item.bookCount)
+                        ("tag:" + item.id, item.name, item.durationSeconds, item.bookCount)
                     }
             }
         }()
@@ -1273,9 +1308,6 @@ struct ArchiveStatsDetailView: View {
                     }
                     .pickerStyle(.segmented)
                     .frame(width: 112)
-                    .onChange(of: taxonomyMode) { _, _ in
-                        selectedTaxonomyID = nil
-                    }
                 }
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
@@ -1295,7 +1327,7 @@ struct ArchiveStatsDetailView: View {
             if taxonomyChartStyle == .donut {
                 Chart(Array(rows.enumerated()), id: \.element.id) { index, row in
                     let isSelected = selectedTaxonomyID == row.id
-                    let isDimmed = selectedTaxonomyID != nil && !isSelected
+                    let isDimmed = selectedRow != nil && !isSelected
                     SectorMark(
                         angle: .value("Duration", row.seconds),
                         innerRadius: .ratio(0.62),
@@ -1318,11 +1350,7 @@ struct ArchiveStatsDetailView: View {
                                 let radius = min(size.width, size.height) / 2
                                 let distance = hypot(dx, dy)
                                 guard radius > 0, distance <= radius, distance >= radius * 0.62 else {
-                                    if selectedTaxonomyID != nil {
-                                        withAnimation(.easeInOut(duration: 0.16)) {
-                                            selectedTaxonomyID = nil
-                                        }
-                                    }
+                                    toggleTaxonomy(nil)
                                     return
                                 }
                                 var radians = atan2(dx, -dy)
@@ -1332,9 +1360,7 @@ struct ArchiveStatsDetailView: View {
                                 for row in rows {
                                     cumulative += Double(row.seconds)
                                     if target <= cumulative {
-                                        withAnimation(.easeInOut(duration: 0.16)) {
-                                            selectedTaxonomyID = selectedTaxonomyID == row.id ? nil : row.id
-                                        }
+                                        toggleTaxonomy(row.id)
                                         break
                                     }
                                 }
@@ -1375,24 +1401,31 @@ struct ArchiveStatsDetailView: View {
                     HStack(spacing: gap) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                             let fraction = CGFloat(row.seconds) / CGFloat(totalRowSeconds)
-                            let isDimmed = selectedTaxonomyID != nil && selectedTaxonomyID != row.id
-                            Rectangle()
-                                .fill(segmentPalette[index % segmentPalette.count].opacity(isDimmed ? 0.28 : 0.92))
-                                .frame(width: max(4, usableWidth * fraction))
+                            let isSelected = selectedTaxonomyID == row.id
+                            let isDimmed = selectedRow != nil && !isSelected
+                            Button {
+                                toggleTaxonomy(row.id)
+                            } label: {
+                                Capsule()
+                                    .fill(segmentPalette[index % segmentPalette.count].opacity(isDimmed ? 0.28 : 0.92))
+                                    .frame(height: 10)
+                                    .frame(width: usableWidth * fraction, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Text(row.name))
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
-                    .clipShape(Capsule())
                 }
-                .frame(height: 10)
+                .frame(height: 32)
             }
 
             VStack(spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     let isSelected = selectedTaxonomyID == row.id
                     Button {
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            selectedTaxonomyID = isSelected ? nil : row.id
-                        }
+                        toggleTaxonomy(row.id)
                     } label: {
                         HStack(spacing: 10) {
                             Circle()
@@ -1416,7 +1449,8 @@ struct ArchiveStatsDetailView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .opacity(selectedTaxonomyID == nil || isSelected ? 1 : 0.45)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .opacity(selectedRow == nil || isSelected ? 1 : 0.45)
 
                     if index < rows.count - 1 {
                         Divider()
@@ -1426,15 +1460,13 @@ struct ArchiveStatsDetailView: View {
             }
         }
         .padding(18)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if selectedTaxonomyID != nil {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    selectedTaxonomyID = nil
-                }
-            }
+        .background {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+                .onTapGesture { toggleTaxonomy(nil) }
         }
+        .onChange(of: effectiveMode) { _, _ in selectedTaxonomyID = nil }
+        .onChange(of: rows.map { $0.id }) { _, _ in selectedTaxonomyID = nil }
     }
 
     private var topBooksCard: some View {
@@ -1669,9 +1701,7 @@ struct ArchiveStatsDetailView: View {
                 cachedYearlyDaily = cached.yearlyDaily
             }
         }
-        loading = true
         errorMessage = nil
-        defer { loading = false }
         do {
             let loaded = try await model.loadArchiveStats(from: range.from, to: range.to, includeYearlyHeatmap: includeYearly, force: force)
             guard !Task.isCancelled else { return }
@@ -1690,12 +1720,12 @@ struct ArchiveStatsDetailView: View {
     private func loadDayStats(day: String) async {
         do {
             let loaded = try await model.loadArchiveStats(from: day, to: day, includeYearlyHeatmap: false)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, selectedDay == day else { return }
             daySnapshot = loaded
             loadedDayKey = day
         } catch {
-            if !Task.isCancelled && !BookDockServer.isCancellation(error) {
-                errorMessage = BookDockServer.userFacingMessage(for: error)
+            if !Task.isCancelled && selectedDay == day && !BookDockServer.isCancellation(error) {
+                dayFailure = (day, BookDockServer.userFacingMessage(for: error))
             }
         }
     }

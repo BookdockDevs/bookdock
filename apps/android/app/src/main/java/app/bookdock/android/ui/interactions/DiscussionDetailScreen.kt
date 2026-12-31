@@ -1,5 +1,8 @@
 package app.bookdock.android.ui.interactions
 
+import app.bookdock.android.ui.components.BookdockSkeleton
+import app.bookdock.android.ui.components.SkeletonLayout
+import app.bookdock.android.ui.loadFailureMessage
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
@@ -158,6 +161,14 @@ fun DiscussionDetailScreen(
     val copiedMsg = stringResource(R.string.copied_to_clipboard)
     val loadFailedFallback = stringResource(R.string.review_load_failed)
 
+    fun handleReadError(error: Throwable) {
+        if (error is app.bookdock.android.data.server.ServerException && (error.deniesAccess || error.isPermissionOrMissing)) {
+            reviewData = null
+            ideaData = null
+        }
+        if (reviewData == null && ideaData == null) errorMessage = context.loadFailureMessage(error)
+    }
+
     fun reload(force: Boolean = true) {
         scope.launch {
             if (reviewData == null && ideaData == null) loading = true
@@ -166,12 +177,12 @@ fun DiscussionDetailScreen(
                 is DiscussionTarget.Review -> {
                     val res = loadReviewDiscussion(target.id)
                     res.onSuccess { reviewData = it }
-                        .onFailure { errorMessage = it.message ?: loadFailedFallback }
+                        .onFailure(::handleReadError)
                 }
                 is DiscussionTarget.Idea -> {
                     val res = loadIdeaDiscussion(target.id, target.revisionId)
                     res.onSuccess { ideaData = it }
-                        .onFailure { errorMessage = it.message ?: loadFailedFallback }
+                        .onFailure(::handleReadError)
                 }
             }
             loading = false
@@ -305,11 +316,7 @@ fun DiscussionDetailScreen(
         }
 
         when {
-            loading && reviewData == null && ideaData == null -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(26.dp))
-                }
-            }
+            loading && reviewData == null && ideaData == null -> BookdockSkeleton(SkeletonLayout.DISCUSSION)
             errorMessage != null && reviewData == null && ideaData == null -> {
                 Column(
                     modifier = Modifier.fillMaxSize().padding(28.dp),

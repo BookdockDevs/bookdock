@@ -105,8 +105,6 @@ object DeviceReadingStatistics {
         val datesByBook = mutableMapOf<String, MutableMap<String, Int>>()
         val byBookMap = mutableMapOf<String, Int>()
         val latestSessionByBook = mutableMapOf<String, Long>()
-        val byCategoryMap = mutableMapOf<String, Int>()
-        val byTagMap = mutableMapOf<String, Int>()
         val rangeBookIds = mutableSetOf<String>()
 
         var totalSeconds = 0
@@ -121,10 +119,6 @@ object DeviceReadingStatistics {
             if (session.bookId !in bookById) continue
             val sessionClock = session.endedAt ?: session.startedAt ?: session.createdAtMs
             latestSessionByBook[session.bookId] = maxOf(latestSessionByBook[session.bookId] ?: 0L, sessionClock)
-            val membership = memberships[session.bookId]
-            val categoryLabel = membership?.categoryPath?.takeIf { it.isNotEmpty() }?.joinToString(" / ")
-            val tags = membership?.tags.orEmpty()
-
             for (bucket in session.buckets()) {
                 val secs = bucket.durationSeconds
                 if (secs <= 0) continue
@@ -148,12 +142,6 @@ object DeviceReadingStatistics {
                     dates[bucket.date] = (dates[bucket.date] ?: 0) + secs
                     byBookMap[session.bookId] = (byBookMap[session.bookId] ?: 0) + secs
                     rangeBookIds.add(session.bookId)
-                    if (categoryLabel != null) {
-                        byCategoryMap[categoryLabel] = (byCategoryMap[categoryLabel] ?: 0) + secs
-                    }
-                    for (tag in tags.distinct()) {
-                        byTagMap[tag] = (byTagMap[tag] ?: 0) + secs
-                    }
                 }
             }
         }
@@ -240,12 +228,16 @@ object DeviceReadingStatistics {
                 )
             }
             .sortedWith(compareByDescending<ArchiveBookStat> { it.durationSeconds }.thenByDescending { it.totalNotes }.thenBy { it.bookId })
-        val byCategory = byCategoryMap.entries
-            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
-            .map { ArchiveCategoryStat(it.key, it.value) }
-        val byTag = byTagMap.entries
-            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
-            .map { ArchiveTagStat(it.key, it.value) }
+        // Aggregate after bucketing so multiple sessions from one book only count once.
+        val byCategory = byBookMap.entries.groupBy { memberships[it.key]?.categoryPath?.joinToString(" / ").orEmpty() }
+            .filterKeys { it.isNotBlank() }
+            .map { (label, books) -> ArchiveCategoryStat(label, books.sumOf { it.value }, books.size) }
+            .sortedWith(compareByDescending<ArchiveCategoryStat> { it.durationSeconds }.thenBy { it.label })
+        val byTag = byBookMap.flatMap { (id, seconds) ->
+            memberships[id]?.tags.orEmpty().distinct().map { it to seconds }
+        }.groupBy({ it.first }, { it.second })
+            .map { (name, durations) -> ArchiveTagStat(name, durations.sum(), durations.size) }
+            .sortedWith(compareByDescending<ArchiveTagStat> { it.durationSeconds }.thenBy { it.name })
 
         return ArchiveStatsSnapshot(
             range = range,

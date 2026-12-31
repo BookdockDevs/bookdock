@@ -42,11 +42,7 @@ struct BookDailyTrendCard: View {
             case .time: return formatArchiveDuration(Int((value * 60).rounded()))
             case .progress: return (value / 100).formatted(.percent.precision(.fractionLength(0...1)))
             case .words:
-                let words = Int(value.rounded())
-                if words >= 10_000 {
-                    return "\(formatWordCountInTenThousands(words))\(bookDockText("万字"))"
-                }
-                return "\(words.formatted())\(bookDockText("字"))"
+                return wordCountMetric(Int(value.rounded())).text
             }
         }
     }

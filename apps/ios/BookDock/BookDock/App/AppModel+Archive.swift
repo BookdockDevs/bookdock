@@ -410,8 +410,9 @@ extension AppModel {
             recentDailyReading = currentLocal
         }
         archiveOfflineFallback = offline && !accessDenied
-        archiveLoadError = loadFailure.map { BookDockServer.userFacingMessage(for: $0) }
-        if userInitiated, let failure = loadFailure ?? transportFailure {
+        archiveLoadError = (loadFailure ?? transportFailure).map { BookDockServer.userFacingMessage(for: $0) }
+        if userInitiated, (archiveHasSnapshot && !accessDenied || !archiveBooks.isEmpty || (readingSummary?.totalSeconds ?? 0) > 0),
+           let failure = loadFailure ?? transportFailure {
             showError(failure)
         }
         if let fetchedPreferences = await preferences, isCurrent() {

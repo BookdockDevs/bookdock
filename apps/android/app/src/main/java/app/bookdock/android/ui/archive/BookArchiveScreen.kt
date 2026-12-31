@@ -1,5 +1,7 @@
 package app.bookdock.android.ui.archive
 
+import app.bookdock.android.ui.components.BookdockSkeleton
+import app.bookdock.android.ui.components.SkeletonLayout
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -106,6 +108,7 @@ internal fun BookArchiveScreen(
     detail: BookArchiveDetail?,
     loading: Boolean,
     errorMessage: String?,
+    active: Boolean,
     onLoad: () -> Unit,
     onReloadDetail: () -> Unit,
     onAddTime: suspend (input: ArchiveTimeInput, requestId: String) -> Result<Unit>,
@@ -160,8 +163,8 @@ internal fun BookArchiveScreen(
     val jumpUnavailableMsg = stringResource(R.string.notes_jump_unavailable)
     val copiedMsg = stringResource(R.string.copied_to_clipboard)
 
-    LaunchedEffect(target) {
-        onLoad()
+    LaunchedEffect(active, target) {
+        if (active) onLoad()
     }
 
     var collapsed by remember(target.stableId, segment) { mutableFloatStateOf(0f) }
@@ -295,7 +298,7 @@ internal fun BookArchiveScreen(
             }
             Row(Modifier.padding(horizontal = 20.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp))
                 .background(colors.surface).padding(14.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(Modifier.weight(1f).then(if (onDetail != null) Modifier.clickable(onClick = onDetail) else Modifier),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     cover(stat, libraryBook, Modifier.width(50.dp))
@@ -312,14 +315,22 @@ internal fun BookArchiveScreen(
                                     fontWeight = FontWeight.Medium, color = colors.inkSecondary)
                             }
                             val count = detail?.completions?.size ?: 0
-                            if (count > 1) Text(stringResource(R.string.archive_finished_count, count),
-                                fontSize = 11.sp, color = colors.inkSecondary, maxLines = 1)
-                            else if (stat.imported) Text(stringResource(R.string.archive_imported), fontSize = 11.sp, color = colors.inkSecondary)
+                            if (count > 1) Box(
+                                Modifier.clip(CircleShape).background(colors.groupedCanvas).padding(horizontal = 7.dp, vertical = 3.dp),
+                            ) {
+                                Text(stringResource(R.string.archive_finished_count, count),
+                                    fontSize = 11.sp, fontWeight = FontWeight.Medium, color = colors.inkSecondary, maxLines = 1)
+                            } else if (stat.imported) Box(
+                                Modifier.clip(CircleShape).background(colors.groupedCanvas).padding(horizontal = 7.dp, vertical = 3.dp),
+                            ) {
+                                Text(stringResource(R.string.archive_imported),
+                                    fontSize = 11.sp, fontWeight = FontWeight.Medium, color = colors.inkTertiary, maxLines = 1)
+                            }
                         }
                     }
                 }
-                if (libraryBook != null) Text(stringResource(R.string.archive_read), color = accent, fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold, modifier = Modifier.clip(CircleShape).background(accent.copy(alpha = .12f))
+                if (libraryBook != null) Text(stringResource(R.string.archive_read), color = colors.ink, fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold, modifier = Modifier.clip(CircleShape).background(colors.ink.copy(alpha = .12f))
                         .clickable(role = Role.Button, onClick = onRead).padding(horizontal = 14.dp, vertical = 7.dp))
             }
             BookdockSegmentedControl(
@@ -334,7 +345,7 @@ internal fun BookArchiveScreen(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     notesLoading && marks.isEmpty() && reviews.isEmpty() -> {
-                        Box(Modifier.padding(horizontal = 20.dp)) { ArchivePlaceholders() }
+                        BookdockSkeleton(SkeletonLayout.NOTES, Modifier.padding(horizontal = 20.dp))
                     }
                     notesError != null -> {
                         Column(

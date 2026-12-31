@@ -58,10 +58,30 @@ struct ArchiveView: View {
         }
     }
 
+    private var coldFailure: String? {
+        guard !model.archiveHasSnapshot, model.archiveBooks.isEmpty,
+              (model.readingSummary?.totalSeconds ?? 0) == 0 else { return nil }
+        return model.archiveLoadError
+    }
+
     private var archiveScrollContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                ForEach(visibleModules) { module in
+                if let coldFailure {
+                    VStack(spacing: 10) {
+                        Text(coldFailure)
+                            .foregroundStyle(.secondary)
+                            .font(.subheadline)
+                            .multilineTextAlignment(.center)
+                        Button(bookDockText("重试")) {
+                            Task { await model.refreshArchive() }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                }
+                ForEach(visibleModules.filter { coldFailure == nil || $0 == .readingNow }) { module in
                     switch module {
                     case .goals:
                         ArchiveGoalsCard(
@@ -283,7 +303,7 @@ struct ArchiveView: View {
         let footerTrailing: String = {
             var parts: [String] = []
             if totalWords >= 10_000 {
-                parts.append("\(formatWordCountInTenThousands(totalWords))\(bookDockText("万字"))")
+                parts.append(wordCountMetric(totalWords).text)
             }
             if notesCount > 0 {
                 parts.append(bookDockText("\(notesCount) 条笔记"))
@@ -2272,6 +2292,12 @@ private struct ImportBookCoverThumbnail: View {
 #if DEBUG
 #Preview("档案首页") {
     ArchiveView(model: .preview(), isPreview: true)
+}
+
+#Preview("档案首页 · 首次加载失败") {
+    let model = AppModel.preview(empty: true)
+    model.archiveLoadError = bookDockText("网络连接异常，请检查网络后重试。")
+    return ArchiveView(model: model, isPreview: true)
 }
 
 #Preview("档案首页 · 未设置阅读目标") {

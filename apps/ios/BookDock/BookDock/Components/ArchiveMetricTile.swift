@@ -77,20 +77,12 @@ struct ArchiveWordMetricHero: View {
     var unitSize: CGFloat = 12
 
     var body: some View {
-        if words >= 10_000 {
-            ArchiveMetricNumberUnit(
-                number: formatWordCountInTenThousands(words),
-                unit: bookDockText("万字"),
-                numberSize: numberSize,
-                unitSize: unitSize
-            )
-        } else {
-            ArchiveMetricNumberUnit(
-                number: words.formatted(),
-                unit: bookDockText("字"),
-                numberSize: numberSize,
-                unitSize: unitSize
-            )
-        }
+        let metric = wordCountMetric(words)
+        ArchiveMetricNumberUnit(
+            number: metric.number,
+            unit: metric.unit,
+            numberSize: numberSize,
+            unitSize: unitSize
+        )
     }
 }

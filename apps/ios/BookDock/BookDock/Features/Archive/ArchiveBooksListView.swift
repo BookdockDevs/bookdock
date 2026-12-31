@@ -24,6 +24,10 @@ struct ArchiveBooksListView: View {
         _query = State(initialValue: ArchiveBookQuery(scope: scope))
         if !isPreview && !scope.isBounded && !model.archiveBooks.isEmpty {
             _entries = State(initialValue: model.archiveBooks)
+            _loadedRequest = State(initialValue: Request(
+                query: ArchiveBookQuery(scope: scope), account: model.server?.account,
+                archiveRevision: model.archiveRevision, retry: 0
+            ))
         }
     }
 
@@ -42,11 +46,12 @@ struct ArchiveBooksListView: View {
                     (query.trimmedSearch.isEmpty || $0.title.localizedCaseInsensitiveContains(query.trimmedSearch))
             }.sorted(by: query.precedes)
         }
+        if let loadedRequest, loadedRequest.account != request.account || loadedRequest.query != query { return [] }
         return entries
     }
 
     private var isInitialLoading: Bool {
-        !isPreview && loadedRequest == nil && entries.isEmpty
+        !isPreview && loadedRequest != request && displayedEntries.isEmpty
     }
 
     var body: some View {
@@ -82,7 +87,7 @@ struct ArchiveBooksListView: View {
                         .padding(.top, 40)
                     } else if visible.isEmpty {
                         ContentUnavailableView {
-                            Label(bookDockText("未找到匹配的档案"), systemImage: "text.book.closed")
+                            Label(bookDockText(hasActiveFilters || !query.trimmedSearch.isEmpty || query.scope.isBounded ? "未找到匹配的档案" : "暂无阅读记录"), systemImage: "text.book.closed")
                         }
                         .padding(.top, 40)
                     } else {
@@ -150,11 +155,14 @@ struct ArchiveBooksListView: View {
             errorMessage = nil
         } catch {
             guard !Task.isCancelled, request == active, !BookDockServer.isCancellation(error) else { return }
-            if entries.isEmpty {
+            let denied = (error as? ServerError)?.deniesAccess == true
+            let hasSnapshot = !denied && loadedRequest?.account == active.account
+                && loadedRequest?.query == active.query && errorMessage == nil
+            if denied || displayedEntries.isEmpty {
                 entries = local.sorted(by: active.query.precedes)
             }
-            errorMessage = BookDockServer.userFacingMessage(for: error)
-            if userInitiated, !displayedEntries.isEmpty {
+            errorMessage = hasSnapshot ? nil : BookDockServer.userFacingMessage(for: error)
+            if userInitiated, hasSnapshot || !entries.isEmpty {
                 model.showError(error)
             }
         }

@@ -50,31 +50,27 @@ fun bookLongestStreak(daily: List<ArchiveDailyPoint>): Int {
 
 private fun bookWordsCard(words: Int?, english: Boolean): ArchiveCardContent {
     if (words == null || words <= 0) return ArchiveCardContent("—")
-    return when {
-        !english && words >= 10_000 -> ArchiveCardContent(formatWordCountInTenThousands(words), "万字")
-        !english -> ArchiveCardContent(words.toString(), "字")
-        else -> ArchiveCardContent(formatArchiveWordsLong(words, true))
-    }
+    return archiveWordMetric(words, english)
 }
 
 fun bookSummaryCardContent(
     card: BookSummaryCard,
     detail: BookArchiveDetail,
     english: Boolean,
-): ArchiveCardContent {
+): ArchiveMetricContent {
     val totalSeconds = detail.totalSeconds
     val days = detail.readingDays
     return when (card) {
-        BookSummaryCard.DURATION -> ArchiveCardContent(formatArchiveDuration(totalSeconds, english))
+        BookSummaryCard.DURATION -> ArchiveDurationContent(totalSeconds)
         BookSummaryCard.DAYS -> ArchiveCardContent(days.toString(), if (english) "d" else "天")
         BookSummaryCard.AVERAGE -> if (days > 0) {
-            ArchiveCardContent(formatArchiveDuration(totalSeconds / days, english))
+            ArchiveDurationContent(totalSeconds / days)
         } else {
             ArchiveCardContent("—")
         }
         BookSummaryCard.PEAK -> {
             val best = detail.daily.filter { it.durationSeconds > 0 }.maxOfOrNull { it.durationSeconds }
-            if (best != null) ArchiveCardContent(formatArchiveDuration(best, english)) else ArchiveCardContent("—")
+            if (best != null) ArchiveDurationContent(best) else ArchiveCardContent("—")
         }
         BookSummaryCard.WORDS -> bookWordsCard(detail.totalWordsRead, english)
         BookSummaryCard.STREAK -> ArchiveCardContent(
@@ -83,7 +79,7 @@ fun bookSummaryCardContent(
         )
         BookSummaryCard.REMAINING -> {
             val rem = detail.remainingSeconds?.takeIf { it > 0 }
-            if (rem != null) ArchiveCardContent(formatArchiveDuration(rem, english)) else ArchiveCardContent("—")
+            if (rem != null) ArchiveDurationContent(rem) else ArchiveCardContent("—")
         }
         BookSummaryCard.STARTED -> ArchiveCardContent(detail.earliestDate?.takeIf { it.isNotBlank() } ?: "—")
         BookSummaryCard.PACE -> {
@@ -96,7 +92,7 @@ fun bookSummaryCardContent(
                         String.format(Locale.US, "%.1f", secondsPerThousand / 60.0),
                         if (english) "Minutes" else "分钟",
                     )
-                    secondsPerThousand >= 3600 -> ArchiveCardContent(formatArchiveDuration(secondsPerThousand, english))
+                    secondsPerThousand >= 3600 -> ArchiveDurationContent(secondsPerThousand)
                     else -> ArchiveCardContent("—")
                 }
             } else {

@@ -1,5 +1,7 @@
 package app.bookdock.android.ui.archive
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,18 +45,19 @@ import java.time.temporal.TemporalAdjusters
 
 @Composable
 internal fun BookArchiveCalendarCard(
-    daily: List<ArchiveDailyPoint>, completions: List<ReadingCompletion>, selectedDate: String?,
+    daily: List<ArchiveDailyPoint>, earliestDate: String?, completions: List<ReadingCompletion>, selectedDate: String?,
     accent: Color, onSelectDate: (String) -> Unit,
 ) {
     val days = remember(daily) { daily.filter { it.durationSeconds > 0 }.associate { it.date to it.durationSeconds } }
-    val start = days.keys.minOrNull()
+    val start = earliestDate ?: days.keys.minOrNull()
     val ends = remember(completions) { completions.map { epochMillisToIsoDate(it.completedAt, ZoneId.systemDefault()) }.toSet() }
-    val months = remember(days, ends) {
-        (days.keys + ends).mapNotNull { runCatching { YearMonth.from(LocalDate.parse(it)) }.getOrNull() }.distinct().sorted()
+    val months = remember(days, ends, start) {
+        (days.keys + ends + listOfNotNull(start)).mapNotNull { runCatching { YearMonth.from(LocalDate.parse(it)) }.getOrNull() }.distinct().sorted()
     }
     if (months.isEmpty()) return
     val colors = BookdockTheme.colors
-    val amber = ArchiveTheme.amberAccent(colors.isDark)
+    val startTint = ArchiveTheme.startTeal(colors.isDark)
+    val endTint = ArchiveTheme.endOrange(colors.isDark)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ArchiveHeading(R.string.archive_calendar)
         BookdockGroupedCard {
@@ -81,7 +84,7 @@ internal fun BookArchiveCalendarCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     listOf("S" to R.string.archive_started_label, "E" to R.string.archive_finished_label,
                         "" to R.string.archive_read_label).forEach { (mark, label) ->
-                        Badge(mark, when (mark) { "E" -> amber; "S" -> accent; else -> accent.copy(alpha = .24f) })
+                        Badge(mark, when (mark) { "E" -> endTint; "S" -> startTint; else -> accent })
                         Text(stringResource(label), fontSize = 11.sp, color = colors.inkSecondary)
                     }
                 }
@@ -138,20 +141,31 @@ private fun MonthGrid(
                             val date = month.atDay(n)
                             val key = date.toString()
                             val seconds = days[key] ?: 0
-                            val enabled = if (changeMonth != null) date <= today else seconds > 0 || key in ends
+                            val isStart = key == start
+                            val isEnd = key in ends
+                            val marked = isStart || isEnd || seconds >= 60
+                            val enabled = if (changeMonth != null) date <= today else marked
                             val highlighted = key == selected || (monday != null && date in monday..monday.plusDays(6))
-                            val shape = RoundedCornerShape(6.dp)
+                            val shape = RoundedCornerShape(7.dp)
                             val tint = when {
-                                highlighted -> accent.copy(alpha = .25f)
-                                seconds > 0 -> accent.copy(alpha = .14f + .36f * (seconds / 3600f).coerceAtMost(1f))
+                                isStart -> ArchiveTheme.startTeal(colors.isDark)
+                                isEnd -> ArchiveTheme.endOrange(colors.isDark)
+                                marked -> accent
+                                highlighted -> colors.ink.copy(alpha = .10f)
                                 else -> Color.Transparent
                             }
                             Box(Modifier.fillMaxSize().padding(horizontal = 1.dp).clip(shape).background(tint)
-                                .then(if (highlighted) Modifier.border(1.dp, accent, shape) else Modifier)
-                                .clickable(enabled = enabled) { onDay(key) }, contentAlignment = Alignment.Center) {
-                                Text(n.toString(), fontSize = 12.sp, color = if (enabled) colors.ink else colors.inkTertiary)
-                                if (start == key) Box(Modifier.align(Alignment.TopStart)) { Badge("S", accent) }
-                                if (key in ends) Box(Modifier.align(Alignment.BottomEnd)) { Badge("E", ArchiveTheme.amberAccent(colors.isDark)) }
+                                .then(if (highlighted) Modifier.border(2.dp, colors.ink, shape) else Modifier)
+                                .semantics { contentDescription = key }
+                                .clickable(enabled = enabled || selected != null && changeMonth == null) {
+                                    onDay(if (enabled) key else selected ?: key)
+                                }, contentAlignment = Alignment.Center) {
+                                Text(
+                                    when { isStart -> "S"; isEnd -> "E"; else -> n.toString() },
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isStart || isEnd) FontWeight.Bold else if (marked) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (marked) Color.White else if (enabled) colors.ink else colors.inkTertiary,
+                                )
                             }
                         }
                     }

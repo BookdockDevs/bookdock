@@ -31,7 +31,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -42,7 +41,6 @@ import androidx.core.content.FileProvider
 import app.bookdock.android.R
 import app.bookdock.android.model.ArchiveExportFormat
 import app.bookdock.android.model.ArchiveScope
-import app.bookdock.android.model.ArchiveTheme
 import app.bookdock.android.model.BookArchiveTarget
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
@@ -91,7 +89,6 @@ fun ArchiveDataExportSheet(
     var exporting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    val accent = ArchiveTheme.chartAccent(colors.isDark)
     BookdockSheet(onDismissRequest = { if (!exporting) onDismiss() }) {
         Column(
             modifier = Modifier
@@ -214,7 +211,7 @@ fun ArchiveDataExportSheet(
                         .fillMaxWidth()
                         .height(48.dp)
                         .clip(shape)
-                        .background(if (exporting) colors.surfaceMuted else accent)
+                        .background(if (exporting) colors.surfaceMuted else colors.ink)
                         .clickable(enabled = !exporting) {
                             exporting = true
                             scopeCoroutine.launch {
@@ -268,7 +265,7 @@ fun ArchiveDataExportSheet(
                             text = stringResource(R.string.archive_export_action),
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
+                            color = colors.surface,
                         )
                     }
                 }
@@ -312,7 +309,7 @@ private fun ExportOptionRow(
             Icon(
                 imageVector = Icons.Outlined.Check,
                 contentDescription = null,
-                tint = ArchiveTheme.chartAccent(colors.isDark),
+                tint = colors.ink,
                 modifier = Modifier.size(18.dp),
             )
         }

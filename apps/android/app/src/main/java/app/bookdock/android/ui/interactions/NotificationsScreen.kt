@@ -1,5 +1,7 @@
 package app.bookdock.android.ui.interactions
 
+import app.bookdock.android.ui.loadFailureMessage
+import androidx.compose.ui.platform.LocalContext
 import app.bookdock.android.ui.components.BookdockDelayedLoading
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -94,6 +96,7 @@ fun NotificationsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val errorContext = LocalContext.current
     val colors = BookdockTheme.colors
     val scope = rememberCoroutineScope()
 
@@ -116,6 +119,7 @@ fun NotificationsScreen(
             if (userInitiated) refreshing = true else if (!loaded) loading = true
             errorMessage = null
             val res = loadPage(1, filterUnread, force)
+            if (filterUnread != unreadOnly) return@launch
             loading = false
             refreshing = false
             res.onSuccess { p ->
@@ -132,8 +136,8 @@ fun NotificationsScreen(
                         hasMore = false
                         loaded = false
                     }
-                    errorMessage = it.message
-                    if (userInitiated && entries.isNotEmpty()) it.message?.let(onShowToast)
+                    val message = errorContext.loadFailureMessage(it)
+                    if (!loaded) errorMessage = message else if (userInitiated) onShowToast(message)
                 }
             }
         }
@@ -250,7 +254,7 @@ fun NotificationsScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             when {
-                !loaded && loading -> {
+                !loaded && (loading || errorMessage == null) -> {
                     BookdockDelayedLoading {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(26.dp))

@@ -1,5 +1,7 @@
 package app.bookdock.android.ui.settings
 
+import app.bookdock.android.ui.loadFailureMessage
+import app.bookdock.android.ui.components.BookdockLoadFailure
 import app.bookdock.android.ui.components.BookdockDelayedLoading
 import android.content.ClipData
 import android.content.Intent
@@ -277,7 +279,8 @@ fun ReplacementsSettingsScreen(
     val cachedRules = remember(account) { account?.let { store.cachedGlobalReplacements(it) } }
     var remoteRules by remember(account) { mutableStateOf(cachedRules.orEmpty()) }
     var resolved by remember(account) { mutableStateOf(account == null || cachedRules != null) }
-    var loading by remember { mutableStateOf(false) }
+    val errorContext = LocalContext.current
+    var readError by remember(account) { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var isEditing by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -309,7 +312,7 @@ fun ReplacementsSettingsScreen(
     suspend fun refreshRemote() {
         val server = serverProvider() ?: return
         val currentAccount = account ?: return
-        loading = true
+        readError = null
         try {
             val fetched = server.replacementRuleList(null)
             if (serverProvider() === server && server.account == currentAccount) {
@@ -322,16 +325,17 @@ fun ReplacementsSettingsScreen(
                 remoteRules = fetched.filter { it.matchType == "pattern" && it.bookId.isNullOrEmpty() }
             }
         } catch (e: ServerException) {
-            if (e.isPermissionOrMissing) {
+            if (serverProvider() !== server || server.account != currentAccount) return
+            if (e.deniesAccess || e.isPermissionOrMissing) {
+                resolved = false
                 store.clearCatalogCache(RuleResource.REPLACEMENTS, currentAccount)
                 remoteRules = emptyList()
-            } else if (!e.isTransportFailure) {
-                errorMessage = e.message ?: opFailedMsg
             }
-        } catch (_: Exception) {
-            // Keep cached + device rules usable offline.
-        } finally {
-            loading = false
+            if (!resolved) readError = errorContext.loadFailureMessage(e)
+        } catch (e: Exception) {
+            if (!resolved && serverProvider() === server && server.account == currentAccount) {
+                readError = errorContext.loadFailureMessage(e)
+            }
         }
     }
 
@@ -700,8 +704,11 @@ fun ReplacementsSettingsScreen(
                     Text(errorMessage ?: "", fontSize = 13.sp, color = colors.destructive, modifier = Modifier.padding(horizontal = 4.dp))
                 }
 
-                if (loading && !resolved && items.isEmpty()) {
-                    BookdockDelayedLoading {
+                if (readError != null && !resolved) {
+                    BookdockLoadFailure(readError.orEmpty()) { scope.launch { refreshRemote() } }
+                }
+                if (!resolved && items.isEmpty()) {
+                    if (readError == null) BookdockDelayedLoading {
                         Box(modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.inkSecondary)
                         }

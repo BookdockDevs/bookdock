@@ -601,12 +601,8 @@ struct ProfileView: View {
     }
 
     private func wordsSegments(_ words: Int) -> [(text: String, isNumber: Bool)] {
-        if words >= 10_000 {
-            let wan = Double(words) / 10_000.0
-            let formatted = String(format: "%.1f", wan).replacingOccurrences(of: ".0", with: "")
-            return [(formatted, true), (bookDockText("万字"), false)]
-        }
-        return [("\(words)", true), (bookDockText("字"), false)]
+        let metric = wordCountMetric(words)
+        return [(metric.number, true), (metric.unit, false)]
     }
 
     private func resolvedLibraryBook(for book: ProfileReadingBook, in model: AppModel) -> LibraryBookItem {

@@ -1,5 +1,9 @@
 package app.bookdock.android.ui.interactions
 
+import app.bookdock.android.ui.components.BookdockSkeleton
+import app.bookdock.android.ui.components.SkeletonLayout
+import app.bookdock.android.ui.loadFailureMessage
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.SwapVert
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -92,6 +95,7 @@ fun AllReviewsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val errorContext = LocalContext.current
     val colors = BookdockTheme.colors
     val scope = rememberCoroutineScope()
 
@@ -120,8 +124,9 @@ fun AllReviewsScreen(
                 errorMessage = null
                 if (it.own == null && filterTab == 1) filterTab = 0
             }.onFailure {
-                errorMessage = it.message
-                if (userInitiated && context != null) it.message?.let(onShowToast)
+                if (it is app.bookdock.android.data.server.ServerException && (it.deniesAccess || it.isPermissionOrMissing)) context = null
+                val message = errorContext.loadFailureMessage(it)
+                if (context == null) errorMessage = message else if (userInitiated) onShowToast(message)
             }
         }
     }
@@ -271,11 +276,7 @@ fun AllReviewsScreen(
 
                 when {
                     context == null && loading -> {
-                        item(key = "loading") {
-                            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(26.dp))
-                            }
-                        }
+                        item(key = "loading") { BookdockSkeleton(SkeletonLayout.ACTIVITY) }
                     }
                     context == null && errorMessage != null -> {
                         item(key = "error") {

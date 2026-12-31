@@ -1,5 +1,9 @@
 package app.bookdock.android.ui.archive
 
+import app.bookdock.android.model.formatArchiveWordsLong
+import app.bookdock.android.ui.components.BookdockSkeleton
+import app.bookdock.android.ui.components.SkeletonLayout
+import app.bookdock.android.ui.components.BookdockLoadFailure
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,7 +62,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -74,12 +82,19 @@ import app.bookdock.android.model.ReadingGoalProgress
 import app.bookdock.android.model.ReadingGoals
 import app.bookdock.android.model.formatArchiveDuration
 import app.bookdock.android.ui.AppUiState
+import app.bookdock.android.ui.components.BookdockCollapsingTopBar
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockShapeTokens
+import app.bookdock.android.ui.components.HeaderOffset
 import app.bookdock.android.ui.components.bookdockShadow
+import app.bookdock.android.ui.components.collapsedFractionOf
+import app.bookdock.android.ui.components.rememberCollapsingHeaderScrollConnection
+import app.bookdock.android.ui.components.rememberContentUnderTopBar
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import app.bookdock.android.ui.library.BookCoverView
 import app.bookdock.android.ui.theme.BookdockTheme
 import java.time.DayOfWeek
@@ -145,10 +160,30 @@ fun ArchiveScreen(
     val visibleModules = state.archiveModuleOrder.filterNot { it in state.hiddenArchiveModules }
     val snapshot = state.archiveSnapshot
     val summary = snapshot.summary
+    val density = LocalDensity.current
+    val archiveScrollState = rememberScrollState()
+    val pullToRefreshState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
+    val maxTitleHeightPx = with(density) { 40.dp.toPx() }
+    val headerCollapse = remember { HeaderOffset(0f) }
+    val collapseFraction = collapsedFractionOf(headerCollapse, maxTitleHeightPx)
+    val contentUnderBar = rememberContentUnderTopBar(archiveScrollState)
+    val headerScrollConnection = rememberCollapsingHeaderScrollConnection(headerCollapse, maxTitleHeightPx)
+    val topBarHazeState = rememberHazeState()
+    val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val headerHeight = statusTopPadding + 48.dp + with(density) { (maxTitleHeightPx - headerCollapse.value).toDp() }
 
     PullToRefreshBox(
         isRefreshing = pulling && state.archiveLoading,
         onRefresh = { pulling = true; onRefresh() },
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullToRefreshState,
+                isRefreshing = pulling && state.archiveLoading,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = headerHeight),
+            )
+        },
         modifier = modifier
             .fillMaxSize()
             .background(colors.groupedCanvas),
@@ -156,26 +191,95 @@ fun ArchiveScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(bottom = 84.dp),
+                .hazeSource(topBarHazeState)
+                .nestedScroll(headerScrollConnection)
+                .verticalScroll(archiveScrollState)
+                .padding(top = headerHeight + 10.dp * (1f - collapseFraction), bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            // Header: large "档案" title + trailing "..." menu
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.archive_title),
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.ink,
-                    modifier = Modifier.weight(1f),
-                )
+            val cold = !state.archiveHasSnapshot && state.archiveBooks.isEmpty() && summary.totalSeconds == 0
+            if (cold && state.archiveError != null) {
+                BookdockLoadFailure(state.archiveError, onRefresh)
+            }
+            visibleModules.forEach { module ->
+                if (cold && module != ArchiveModule.READING_NOW) {
+                    if (state.archiveError == null) {
+                        if (module == ArchiveModule.BOOKS) BookdockSkeleton(SkeletonLayout.BOOKS)
+                        else BookdockSkeleton(SkeletonLayout.METRICS, Modifier.padding(horizontal = 20.dp))
+                    }
+                    return@forEach
+                }
+                when (module) {
+                    ArchiveModule.GOALS -> {
+                        ArchiveGoalsCard(
+                            goals = state.readingGoals,
+                            todaySeconds = summary.todaySeconds,
+                            weekSeconds = summary.weekSeconds,
+                            yearlyFinishedBooks = summary.yearlyFinishedBooks,
+                            english = isEnglish,
+                            onTapSettings = { showGoalSheet = true },
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
+                    ArchiveModule.READING_NOW -> {
+                        if (recentBooks.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = stringResource(R.string.archive_reading_now),
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.ink,
+                                    modifier = Modifier.padding(horizontal = 20.dp),
+                                )
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 20.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    items(recentBooks, key = { it.stableId }) { book ->
+                                        readingNowCard(book)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ArchiveModule.SUMMARY -> {
+                        ArchiveSummarySection(
+                            weekSeconds = summary.weekSeconds,
+                            todaySeconds = summary.todaySeconds,
+                            totalSeconds = summary.totalSeconds,
+                            totalNotes = summary.totalNotes,
+                            words = summary.totalWordsRead,
+                            dailyPoints = (if (snapshot.yearlyDaily.isNotEmpty()) snapshot.yearlyDaily else snapshot.daily)
+                                .associate { it.date to it.durationSeconds },
+                            dailyTargetSeconds = state.readingGoals.dailySeconds,
+                            english = isEnglish,
+                            onClick = onOpenStatsDetail,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
+                    ArchiveModule.BOOKS -> {
+                        ArchiveBooksPreviewSection(
+                            bookStats = state.archiveBooks,
+                            resolveBook = resolveBook,
+                            cover = cover,
+                            english = isEnglish,
+                            onOpenAllBooks = onOpenAllBooks,
+                            onOpenBookArchive = onOpenBookArchive,
+                            onOpenArchiveStat = onOpenArchiveStat,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
+                    }
+                }
+            }
+        }
+        BookdockCollapsingTopBar(
+            title = stringResource(R.string.archive_title),
+            collapseFraction = collapseFraction,
+            contentUnderBar = contentUnderBar,
+            background = colors.groupedCanvas,
+            hazeState = topBarHazeState,
+            modifier = Modifier.align(Alignment.TopCenter),
+            trailing = {
                 Box {
                     Box(
                         modifier = Modifier
@@ -229,99 +333,8 @@ fun ArchiveScreen(
                         }
                     }
                 }
-            }
-
-            if (!state.archiveError.isNullOrBlank()) {
-                BookdockGroupedCard(modifier = Modifier.padding(horizontal = 20.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = state.archiveError.orEmpty(),
-                            fontSize = 12.5.sp,
-                            color = colors.destructive,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = stringResource(R.string.action_retry),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = ArchiveTheme.chartAccent(colors.isDark),
-                            modifier = Modifier.clickable(role = Role.Button, onClick = onRefresh).padding(6.dp),
-                        )
-                    }
-                }
-            }
-
-            visibleModules.forEach { module ->
-                when (module) {
-                    ArchiveModule.GOALS -> {
-                        ArchiveGoalsCard(
-                            goals = state.readingGoals,
-                            todaySeconds = summary.todaySeconds,
-                            weekSeconds = summary.weekSeconds,
-                            yearlyFinishedBooks = summary.yearlyFinishedBooks,
-                            english = isEnglish,
-                            onTapSettings = { showGoalSheet = true },
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                        )
-                    }
-                    ArchiveModule.READING_NOW -> {
-                        if (recentBooks.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = stringResource(R.string.archive_reading_now),
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.ink,
-                                    modifier = Modifier.padding(horizontal = 20.dp),
-                                )
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 20.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    items(recentBooks, key = { it.stableId }) { book ->
-                                        readingNowCard(book)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    ArchiveModule.SUMMARY -> {
-                        ArchiveSummarySection(
-                            weekSeconds = summary.weekSeconds,
-                            todaySeconds = summary.todaySeconds,
-                            totalSeconds = summary.totalSeconds,
-                            totalNotes = summary.totalNotes,
-                            words = summary.totalWordsRead,
-                            dailyPoints = (if (snapshot.yearlyDaily.isNotEmpty()) snapshot.yearlyDaily else snapshot.daily)
-                                .associate { it.date to it.durationSeconds },
-                            dailyTargetSeconds = state.readingGoals.dailySeconds,
-                            english = isEnglish,
-                            onClick = onOpenStatsDetail,
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                        )
-                    }
-                    ArchiveModule.BOOKS -> {
-                        ArchiveBooksPreviewSection(
-                            bookStats = state.archiveBooks,
-                            initialLoading = state.connectedAccount != null && !state.archiveHasSnapshot && state.archiveLoading && state.archiveError == null,
-                            resolveBook = resolveBook,
-                            cover = cover,
-                            english = isEnglish,
-                            onOpenAllBooks = onOpenAllBooks,
-                            onOpenBookArchive = onOpenBookArchive,
-                            onOpenArchiveStat = onOpenArchiveStat,
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                        )
-                    }
-                }
-            }
-        }
+            },
+        )
     }
 
     if (showGoalSheet) {
@@ -874,7 +887,7 @@ private fun ArchiveSummarySection(
                         Spacer(Modifier.weight(1f))
                         if (totalNotes > 0 || words >= 10000) {
                             val parts = buildList {
-                                if (words >= 10000) add(stringResource(R.string.archive_ten_k_words, "%.1f".format(words / 10000.0)))
+                                if (words >= 10_000) add(formatArchiveWordsLong(words, english))
                                 if (totalNotes > 0) add(stringResource(R.string.archive_summary_notes_fmt, totalNotes))
                             }
                             Text(
@@ -975,7 +988,6 @@ private fun WeeklyMiniBarChart(
 @Composable
 private fun ArchiveBooksPreviewSection(
     bookStats: List<ArchiveBookStat>,
-    initialLoading: Boolean,
     resolveBook: (ArchiveBookStat) -> LibraryBookItem?,
     cover: ArchiveCover,
     english: Boolean,
@@ -995,7 +1007,7 @@ private fun ArchiveBooksPreviewSection(
                 fontWeight = FontWeight.Bold,
                 color = colors.ink,
             )
-            if (initialLoading) app.bookdock.android.ui.components.BookdockDelayedLoading { ArchivePlaceholders() } else BookdockGroupedCard {
+            BookdockGroupedCard {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp, horizontal = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1212,7 +1224,7 @@ internal fun ArchiveDurationHeroText(
 ) {
     val colors = BookdockTheme.colors
     val tnumStyle = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    Row(Modifier.fitMetricWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         when {
             seconds <= 0 -> {
                 Text("0", fontSize = numberSize, fontWeight = numberWeight, style = tnumStyle, color = colors.ink, modifier = Modifier.alignByBaseline())

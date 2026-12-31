@@ -1,6 +1,9 @@
 package app.bookdock.android.ui.interactions
 
-import app.bookdock.android.ui.components.BookdockDelayedLoading
+import app.bookdock.android.ui.components.BookdockSkeleton
+import app.bookdock.android.ui.components.SkeletonLayout
+import app.bookdock.android.ui.loadFailureMessage
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -49,7 +52,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
-import app.bookdock.android.model.ActivityItem
 import app.bookdock.android.model.ActivityPage
 import app.bookdock.android.model.InteractionAuthor
 import app.bookdock.android.model.LibraryActivityFilter
@@ -75,6 +77,7 @@ fun LibraryActivityScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val errorContext = LocalContext.current
     val colors = BookdockTheme.colors
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -84,17 +87,16 @@ fun LibraryActivityScreen(
     var nextCursor by remember(library.id) { mutableStateOf(peekCache(library.id, LibraryActivityFilter.ALL)?.nextCursor) }
     var canManage by remember(library.id) { mutableStateOf(peekCache(library.id, LibraryActivityFilter.ALL)?.canManage == true) }
     var loaded by remember(library.id) { mutableStateOf(peekCache(library.id, LibraryActivityFilter.ALL) != null) }
-    var loading by remember(library.id) { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     fun reload(targetFilter: LibraryActivityFilter, force: Boolean, userInitiated: Boolean = false) {
         scope.launch {
-            if (userInitiated) refreshing = true else if (!loaded) loading = true
+            if (userInitiated) refreshing = true
             errorMessage = null
             val res = loadPage(library.id, targetFilter, null, null, force)
-            loading = false
+            if (targetFilter != filter) return@launch
             refreshing = false
             res.onSuccess { page ->
                 if (targetFilter == LibraryActivityFilter.MANAGEMENT && !page.canManage) {
@@ -117,8 +119,8 @@ fun LibraryActivityScreen(
                         nextCursor = null
                         loaded = false
                     }
-                    errorMessage = it.message
-                    if (userInitiated && items.isNotEmpty()) it.message?.let(onShowToast)
+                    val message = errorContext.loadFailureMessage(it)
+                    if (!loaded) errorMessage = message else if (userInitiated) onShowToast(message)
                 }
             }
         }
@@ -219,13 +221,7 @@ fun LibraryActivityScreen(
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             when {
-                !loaded && loading -> {
-                    BookdockDelayedLoading {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(26.dp))
-                        }
-                    }
-                }
+                !loaded && errorMessage == null -> BookdockSkeleton(SkeletonLayout.ACTIVITY)
                 errorMessage != null && items.isEmpty() -> {
                     Column(
                         modifier = Modifier.fillMaxSize().padding(28.dp),

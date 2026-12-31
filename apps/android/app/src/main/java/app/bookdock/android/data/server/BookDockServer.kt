@@ -2801,7 +2801,7 @@ class BookDockServer internal constructor(
                 } else {
                     ""
                 }
-                add(app.bookdock.android.model.ArchiveCategoryStat(label, obj.optInt("durationSeconds", 0)))
+                add(app.bookdock.android.model.ArchiveCategoryStat(label, obj.optInt("durationSeconds", 0), obj.optInt("bookCount").takeIf { it > 0 }))
             }
         }
     }
@@ -2821,7 +2821,7 @@ class BookDockServer internal constructor(
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val name = obj.stringOrNull("tag") ?: obj.stringOrNull("name") ?: continue
-                add(app.bookdock.android.model.ArchiveTagStat(name, obj.optInt("durationSeconds", 0)))
+                add(app.bookdock.android.model.ArchiveTagStat(name, obj.optInt("durationSeconds", 0), obj.optInt("bookCount").takeIf { it > 0 }))
             }
         }
     }

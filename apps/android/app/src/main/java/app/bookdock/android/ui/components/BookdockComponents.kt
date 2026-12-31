@@ -1,5 +1,6 @@
 package app.bookdock.android.ui.components
 
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -605,6 +606,7 @@ fun BookdockMenuItem(
 fun BookdockGroupedCard(
     modifier: Modifier = Modifier,
     shape: Shape = BookdockShapeTokens.card,
+    showBorder: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = BookdockTheme.colors
@@ -613,7 +615,7 @@ fun BookdockGroupedCard(
         shape = shape,
         color = colors.surface,
         contentColor = colors.ink,
-        border = BorderStroke(0.5.dp, colors.cardBorder),
+        border = if (showBorder) BorderStroke(0.5.dp, colors.cardBorder) else null,
     ) {
         Column(modifier = Modifier.fillMaxWidth(), content = content)
     }
@@ -1130,16 +1132,27 @@ fun BookdockSegmentedControl(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .height(androidx.compose.foundation.layout.IntrinsicSize.Min)
             .clip(BookdockShapeTokens.segmentedTrack)
             .background(colors.surfaceMuted)
             .padding(2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         options.forEachIndexed { index, label ->
             val selected = index == selectedIndex
+            // UISegmentedControl only shows the hairline separator between two unselected segments.
+            if (index > 0 && !selected && index - 1 != selectedIndex) {
+                Box(
+                    modifier = Modifier
+                        .width(0.5.dp)
+                        .height(15.dp)
+                        .background(colors.hairline),
+                )
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .fillMaxHeight()
                     .heightIn(min = 28.dp)
                     .then(
                         if (selected) {
@@ -1160,16 +1173,16 @@ fun BookdockSegmentedControl(
                         onClick = { onSelect(index) },
                     )
                     .semantics { this.selected = selected }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
                     fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (selected) colors.ink else colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 16.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }
         }

@@ -172,7 +172,8 @@ enum WidgetFormatters {
 
     static func wordCount(_ words: Int) -> String {
         if words >= 10_000 {
-            return String(format: widgetText("%.1f万字"), Double(words) / 10_000.0)
+            let english = Bundle.main.preferredLocalizations.first?.hasPrefix("en") == true
+            return String(format: widgetText("%.1f万字"), Double(words) / (english ? 1_000.0 : 10_000.0))
         }
         return String(format: widgetText("%lld字"), words)
     }
