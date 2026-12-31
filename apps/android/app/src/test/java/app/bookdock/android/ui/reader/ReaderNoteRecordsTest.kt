@@ -8,6 +8,15 @@ import org.junit.Test
 
 class ReaderNoteRecordsTest {
     @Test
+    fun unmatchedHrefAndTitleWithTheSameTextRemainSeparate() {
+        val title = ReaderMark("title", ReaderMarkType.NOTE, chapter = "Part")
+        val href = ReaderMark("href", ReaderMarkType.NOTE, chapterHref = "Part")
+        val groups = groupMarksByChapter(listOf(title, href), emptyList(), false, "Unknown")
+        assertEquals(listOf("Unknown", "Part"), groups.map { it.title })
+        assertEquals(2, groups.map { it.id }.distinct().size)
+    }
+
+    @Test
     fun descendingChapterOrderReversesPositionsAndKeepsUnknownGroupsLast() {
         val chapters = listOf(
             ReaderChapter("Part", "part.xhtml#first", 0),

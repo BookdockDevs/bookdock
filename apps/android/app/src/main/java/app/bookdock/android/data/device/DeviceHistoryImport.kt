@@ -5,6 +5,8 @@ import app.bookdock.android.model.ReaderMark
 import app.bookdock.android.model.ReaderMarkType
 import app.bookdock.android.model.sha256Hex
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -24,8 +26,8 @@ class DeviceHistoryImport(private val file: File) {
 
         companion object {
             fun fromJson(obj: JSONObject): UndatedTime = UndatedTime(
-                seconds = obj.optInt("seconds", 0),
-                lastReadAt = if (obj.has("lastReadAt") && !obj.isNull("lastReadAt")) obj.optLong("lastReadAt") else null,
+                seconds = obj.getInt("seconds"),
+                lastReadAt = if (obj.isNull("lastReadAt")) null else obj.getLong("lastReadAt"),
             )
         }
     }
@@ -60,26 +62,26 @@ class DeviceHistoryImport(private val file: File) {
         }
 
         companion object {
-            fun fromJson(obj: JSONObject): Entry? {
-                val id = obj.optString("id").takeIf { it.isNotBlank() } ?: return null
-                val title = obj.optString("title").takeIf { it.isNotBlank() } ?: return null
+            fun fromJson(obj: JSONObject): Entry {
+                val id = requireNotNull((obj.opt("id") as? String)?.takeIf { it.isNotBlank() })
+                val title = requireNotNull(obj.opt("title") as? String)
                 val author = if (obj.has("author") && !obj.isNull("author")) {
                     obj.optString("author").takeIf { it.isNotBlank() }
                 } else null
-                val marksArr = obj.optJSONArray("marks") ?: JSONArray()
+                val marksArr = obj.getJSONArray("marks")
                 val marks = buildList {
                     for (i in 0 until marksArr.length()) {
-                        marksArr.optJSONObject(i)?.let(ReaderMark::fromJson)?.let(::add)
+                        val mark = marksArr.getJSONObject(i)
+                        require((mark.opt("id") as? String)?.isNotBlank() == true)
+                        add(requireNotNull(ReaderMark.fromJson(mark)))
                     }
                 }
-                val timeObj = obj.optJSONObject("time")
+                val timeObj = obj.getJSONObject("time")
                 val timeMap = buildMap {
-                    if (timeObj != null) {
-                        val keys = timeObj.keys()
-                        while (keys.hasNext()) {
-                            val k = keys.next()
-                            timeObj.optJSONObject(k)?.let { put(k, UndatedTime.fromJson(it)) }
-                        }
+                    val keys = timeObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        put(k, UndatedTime.fromJson(timeObj.getJSONObject(k)))
                     }
                 }
                 return Entry(id = id, title = title, author = author, marks = marks, time = timeMap)
@@ -179,12 +181,16 @@ class DeviceHistoryImport(private val file: File) {
     }
 
     private fun loadLocked(): List<Entry> {
-        if (!file.isFile) return emptyList()
+        if (Files.notExists(file.toPath())) return emptyList()
         val raw = file.readText(Charsets.UTF_8)
         val arr = JSONArray(raw)
+        // A partial read would drop the skipped records on the next import or clear.
+        val ids = mutableSetOf<String>()
         return buildList {
             for (i in 0 until arr.length()) {
-                arr.optJSONObject(i)?.let(Entry::fromJson)?.let(::add)
+                val entry = Entry.fromJson(arr.getJSONObject(i))
+                require(ids.add(entry.id)) { "Duplicate reading archive entry" }
+                add(entry)
             }
         }
     }
@@ -197,9 +203,10 @@ class DeviceHistoryImport(private val file: File) {
         val arr = JSONArray()
         sorted.forEach { arr.put(it.toJson()) }
         val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(arr.toString(), Charsets.UTF_8)
-        if (!tmp.renameTo(file)) {
-            tmp.copyTo(file, overwrite = true)
+        try {
+            tmp.writeText(arr.toString(), Charsets.UTF_8)
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
             tmp.delete()
         }
     }

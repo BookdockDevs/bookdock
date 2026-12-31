@@ -542,6 +542,11 @@ data class AppUiState(
         }
     }
 
+    internal fun sameLibrarySession(other: AppUiState): Boolean =
+        directorySession == other.directorySession && connectedAccount == other.connectedAccount &&
+            activeLibrary?.id == other.activeLibrary?.id && personalLibrary?.id == other.personalLibrary?.id &&
+            viewingTrash == other.viewingTrash
+
     fun withoutDirectory() = copy(
         directoryShelves = emptyList(), directoryCategories = emptyList(), directoryTags = emptyList(),
         selectedShelfId = null, selectedCategoryPath = null, selectedTagName = null, categoryDirectOnly = false,
@@ -1597,7 +1602,7 @@ class AppViewModel(context: Context) {
         val origin = _state.value
         val server = activeServer
         val account = origin.connectedAccount
-        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        fun stillCurrent() = activeServer === server && origin.sameLibrarySession(_state.value)
         val succeeded = mutableListOf<String>()
         val failed = mutableListOf<String>()
         var lastError: String? = null
@@ -1668,7 +1673,7 @@ class AppViewModel(context: Context) {
         val origin = _state.value
         val server = activeServer
         val account = origin.connectedAccount
-        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        fun stillCurrent() = activeServer === server && origin.sameLibrarySession(_state.value)
         val succeeded = mutableListOf<String>()
         val failed = mutableListOf<String>()
         var lastError: String? = null
@@ -1717,7 +1722,7 @@ class AppViewModel(context: Context) {
         val origin = _state.value
         val server = activeServer
         val account = origin.connectedAccount
-        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        fun stillCurrent() = activeServer === server && origin.sameLibrarySession(_state.value)
         val succeeded = mutableListOf<String>()
         val failed = mutableListOf<String>()
         var lastError: String? = null
@@ -1765,8 +1770,7 @@ class AppViewModel(context: Context) {
     suspend fun batchUpdateReadStatus(items: List<LibraryBookItem>, status: ReaderReadStatus): BatchOperationResult {
         val origin = _state.value
         val server = activeServer
-        val account = origin.connectedAccount
-        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        fun stillCurrent() = activeServer === server && origin.sameLibrarySession(_state.value)
         val succeeded = mutableListOf<String>()
         val failed = mutableListOf<String>()
         var lastError: String? = null
@@ -1809,7 +1813,7 @@ class AppViewModel(context: Context) {
         val origin = _state.value
         val server = activeServer
         val account = origin.connectedAccount
-        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        fun stillCurrent() = activeServer === server && origin.sameLibrarySession(_state.value)
         val succeeded = mutableListOf<String>()
         val failed = mutableListOf<String>()
         var lastError: String? = null
@@ -1864,8 +1868,7 @@ class AppViewModel(context: Context) {
     suspend fun batchRestoreBooks(items: List<LibraryBookItem>): BatchOperationResult {
         val origin = _state.value
         val server = activeServer
-        val account = origin.connectedAccount
-        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        fun stillCurrent() = activeServer === server && origin.sameLibrarySession(_state.value)
         val succeeded = mutableListOf<String>()
         val failed = mutableListOf<String>()
         var lastError: String? = null
@@ -1893,8 +1896,7 @@ class AppViewModel(context: Context) {
     suspend fun batchPurgeBooks(items: List<LibraryBookItem>): BatchOperationResult {
         val origin = _state.value
         val server = activeServer
-        val account = origin.connectedAccount
-        fun stillCurrent() = activeServer === server && _state.value.connectedAccount == account
+        fun stillCurrent() = activeServer === server && origin.sameLibrarySession(_state.value)
         val succeeded = mutableListOf<String>()
         val failed = mutableListOf<String>()
         var lastError: String? = null
@@ -2096,9 +2098,7 @@ class AppViewModel(context: Context) {
 
     private fun checkDirectory(origin: AppUiState) {
         val current = _state.value
-        if (origin.directorySession != current.directorySession || origin.activeLibrary?.id != current.activeLibrary?.id ||
-            origin.connectedAccount != current.connectedAccount || origin.personalLibrary?.id != current.personalLibrary?.id ||
-            origin.sourceFilter != current.sourceFilter || origin.viewingTrash != current.viewingTrash
+        if (!origin.sameLibrarySession(current) || origin.sourceFilter != current.sourceFilter
         ) throw CancellationException("Library context changed")
     }
 
@@ -2423,6 +2423,7 @@ class AppViewModel(context: Context) {
                     else deviceCatalog.reorderValues(kind, local)
                 }
                 reloadOrganization()
+                checkDirectory(origin)
                 setDirectorySort(kind, DirectorySortPreference())
                 deviceWritten = true
             }
@@ -6052,26 +6053,33 @@ class AppViewModel(context: Context) {
         archiveListJob = scope.launch {
             if (delayMs > 0L) kotlinx.coroutines.delay(delayMs)
             _state.update { it.copy(archiveListLoading = true) }
-            val deviceAll = withContext(Dispatchers.IO) {
-                if (lastDeviceArchiveAllBooks.isNotEmpty()) {
-                    lastDeviceArchiveAllBooks
-                } else {
-                    val books = _state.value.deviceBooks.filter { showHidden || !it.hidden }
-                    val sessions = vault.listReadingSessions()
-                    val completions = vault.listReadingCompletions()
-                    app.bookdock.android.data.device.DeviceReadingStatistics.compute(
-                        books = books,
-                        memberships = _state.value.deviceCatalogSnapshot.membership,
-                        sessions = sessions,
-                        completions = completions,
-                        range = app.bookdock.android.model.ArchiveStatsRange.ALL,
-                        markCountsByBook = vault.listAllMarkCounts(),
-                    ).byBook + importedArchiveStats(deviceHistoryImport.entries())
+            var listError: String? = null
+            val deviceAll = try {
+                withContext(Dispatchers.IO) {
+                    if (lastDeviceArchiveAllBooks.isNotEmpty()) {
+                        lastDeviceArchiveAllBooks
+                    } else {
+                        val books = _state.value.deviceBooks.filter { showHidden || !it.hidden }
+                        val sessions = vault.listReadingSessions()
+                        val completions = vault.listReadingCompletions()
+                        app.bookdock.android.data.device.DeviceReadingStatistics.compute(
+                            books = books,
+                            memberships = _state.value.deviceCatalogSnapshot.membership,
+                            sessions = sessions,
+                            completions = completions,
+                            range = app.bookdock.android.model.ArchiveStatsRange.ALL,
+                            markCountsByBook = vault.listAllMarkCounts(),
+                        ).byBook + importedArchiveStats(deviceHistoryImport.entries())
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                listError = e.message ?: localizedContext.getString(R.string.archive_load_failed)
+                emptyList()
             }
             val deviceTags = _state.value.deviceCatalogSnapshot.membership.mapValues { it.value.tags }
             val local = app.bookdock.android.model.filterLocalArchiveBooks(deviceAll, query, deviceTags)
-            var listError: String? = null
             val remote = if (server != null && account != null) {
                 try {
                     fetchAllArchiveBooks(server, showHidden, query)
@@ -9258,6 +9266,10 @@ class AppViewModel(context: Context) {
         }
     }
 
+    private fun checkProfileSession(server: BookDockServer, account: ServerAccount) {
+        if (currentServer(account) !== server) throw CancellationException("Profile session changed")
+    }
+
     suspend fun saveProfile(name: String, bio: String): Result<Pair<String, String>> = runCatching {
         val server = activeServer
         if (server == null) {
@@ -9266,6 +9278,7 @@ class AppViewModel(context: Context) {
             _state.update { it.copy(localProfile = next) }
             name to bio
         } else {
+            val account = _state.value.connectedAccount ?: throw CancellationException("Not connected")
             val current = _state.value.accountProfile
             val nextUsername = name.takeIf { current == null || it != current.username }
             val nextBio = bio.takeIf { current == null || it != current.bio.orEmpty() }
@@ -9273,6 +9286,7 @@ class AppViewModel(context: Context) {
                 return@runCatching (current?.username ?: name) to current?.bio.orEmpty()
             }
             val updated = server.updateAccountProfile(nextUsername, nextBio)
+            checkProfileSession(server, account)
             val merged = updated.copy(
                 displayName = updated.displayName ?: current?.displayName,
                 bio = updated.bio ?: nextBio ?: current?.bio,
@@ -9293,6 +9307,7 @@ class AppViewModel(context: Context) {
         } else {
             val account = _state.value.connectedAccount ?: throw IllegalStateException("Not connected")
             val updated = server.uploadAvatar(compressed, "image/jpeg", "avatar.jpg")
+            checkProfileSession(server, account)
             avatarCacheKey(account, updated.avatarKey, updated.avatarUrl)?.let { key ->
                 avatarCache.put(key, compressed)
                 runCatching {
@@ -9322,13 +9337,12 @@ class AppViewModel(context: Context) {
         } else {
             val prevKey = _state.value.accountProfile?.avatarKey
             val prevUrl = _state.value.accountProfile?.avatarUrl
-            val account = _state.value.connectedAccount
+            val account = _state.value.connectedAccount ?: throw CancellationException("Not connected")
             val updated = server.deleteAvatar()
-            if (account != null) {
-                avatarCacheKey(account, prevKey, prevUrl)?.let { key ->
-                    avatarCache.remove(key)
-                    runCatching { avatarDiskFile(account, key).delete() }
-                }
+            checkProfileSession(server, account)
+            avatarCacheKey(account, prevKey, prevUrl)?.let { key ->
+                avatarCache.remove(key)
+                runCatching { avatarDiskFile(account, key).delete() }
             }
             _state.update { st ->
                 val prev = st.accountProfile
@@ -9349,7 +9363,9 @@ class AppViewModel(context: Context) {
         showActivity: Boolean?,
     ): Result<app.bookdock.android.model.ProfilePreferences> = runCatching {
         val server = activeServer ?: throw IllegalStateException("Not connected")
+        val account = _state.value.connectedAccount ?: throw CancellationException("Not connected")
         val updated = server.updateProfilePreferences(isPublic, showStats, showShowcase, showActivity)
+        checkProfileSession(server, account)
         _state.update { it.copy(profilePreferences = updated) }
         updated
     }

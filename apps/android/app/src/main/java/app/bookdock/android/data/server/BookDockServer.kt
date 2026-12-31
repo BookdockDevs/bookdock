@@ -762,8 +762,12 @@ class BookDockServer internal constructor(
 
     suspend fun collectSharedVersion(libraryId: String, versionLinkId: String): Boolean = withContext(Dispatchers.IO) {
         val root = postJson(apiUrl("libraries", libraryId, "versions", versionLinkId, "collect"), "{}")
-        root.optJSONObject("data")?.optBoolean("alreadyExists", false) ?: false
+        val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        data.receiptFlag("alreadyExists")
     }
+
+    private fun JSONObject.receiptFlag(key: String): Boolean =
+        if (isNull(key)) false else opt(key) as? Boolean ?: throw ServerException.InvalidResponse()
 
     data class SharedWorkSaveResult(
         val versions: List<ServerBook>,
@@ -807,9 +811,7 @@ class BookDockServer internal constructor(
         }
         try {
             val root = postJson(apiUrl("libraries", libraryId, "books", workId, "save"), payload.toString())
-            val data = root.optJSONObject("data")
-            val versions = if (data?.has("versions") == true) parseSharedVersions(data, libraryId) else emptyList()
-            SharedWorkSaveResult(versions = versions, undoToken = root.optJSONObject("undo")?.stringOrNull("token"))
+            parseSharedSaveReceipt(root, libraryId, workId)
         } catch (e: ServerException.Api) {
             if (e.code != null || e.httpStatus !in setOf(404, 405)) throw e
             if (workPatch.length() > 0) {
@@ -833,10 +835,10 @@ class BookDockServer internal constructor(
             apiUrl("libraries", libraryId, "books", workId)
         }
         val root = deleteJson(url)
-        val data = root.optJSONObject("data")
+        val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
         SharedBookRemoval(
-            workDeleted = data?.optBoolean("workDeleted", false) ?: false,
-            trashed = data?.optBoolean("trashed", false) ?: false,
+            workDeleted = data.receiptFlag("workDeleted"),
+            trashed = data.receiptFlag("trashed"),
             undoToken = root.optJSONObject("undo")?.stringOrNull("token"),
         )
     }
@@ -962,9 +964,13 @@ class BookDockServer internal constructor(
         } else {
             postJson(url, payload.toString())
         }
-        val data = root.optJSONObject("data")
-        val versions = if (data?.has("versions") == true) parseSharedVersions(data, libraryId) else emptyList()
-        SharedWorkSaveResult(versions = versions, undoToken = root.optJSONObject("undo")?.stringOrNull("token"))
+        parseSharedSaveReceipt(root, libraryId, workId)
+    }
+
+    private fun parseSharedSaveReceipt(root: JSONObject, libraryId: String, workId: String): SharedWorkSaveResult {
+        val data = root.optJSONObject("data") ?: throw ServerException.InvalidResponse()
+        if (data.opt("id") != workId) throw ServerException.InvalidResponse()
+        return SharedWorkSaveResult(parseSharedVersions(data, libraryId), root.optJSONObject("undo")?.stringOrNull("token"))
     }
 
     suspend fun bookMetadataSource(bookId: String): app.bookdock.android.model.BookMetadataSource? =

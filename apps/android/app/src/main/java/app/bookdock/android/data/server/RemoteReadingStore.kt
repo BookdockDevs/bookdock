@@ -845,8 +845,10 @@ class RemoteReadingStore internal constructor(
         account: ServerAccount,
         book: ServerBook,
     ): DownloadedEdition = withContext(Dispatchers.IO) {
+        if (server.account != account) throw CancellationException("Download account changed")
         val detail = server.bookDetail(book.id)
-        val rev = detail.revisionId ?: book.revisionId
+        if (detail.id != book.id) throw ServerException.InvalidResponse("unexpected_book")
+        val rev = detail.revisionId?.takeIf { it.isNotBlank() }
             ?: throw ServerException.InvalidResponse("missing_revision")
 
         val dir = accountReadingDir(account).apply { mkdirs() }
@@ -865,7 +867,9 @@ class RemoteReadingStore internal constructor(
             val remoteProgress = loadOpeningProgress(server, detail.id)
             // Validate the revision after reading both the publication and its record snapshots.
             val checkDetail = server.bookDetail(detail.id)
-            if (checkDetail.revisionId != null && checkDetail.revisionId != rev) {
+            if (server.account != account) throw CancellationException("Download account changed")
+            if (checkDetail.id != detail.id) throw ServerException.InvalidResponse("unexpected_book")
+            if (checkDetail.revisionId != rev) {
                 throw ServerException.Api(409, "READER_REVISION_CHANGED", "Book revision changed during download")
             }
             Files.move(tempFile.toPath(), finalFile.toPath(), StandardCopyOption.ATOMIC_MOVE)

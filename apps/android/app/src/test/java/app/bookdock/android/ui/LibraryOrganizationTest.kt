@@ -30,6 +30,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryOrganizationTest {
+    @Test
+    fun lateBatchResultsRequireTheOriginalLibrarySession() {
+        val origin = AppUiState(connectedAccount = ServerAccount("https://example.org", "alice"))
+        assertTrue(origin.sameLibrarySession(origin.copy()))
+        assertFalse(origin.sameLibrarySession(origin.copy(connectedAccount = ServerAccount("https://example.org", "bob"))))
+        assertFalse(origin.sameLibrarySession(origin.copy(connectedAccount = ServerAccount("https://other.org", "alice"))))
+        assertFalse(origin.sameLibrarySession(origin.copy(directorySession = 1)))
+        assertFalse(origin.sameLibrarySession(origin.copy(activeLibrary = ServerLibrary("s", "Shared", "shared"))))
+        assertFalse(origin.sameLibrarySession(origin.copy(viewingTrash = true)))
+    }
+
 
     @Test
     fun `prefetch follows the visible grid even when the most recent book is filtered out`() {

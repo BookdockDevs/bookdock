@@ -67,6 +67,7 @@ import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.interactions.UserAvatarCircle
 import app.bookdock.android.ui.theme.BookdockTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -145,7 +146,7 @@ fun AccountProfileScreen(
                 avatarKey = newKey
                 avatarBytes = newBytes
                 onShowToast(avatarUpdatedMsg)
-            }.onFailure { errorMessage = it.message }
+            }.onFailure { if (it !is CancellationException) errorMessage = it.message }
         }
     }
 
@@ -242,7 +243,7 @@ fun AccountProfileScreen(
                                     savedUsername = finalName
                                     savedBio = finalBio
                                     onShowToast(if (isSignedIn) savedAccountMsg else savedLocalMsg)
-                                }.onFailure { errorMessage = it.message }
+                                }.onFailure { if (it !is CancellationException) errorMessage = it.message }
                             }
                         }
                         .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -322,7 +323,7 @@ fun AccountProfileScreen(
                                         avatarKey = null
                                         avatarBytes = null
                                         onShowToast(avatarRemovedMsg)
-                                    }.onFailure { errorMessage = it.message }
+                                    }.onFailure { if (it !is CancellationException) errorMessage = it.message }
                                 }
                             },
                         )
@@ -424,7 +425,7 @@ fun AccountProfileScreen(
                                 val res = onUpdatePrivacy(isPublic, showStats, showShowcase, showActivity)
                                 updatingPrivacy = false
                                 res.onSuccess { privacy = it }
-                                    .onFailure { errorMessage = it.message }
+                                    .onFailure { if (it !is CancellationException) errorMessage = it.message }
                             }
                         }
                         PrivacyToggleRow(

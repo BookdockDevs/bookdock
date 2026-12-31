@@ -21,8 +21,11 @@ class DeviceBookExportTest {
                 entry("META-INF/container.xml", """<container><rootfiles><rootfile full-path="OPS/package.opf"/></rootfiles></container>""")
                 entry("OPS/package.opf", """<package xmlns="http://www.idpf.org/2007/opf">
                     <manifest><item id="a" href="10.xhtml"/><item id="b" href="../parts/2%20a.xhtml"/>
-                    <item id="n" href="nav.xhtml"/></manifest>
-                    <spine><itemref idref="b"/><itemref idref="a"/></spine></package>""")
+                    <item id="n" href="nav.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="image" href="cover.svg" media-type="image/svg+xml"/></manifest>
+                    <spine><itemref idref="n" linear="no"/><itemref idref="b"/>
+                    <itemref idref="image"/><itemref idref="a"/></spine></package>""")
+                entry("OPS/cover.svg")
                 entry("OPS/10.xhtml")
                 entry("OPS/nav.xhtml")
                 entry("parts/2 a.xhtml")

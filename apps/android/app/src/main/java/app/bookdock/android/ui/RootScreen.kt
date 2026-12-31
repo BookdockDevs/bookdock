@@ -233,7 +233,9 @@ fun RootScreen(
     val recentCandidate = remember(visibleBooks, state.connectedAccount, state.activeLibrary, state.sourceFilter, state.viewingTrash) {
         state.recentWarmupCandidate(visibleBooks)
     }
-    val warmupBook = if (state.activeReader == null && libraryActive && !showConnectSheet) {
+    val warmupBook = if (state.activeReader == null && !showConnectSheet &&
+        (libraryActive || currentRoute == ROUTE_BOOK_DETAIL)
+    ) {
         if (state.detailBookId != null) state.detailWarmupCandidate() else recentCandidate
     } else null
     LaunchedEffect(state.connectedAccount, state.activeReader != null, warmupBook?.id, warmupBook?.revisionId) {
@@ -874,33 +876,36 @@ fun RootScreen(
 
                     composable(ROUTE_ACCOUNT_PROFILE) {
                         val signedIn = state.connectedAccount != null
-                        app.bookdock.android.ui.settings.AccountProfileScreen(
-                            isSignedIn = signedIn,
-                            initialName = if (signedIn) state.accountProfile?.username.orEmpty() else state.localProfile.displayName,
-                            initialBio = if (signedIn) state.accountProfile?.bio.orEmpty() else state.localProfile.bio,
-                            initialAvatarKey = if (signedIn) state.accountProfile?.avatarKey else null,
-                            localAvatarBytes = if (signedIn) null else state.localAvatarBytes,
-                            privacyPrefs = state.profilePreferences,
-                            loadAvatarBytes = viewModel::loadAvatarByKey,
-                            onSaveProfile = viewModel::saveProfile,
-                            onUploadAvatar = viewModel::uploadProfileAvatar,
-                            onRemoveAvatar = viewModel::removeProfileAvatar,
-                            onUpdatePrivacy = viewModel::updateAccountPrivacy,
-                            onChangePassword = viewModel::changeAccountPassword,
-                            onPasswordChanged = {
-                                navController.popBackStack(RootTab.SETTINGS.route, inclusive = false)
-                            },
-                            onRefreshServerProfile = {
-                                runCatching {
-                                    val account = state.connectedAccount ?: throw IllegalStateException("Not connected")
-                                    val srv = viewModel.currentServer(account) ?: throw IllegalStateException("Not connected")
-                                    val profile = srv.me()
-                                    Triple(profile.username, profile.bio.orEmpty(), profile.avatarKey)
-                                }
-                            },
-                            onShowToast = viewModel::showToast,
-                            onBack = { navController.popBackStack() },
-                        )
+                        key(state.connectedAccount) {
+                            app.bookdock.android.ui.settings.AccountProfileScreen(
+                                isSignedIn = signedIn,
+                                initialName = if (signedIn) state.accountProfile?.username.orEmpty() else state.localProfile.displayName,
+                                initialBio = if (signedIn) state.accountProfile?.bio.orEmpty() else state.localProfile.bio,
+                                initialAvatarKey = if (signedIn) state.accountProfile?.avatarKey else null,
+                                localAvatarBytes = if (signedIn) null else state.localAvatarBytes,
+                                privacyPrefs = state.profilePreferences,
+                                loadAvatarBytes = viewModel::loadAvatarByKey,
+                                onSaveProfile = viewModel::saveProfile,
+                                onUploadAvatar = viewModel::uploadProfileAvatar,
+                                onRemoveAvatar = viewModel::removeProfileAvatar,
+                                onUpdatePrivacy = viewModel::updateAccountPrivacy,
+                                onChangePassword = viewModel::changeAccountPassword,
+                                onPasswordChanged = {
+                                    navController.popBackStack(RootTab.SETTINGS.route, inclusive = false)
+                                },
+                                onRefreshServerProfile = {
+                                    runCatching {
+                                        val account = state.connectedAccount ?: throw IllegalStateException("Not connected")
+                                        val srv = viewModel.currentServer(account) ?: throw IllegalStateException("Not connected")
+                                        val profile = srv.me()
+                                        if (viewModel.currentServer(account) !== srv) throw kotlinx.coroutines.CancellationException("Profile session changed")
+                                        Triple(profile.username, profile.bio.orEmpty(), profile.avatarKey)
+                                    }
+                                },
+                                onShowToast = viewModel::showToast,
+                                onBack = { navController.popBackStack() },
+                            )
+                        }
                     }
 
                     composable(ROUTE_NOTIFICATIONS) {

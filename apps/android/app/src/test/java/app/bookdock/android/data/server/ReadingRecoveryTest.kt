@@ -94,7 +94,7 @@ class ReadingRecoveryTest {
                             assertEquals("link", version.getString("id"))
                             assertEquals("unlisted", version.getJSONObject("patch").getString("status"))
                         }
-                        chain.reply(200, """{"data":{},"undo":{"token":"fixture-receipt"}}""")
+                        chain.reply(200, """{"data":{"id":"work","versions":[]},"undo":{"token":"fixture-receipt"}}""")
                     }
                     else -> chain.reply(200, """{"data":null}""")
                 }
@@ -460,6 +460,40 @@ class ReadingRecoveryTest {
         assertEquals(1, invalidations)
         runCatching { server.me() }
         assertEquals(3, calls.get())
+    }
+
+    @Test
+    fun downloadRequiresTheSameBookAndRevisionBeforeAndAfterReading() = runBlocking {
+        val root = Files.createTempDirectory("download-revision").toFile()
+        val session = ServerSession(ServerAccount("https://bookdock.example", "account"), "token")
+        val valid = """{"data":{"id":"book","revisionId":"rev"}}"""
+        var details = listOf(valid).iterator()
+        val server = BookDockServer(BookDockServer.normalizeBaseUrl(session.account.instanceUrl), {}, { _, _ -> }, session) {
+            addInterceptor { chain ->
+                when (chain.request().url.encodedPath) {
+                    "/api/v1/books/book" -> chain.reply(200, details.next())
+                    "/api/v1/books/book/file" -> chain.reply(200, "book", mediaType = "application/epub+zip")
+                    "/api/v1/progress/book" -> chain.reply(200, """{"data":null}""")
+                    "/api/v1/annotations/book/book" -> chain.reply(200, """{"data":[]}""")
+                    else -> error("Unexpected request")
+                }
+            }
+        }
+        try {
+            val store = RemoteReadingStore(File(root, "reading"), File(root, "cache"))
+            val book = server.bookDetail("book")
+            val missing = """{"data":{"id":"book"}}"""
+            val other = """{"data":{"id":"other","revisionId":"rev"}}"""
+            for (responses in listOf(listOf(missing), listOf(valid, missing), listOf(valid, other))) {
+                details = responses.iterator()
+                val failure = runCatching { store.downloadFullBook(server, session.account, book) }.exceptionOrNull()
+                assertTrue(failure is ServerException.InvalidResponse || (failure as? ServerException.Api)?.httpStatus == 409)
+                assertFalse(store.isDownloaded(session.account, "book"))
+                assertFalse(root.walk().any { it.extension in setOf("part", "epub") })
+            }
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     @Test

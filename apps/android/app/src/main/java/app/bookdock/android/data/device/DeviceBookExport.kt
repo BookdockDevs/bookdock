@@ -74,8 +74,12 @@ internal suspend fun publicationSpine(archive: ZipFile): Pair<String, List<Strin
     val items = root.elements("manifest").first().elements("item").associate {
         it.getAttribute("id") to it
     }
-    val paths = root.elements("spine").first().elements("itemref").map { ref ->
+    val textTypes = setOf("application/xhtml+xml", "text/html", "application/xml", "text/xml")
+    val paths = root.elements("spine").first().elements("itemref").mapNotNull { ref ->
+        if (ref.getAttribute("linear").equals("no", ignoreCase = true)) return@mapNotNull null
         val item = items.getValue(ref.getAttribute("idref"))
+        val type = item.getAttribute("media-type").trim().lowercase()
+        if (type.isNotEmpty() && type !in textTypes) return@mapNotNull null
         val href = item.getAttribute("href").replace(" ", "%20")
         val resolved = base.resolve(href)
         require(!resolved.isAbsolute && resolved.authority == null)

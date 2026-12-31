@@ -20,7 +20,8 @@ private val cfiAssertion = Regex("""\[(?:\^.|[^\]])*\]""")
 private val cfiNumber = Regex("""\d+(?:\.\d+)?""")
 
 private data class MarkPosition(val start: List<Double>, val end: List<Double>) {
-    val spine: Int? get() = start.getOrNull(1)?.toInt()?.div(2)?.takeIf { start.first() == 6.0 }
+    val spine: Int? get() = start.getOrNull(1)
+        ?.takeIf { start.first() == 6.0 && it > 0 && it.toInt().toDouble() == it }?.toInt()?.div(2)
 }
 
 private fun position(mark: ReaderMark): MarkPosition {
@@ -71,7 +72,7 @@ internal fun groupMarksByChapter(
             ?: byTitle[title]?.firstOrNull()
             ?: byBaseHref[href.substringBefore('#')]?.singleOrNull()
         if (index != null) ChapterKey(index, "")
-        else ChapterKey(null, title.ifEmpty { href })
+        else ChapterKey(null, if (title.isEmpty() && href.isNotEmpty()) "href:$href" else "title:$title")
     }
     val sourceOrder = groups.mapValues { (_, entries) ->
         entries.mapNotNull { it.importChapterIndex }.minOrNull()

@@ -244,6 +244,27 @@ class ServerContractTest {
     }
 
     @Test
+    fun malformedSharedReceiptsCannotReportSuccessfulWrites() = runBlocking {
+        var response = "{}"
+        val server = testServer { chain -> jsonReply(chain, 200, response) }
+        suspend fun rejected(write: suspend () -> Any?) {
+            assertTrue(runCatching { write() }.exceptionOrNull() is ServerException.InvalidResponse)
+        }
+        rejected { server.collectSharedVersion("lib", "link") }
+        rejected { server.deleteSharedBook("lib", "work") }
+        rejected { server.saveSharedWork("lib", "work", pinned = true) }
+        response = """{"data":{"id":"other","versions":[]}}"""
+        rejected { server.saveSharedWorkMetadata("lib", "work", JSONObject(), "link", JSONObject()) }
+        response = """{"data":{"id":"work"}}"""
+        rejected { server.saveSharedWork("lib", "work", hidden = true) }
+        response = """{"data":{"alreadyExists":"false","trashed":1}}"""
+        rejected { server.collectSharedVersion("lib", "link") }
+        rejected { server.deleteSharedBook("lib", "work", "link") }
+        response = """{"data":{}}"""
+        assertFalse(server.collectSharedVersion("lib", "link"))
+    }
+
+    @Test
     fun sharedDefaultAndCollectionUseRelationshipIds() = runBlocking {
         val paths = mutableListOf<String>()
         val server = testServer { chain ->

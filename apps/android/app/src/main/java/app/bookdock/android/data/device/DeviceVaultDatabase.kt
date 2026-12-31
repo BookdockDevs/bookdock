@@ -28,6 +28,13 @@ internal enum class ImportFileRecovery {
     RETRY,
 }
 
+internal fun recordMountedArchive(mounted: JSONObject, entryId: String, seconds: Int): Boolean {
+    // A zero-duration key still identifies a notes-only import on retry.
+    if (mounted.has(entryId) && seconds <= mounted.optInt(entryId)) return false
+    mounted.put(entryId, seconds.coerceAtLeast(0))
+    return true
+}
+
 internal fun trashExpiry(deletedAt: Long, retentionDays: Int): Long? =
     retentionDays.takeIf { it == 7 || it == 30 }?.let { deletedAt + it * 86_400_000L }
 
@@ -995,11 +1002,9 @@ class DeviceVaultDatabase private constructor(
                     db.insertOrThrow("device_marks", null, values)
                 }
             }
-            // The key also prevents a notes-only archive from being imported again.
             val payload = readBookRecordsLocked(db, bookId)
             val mounted = payload.optJSONObject("mountedArchiveDurations") ?: JSONObject()
-            if (!mounted.has(entryId) || durationSeconds > mounted.optInt(entryId)) {
-                mounted.put(entryId, durationSeconds.coerceAtLeast(0))
+            if (recordMountedArchive(mounted, entryId, durationSeconds)) {
                 payload.put("mountedArchiveDurations", mounted)
                 writeBookRecordsLocked(db, bookId, payload)
             }

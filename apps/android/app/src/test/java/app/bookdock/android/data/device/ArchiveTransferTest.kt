@@ -26,8 +26,42 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ArchiveTransferTest {
+    @Test
+    fun notesOnlyMountIsIdempotentAndCannotEraseRecordedTime() {
+        val mounted = JSONObject()
+        val id = "weread:web:ds:1"
+        assertTrue(recordMountedArchive(mounted, id, 0))
+        assertEquals(0, mounted.getInt(id))
+        assertFalse(recordMountedArchive(mounted, id, 0))
+        assertTrue(recordMountedArchive(mounted, id, 30))
+        assertFalse(recordMountedArchive(mounted, id, 0))
+        assertEquals(30, mounted.getInt(id))
+    }
+
     private fun tempHistoryFile(): File =
         File(Files.createTempDirectory("bd-history-test").toFile(), "legado.json")
+
+    @Test
+    fun damagedImportHistoryIsNeverOverwrittenByAnotherImport() {
+        val file = tempHistoryFile()
+        try {
+            val store = DeviceHistoryImport(file)
+            val incoming = DeviceHistoryImport.Entry("new", "New", marks = listOf(ReaderMark("m", ReaderMarkType.NOTE)))
+            val preview = DeviceHistoryImport.Preview(listOf(incoming), 0)
+            val valid = DeviceHistoryImport.Entry("old", "Old").toJson()
+            val damaged = DeviceHistoryImport.Entry("bad", "Bad").toJson()
+            for (record in listOf(JSONObject(), JSONObject(damaged.toString()).put("marks", JSONArray().put(JSONObject())),
+                JSONObject(damaged.toString()).put("time", JSONObject().put("source", JSONObject())), valid)) {
+                val original = JSONArray().put(valid).put(record).toString()
+                file.writeText(original)
+                assertTrue(runCatching { store.apply(preview, setOf("new"), ArchiveScope.ALL) }.isFailure)
+                assertEquals(original, file.readText())
+            }
+        } finally {
+            file.delete()
+            file.parentFile?.delete()
+        }
+    }
 
     @Test
     fun deviceHistoryImportMergesDeduplicatesAndMigratesDurationOwner() {

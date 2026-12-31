@@ -886,9 +886,15 @@ fun ReaderScreen(
                 if (item.own) item else fresh.find { it.mark.id == item.id && it.visibleAt(remoteContent.revisionId) }
                     ?.let { item.copy(mark = it.mark, remote = it) }
             }?.takeIf { it.isNotEmpty() }
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) {
-            // Preserve previously loaded shared ideas on transient refresh errors (mirrors iOS).
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A transient failure keeps the last snapshot, but revoked access must hide it.
+            if (e is app.bookdock.android.data.server.ServerException && (e.isUnauthorized || e.isPermissionOrMissing)) {
+                sharedIdeas = emptyList()
+                viewingIdeaList = null
+                if (viewingIdeaDetail?.own == false) viewingIdeaDetail = null
+            }
         }
     }
     val visibleIdeas = remember(sharedIdeas, marks, appearance.showFriendIdeas, session.offlineMode) {
