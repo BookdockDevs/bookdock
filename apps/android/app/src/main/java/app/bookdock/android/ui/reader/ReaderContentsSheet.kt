@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -77,6 +78,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -382,7 +384,7 @@ fun ReaderContentsSheet(
                     }
                 }
 
-                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline.copy(alpha = 0.2f))
 
                 Box(
                     modifier = Modifier
@@ -489,105 +491,113 @@ fun ReaderContentsSheet(
                         )
                     }
                 }
+            }
 
-                // Search tab docked glass input bar at bottom (mirrors iOS searchBottomBar).
-                if (tab == ReaderContentsTab.SEARCH) {
-                    Row(
+            // Floating search input bar over results (mirrors iOS searchBottomBar with safeAreaInset).
+            if (tab == ReaderContentsTab.SEARCH) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    BookdockGlassSurface(
+                        shape = CircleShape,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            .weight(1f)
+                            .height(44.dp),
                     ) {
-                        BookdockGlassSurface(
-                            shape = CircleShape,
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp),
+                                .fillMaxSize()
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Search,
-                                    contentDescription = null,
-                                    tint = colors.inkSecondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = stringResource(R.string.reader_search_placeholder),
-                                            fontSize = 15.sp,
-                                            color = colors.inkTertiary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = searchQuery,
-                                        onValueChange = onSearchQueryChange,
-                                        singleLine = true,
-                                        textStyle = TextStyle(
-                                            color = colors.ink,
-                                            fontSize = 15.sp,
-                                        ),
-                                        cursorBrush = SolidColor(colors.ink),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                        keyboardActions = KeyboardActions(onSearch = { submitSearch(searchQuery) }),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .focusRequester(searchFocusRequester),
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = null,
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.reader_search_placeholder),
+                                        fontSize = 15.sp,
+                                        color = colors.inkTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                if (searchQuery.isNotEmpty()) {
-                                    val clearLabel = stringResource(R.string.reader_search_clear_input)
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = onSearchQueryChange,
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        color = colors.ink,
+                                        fontSize = 15.sp,
+                                    ),
+                                    cursorBrush = SolidColor(colors.ink),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { submitSearch(searchQuery) }),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(searchFocusRequester),
+                                )
+                            }
+                            if (searchQuery.isNotEmpty()) {
+                                val clearLabel = stringResource(R.string.reader_search_clear_input)
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button) {
+                                            onSearchQueryChange("")
+                                            collapsedSearchGroups = emptySet()
+                                            onInvalidateSearch()
+                                            runCatching { searchFocusRequester.requestFocus() }
+                                        }
+                                        .semantics { contentDescription = clearLabel },
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(26.dp)
-                                            .clip(CircleShape)
-                                            .clickable(role = Role.Button) {
-                                                onSearchQueryChange("")
-                                                collapsedSearchGroups = emptySet()
-                                                onInvalidateSearch()
-                                                runCatching { searchFocusRequester.requestFocus() }
-                                            }
-                                            .semantics { contentDescription = clearLabel },
+                                            .size(18.dp)
+                                            .background(colors.inkTertiary.copy(alpha = 0.65f), CircleShape),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.Close,
                                             contentDescription = null,
-                                            tint = colors.inkTertiary,
-                                            modifier = Modifier.size(16.dp),
+                                            tint = colors.surface,
+                                            modifier = Modifier.size(11.dp),
                                         )
                                     }
                                 }
                             }
                         }
+                    }
 
-                        BookdockGlassSurface(shape = CircleShape) {
-                            Box(
-                                modifier = Modifier
-                                    .height(44.dp)
-                                    .clickable(role = Role.Button) {
-                                        focusManager.clearFocus()
-                                        onTabChange(ReaderContentsTab.CONTENTS)
-                                    }
-                                    .padding(horizontal = 16.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.action_cancel),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = colors.ink,
-                                )
-                            }
+                    BookdockGlassSurface(shape = CircleShape) {
+                        Box(
+                            modifier = Modifier
+                                .height(44.dp)
+                                .clickable(role = Role.Button) {
+                                    focusManager.clearFocus()
+                                    onTabChange(ReaderContentsTab.CONTENTS)
+                                }
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.action_cancel),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.ink,
+                            )
                         }
                     }
                 }
@@ -913,6 +923,7 @@ private fun SearchHeader(
                         color = colors.inkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (searching && searchProgress != null && searchProgress < 1.0) {
@@ -921,6 +932,7 @@ private fun SearchHeader(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = colors.inkSecondary,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
                         )
                     }
                 }
@@ -955,17 +967,22 @@ private fun SearchHeader(
         }
 
         if (searching) {
+            val targetFraction = (searchProgress ?: 0.0).coerceIn(0.0, 1.0).toFloat()
+            val animatedFraction by animateFloatAsState(
+                targetValue = targetFraction,
+                animationSpec = tween(160),
+                label = "searchProgress",
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.dp)
                     .background(colors.ink.copy(alpha = 0.06f)),
             ) {
-                val fraction = (searchProgress ?: 0.0).coerceIn(0.0, 1.0).toFloat()
-                if (fraction > 0f) {
+                if (animatedFraction > 0f) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(fraction)
+                            .fillMaxWidth(animatedFraction)
                             .fillMaxHeight()
                             .background(colors.ink.copy(alpha = 0.45f)),
                     )
@@ -1010,7 +1027,7 @@ private fun SearchIdleView(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 78.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
@@ -1097,6 +1114,11 @@ private fun SearchResultsList(
 ) {
     val colors = BookdockTheme.colors
     val dark = isSystemInDarkTheme()
+    val staleAlpha by animateFloatAsState(
+        targetValue = if (isSearchStale) 0.5f else 1f,
+        animationSpec = tween(150),
+        label = "searchStaleAlpha",
+    )
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = tocState.savedSearchFirstVisibleIndex,
         initialFirstVisibleItemScrollOffset = tocState.savedSearchFirstVisibleOffset,
@@ -1109,9 +1131,10 @@ private fun SearchResultsList(
         }
     }
 
+    val groupHeaderBg = lerp(colors.surface, colors.surfaceMuted, 0.62f)
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(bottom = 18.dp),
+        contentPadding = PaddingValues(bottom = 78.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
         if (searchFailed) {
@@ -1217,8 +1240,8 @@ private fun SearchResultsList(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .alpha(if (isSearchStale) 0.5f else 1f)
-                                .background(colors.surface)
+                                .alpha(staleAlpha)
+                                .background(groupHeaderBg)
                                 .clickable(enabled = !isSearchStale, role = Role.Button) {
                                     onToggleGroup(group.id)
                                 },
@@ -1250,9 +1273,9 @@ private fun SearchResultsList(
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = colors.inkSecondary,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
                                 )
                             }
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                         }
                     }
                 }
@@ -1266,13 +1289,13 @@ private fun SearchResultsList(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .alpha(if (isSearchStale) 0.5f else 1f),
+                                .alpha(staleAlpha),
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp)
-                                    .clip(BookdockShapeTokens.control)
+                                    .padding(horizontal = 8.dp, vertical = if (isSelected) 2.dp else 0.dp)
+                                    .clip(ContinuousRoundedCornerShape(10.dp))
                                     .background(if (isSelected) colors.ink.copy(alpha = 0.065f) else Color.Transparent)
                                     .clickable(enabled = !isSearchStale, role = Role.Button) {
                                         onSelectMatch(item.match)
@@ -1285,11 +1308,13 @@ private fun SearchResultsList(
                                 Box(
                                     modifier = Modifier
                                         .padding(top = 1.dp)
+                                        .widthIn(min = 22.dp)
+                                        .heightIn(min = 20.dp)
                                         .background(
                                             if (isSelected) colors.ink else colors.ink.copy(alpha = 0.08f),
                                             ContinuousRoundedCornerShape(5.dp),
                                         )
-                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
@@ -1297,6 +1322,7 @@ private fun SearchResultsList(
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (isSelected) colors.surface else colors.inkSecondary,
+                                        style = TextStyle(fontFeatureSettings = "tnum"),
                                     )
                                 }
                                 Text(
@@ -1325,7 +1351,7 @@ private fun SearchResultsList(
                                 HorizontalDivider(
                                     modifier = Modifier.padding(start = 50.dp, end = 20.dp),
                                     thickness = 0.5.dp,
-                                    color = colors.hairline,
+                                    color = colors.hairline.copy(alpha = 0.35f),
                                 )
                             }
                         }

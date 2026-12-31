@@ -180,7 +180,7 @@ internal fun ReaderDataSheet(
                 Spacer(modifier = Modifier.size(34.dp))
                 Text(
                     text = stringResource(R.string.reader_data_title),
-                    fontSize = 17.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.ink,
                     textAlign = TextAlign.Center,

@@ -723,7 +723,7 @@ internal fun ReaderShareSheet(
                 )
                 Text(
                     text = stringResource(R.string.share_card_title),
-                    fontSize = 17.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.ink,
                     modifier = Modifier.align(Alignment.Center),

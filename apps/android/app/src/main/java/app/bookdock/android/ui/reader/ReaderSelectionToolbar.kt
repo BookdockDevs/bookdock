@@ -35,10 +35,14 @@ import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -76,7 +80,9 @@ import app.bookdock.android.model.ReaderHighlightColor
 import app.bookdock.android.model.ReaderHighlightMemory
 import app.bookdock.android.model.ReaderHighlightStyle
 import app.bookdock.android.model.ReaderMark
+import app.bookdock.android.model.ReaderSelectionAction
 import app.bookdock.android.model.ReaderSelectionEvent
+import app.bookdock.android.model.ReaderSelectionToolbarPreferences
 import app.bookdock.android.ui.components.BookdockGlassSurface
 import app.bookdock.android.ui.theme.BookdockTheme
 import kotlin.math.roundToInt
@@ -133,23 +139,33 @@ fun ReaderSelectionToolbar(
         val safeTop = WindowInsets.safeDrawing.getTop(density)
         val safeBottom = WindowInsets.safeDrawing.getBottom(density)
         val marginPx = with(density) { 16.dp.roundToPx() }
-        val gapPx = with(density) { 12.dp.roundToPx() }
         val fallbackTopY = safeTop + with(density) { 64.dp.roundToPx() }
+        val maxBubbleWidth = (maxWidth - 32.dp).coerceAtLeast(0.dp)
 
-        val anchorRect = selection.geometry?.focusRect ?: selection.geometry?.rect ?: selection.rect
-        val preferBelow = selection.geometry?.preferBelow == true
+        val geometry = selection.geometry
+        val anchorRect = geometry?.rect ?: selection.rect ?: geometry?.focusRect
+        val horizontalAnchorRect = geometry?.focusRect ?: anchorRect
+        val preferBelow = geometry?.preferBelow == true
+        val gapPx = with(density) {
+            val gapDp = if (geometry != null && !geometry.isNative) {
+                14.0
+            } else {
+                val halfLeading = geometry?.let { maxOf(0.0, (it.lineHeight - it.fontSize) / 2.0) } ?: 0.0
+                (16.0 + halfLeading + 6.0).coerceIn(16.0, 44.0)
+            }
+            gapDp.toFloat().dp.roundToPx()
+        }
 
-        val (offset, placedBelow) = remember(anchorRect, preferBelow, bubbleWidthPx, bubbleHeightPx, containerW, containerH, safeTop, safeBottom) {
+        val (offset, placedBelow) = remember(anchorRect, horizontalAnchorRect, preferBelow, gapPx, bubbleWidthPx, bubbleHeightPx, containerW, containerH, safeTop, safeBottom) {
             val bw = bubbleWidthPx.takeIf { it > 0 } ?: with(density) { 260.dp.roundToPx() }
             val bh = bubbleHeightPx.takeIf { it > 0 } ?: with(density) { 52.dp.roundToPx() }
             if (anchorRect == null) {
                 IntOffset(((containerW - bw) / 2).coerceAtLeast(marginPx), fallbackTopY) to true
             } else {
-                val rectLeft = with(density) { anchorRect.x.dp.toPx() }
                 val rectTop = with(density) { anchorRect.y.dp.toPx() }
-                val rectWidth = with(density) { anchorRect.width.dp.toPx() }
                 val rectHeight = with(density) { anchorRect.height.dp.toPx() }
-                val centerX = rectLeft + rectWidth / 2f
+                val hRect = horizontalAnchorRect ?: anchorRect
+                val centerX = with(density) { (hRect.x + hRect.width / 2.0).toFloat().dp.toPx() }
                 val x = (centerX - bw / 2f).roundToInt()
                     .coerceIn(marginPx, (containerW - bw - marginPx).coerceAtLeast(marginPx))
 
@@ -164,7 +180,7 @@ fun ReaderSelectionToolbar(
                     !preferBelow && fitsAbove -> false
                     fitsBelow -> true
                     fitsAbove -> false
-                    else -> (maxY - rectTop) > (rectTop - minY)
+                    else -> (maxY - (rectTop + rectHeight)) > (rectTop - minY)
                 }
                 val rawY = if (below) belowY else aboveY
                 IntOffset(x, rawY.coerceIn(minY, maxY)) to below
@@ -175,7 +191,7 @@ fun ReaderSelectionToolbar(
             modifier = Modifier
                 .offset { offset }
                 .graphicsLayer { alpha = if (measured) 1f else 0f }
-                .widthIn(max = (maxWidth - 32.dp).coerceAtLeast(0.dp))
+                .widthIn(max = maxBubbleWidth)
                 .onSizeChanged { size ->
                     bubbleWidthPx = size.width
                     bubbleHeightPx = size.height
@@ -186,7 +202,9 @@ fun ReaderSelectionToolbar(
             if (placedBelow) {
                 SelectionActionBubble(
                     hasExisting = existingMark != null,
+                    highlightActive = showStyleBar,
                     canSearch = canSearch,
+                    maxWidth = maxBubbleWidth,
                     selectionPrefs = selectionPrefs,
                     onHighlight = {
                         showStyleBar = true
@@ -198,6 +216,7 @@ fun ReaderSelectionToolbar(
                     onCopy = onCopy,
                     onDictionary = onDictionary,
                     onTranslate = onTranslate,
+                    onSpeak = onSpeak,
                     onShare = onShare,
                     onSearch = onSearch,
                     onAi = onAi,
@@ -213,10 +232,13 @@ fun ReaderSelectionToolbar(
                         selectedStyle = selectedStyle,
                         selectedColor = selectedColor,
                         onSelectStyle = { style ->
-                            draftStyle = style
                             val remembered = highlightMemory.colorFor(style)
-                            draftColor = remembered
-                            onHighlight(style, draftColor)
+                            if (existingMark != null) {
+                                onHighlight(style, remembered)
+                            } else {
+                                draftStyle = style
+                                draftColor = remembered
+                            }
                         },
                         onSelectColor = { color ->
                             draftColor = color
@@ -234,10 +256,13 @@ fun ReaderSelectionToolbar(
                         selectedStyle = selectedStyle,
                         selectedColor = selectedColor,
                         onSelectStyle = { style ->
-                            draftStyle = style
                             val remembered = highlightMemory.colorFor(style)
-                            draftColor = remembered
-                            onHighlight(style, draftColor)
+                            if (existingMark != null) {
+                                onHighlight(style, remembered)
+                            } else {
+                                draftStyle = style
+                                draftColor = remembered
+                            }
                         },
                         onSelectColor = { color ->
                             draftColor = color
@@ -247,7 +272,9 @@ fun ReaderSelectionToolbar(
                 }
                 SelectionActionBubble(
                     hasExisting = existingMark != null,
+                    highlightActive = showStyleBar,
                     canSearch = canSearch,
+                    maxWidth = maxBubbleWidth,
                     selectionPrefs = selectionPrefs,
                     onHighlight = {
                         showStyleBar = true
@@ -259,6 +286,7 @@ fun ReaderSelectionToolbar(
                     onCopy = onCopy,
                     onDictionary = onDictionary,
                     onTranslate = onTranslate,
+                    onSpeak = onSpeak,
                     onShare = onShare,
                     onSearch = onSearch,
                     onAi = onAi,
@@ -270,11 +298,23 @@ fun ReaderSelectionToolbar(
     }
 }
 
+private data class SelectionBubbleAction(
+    val id: String,
+    val label: String,
+    val icon: ImageVector? = null,
+    val tint: Color,
+    val active: Boolean = false,
+    val onClick: () -> Unit,
+    val customIcon: (@Composable (Color) -> Unit)? = null,
+)
+
 @Composable
 private fun SelectionActionBubble(
     hasExisting: Boolean,
+    highlightActive: Boolean,
     canSearch: Boolean,
-    selectionPrefs: app.bookdock.android.model.ReaderSelectionToolbarPreferences,
+    maxWidth: androidx.compose.ui.unit.Dp,
+    selectionPrefs: ReaderSelectionToolbarPreferences,
     onHighlight: () -> Unit,
     onNote: () -> Unit,
     onCopy: () -> Unit,
@@ -288,100 +328,182 @@ private fun SelectionActionBubble(
     onDelete: (() -> Unit)?,
 ) {
     val colors = BookdockTheme.colors
-    val orderedVisible = selectionPrefs.normalized().let { prefs ->
-        prefs.order.filter { it.isSupportedOnAndroid && it !in prefs.hidden }
-    }.ifEmpty {
-        listOf(app.bookdock.android.model.ReaderSelectionAction.COPY)
-    }
-    BookdockGlassSurface(shape = CircleShape) {
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            if (hasExisting && onDelete != null) {
-                SelectionActionItem(
+    val accent = MaterialTheme.colorScheme.primary
+    val deleteLabel = stringResource(R.string.action_delete)
+    val highlightLabel = stringResource(R.string.annotation_highlight)
+    val noteLabel = stringResource(R.string.annotation_note)
+    val copyLabel = stringResource(R.string.action_copy)
+    val dictionaryLabel = stringResource(R.string.reader_toolbar_sel_dictionary)
+    val translateLabel = stringResource(R.string.reader_toolbar_sel_translate)
+    val speakLabel = stringResource(R.string.reader_toolbar_sel_speak)
+    val shareLabel = stringResource(R.string.action_share)
+    val searchLabel = stringResource(R.string.action_search)
+    val aiLabel = stringResource(R.string.reader_toolbar_sel_ai)
+    val replaceLabel = stringResource(R.string.replacement_action)
+    val moreLabel = stringResource(R.string.more_actions)
+
+    val prefs = selectionPrefs.normalized()
+    val actions = buildList {
+        var includedDelete = false
+        for (action in prefs.order) {
+            if (!action.isSupportedOnAndroid) continue
+            if (action == ReaderSelectionAction.HIGHLIGHT && hasExisting && onDelete != null) {
+                if (action !in prefs.hidden) {
+                    includedDelete = true
+                    add(
+                        SelectionBubbleAction(
+                            id = "delete",
+                            label = deleteLabel,
+                            icon = Icons.Outlined.Delete,
+                            tint = colors.destructive,
+                            onClick = onDelete,
+                        )
+                    )
+                }
+                continue
+            }
+            if (action in prefs.hidden) continue
+            when (action) {
+                ReaderSelectionAction.HIGHLIGHT -> add(
+                    SelectionBubbleAction(
+                        id = "highlight",
+                        label = highlightLabel,
+                        tint = if (highlightActive) accent else colors.ink,
+                        active = highlightActive,
+                        onClick = onHighlight,
+                        customIcon = { tint ->
+                            HighlighterGlyph(
+                                color = tint,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        },
+                    )
+                )
+                ReaderSelectionAction.NOTE -> add(
+                    SelectionBubbleAction("note", noteLabel, Icons.Outlined.Lightbulb, colors.ink, onClick = onNote)
+                )
+                ReaderSelectionAction.COPY -> add(
+                    SelectionBubbleAction("copy", copyLabel, Icons.Outlined.ContentCopy, colors.ink, onClick = onCopy)
+                )
+                ReaderSelectionAction.DICTIONARY -> if (onDictionary != null) {
+                    add(SelectionBubbleAction("dictionary", dictionaryLabel, Icons.AutoMirrored.Outlined.MenuBook, colors.ink, onClick = onDictionary))
+                }
+                ReaderSelectionAction.TRANSLATE -> if (onTranslate != null) {
+                    add(SelectionBubbleAction("translate", translateLabel, Icons.Outlined.Translate, colors.ink, onClick = onTranslate))
+                }
+                ReaderSelectionAction.SPEAK -> if (onSpeak != null) {
+                    add(SelectionBubbleAction("speak", speakLabel, Icons.Outlined.GraphicEq, colors.ink, onClick = onSpeak))
+                }
+                ReaderSelectionAction.SHARE -> add(
+                    SelectionBubbleAction("share", shareLabel, Icons.Outlined.Share, colors.ink, onClick = onShare)
+                )
+                ReaderSelectionAction.SEARCH -> if (canSearch) {
+                    add(SelectionBubbleAction("search", searchLabel, Icons.Outlined.Search, colors.ink, onClick = onSearch))
+                }
+                ReaderSelectionAction.AI -> if (onAi != null) {
+                    add(SelectionBubbleAction("ai", aiLabel, Icons.Outlined.AutoAwesome, colors.ink, onClick = onAi))
+                }
+                ReaderSelectionAction.REPLACE -> if (onReplace != null) {
+                    add(SelectionBubbleAction("replace", replaceLabel, Icons.Outlined.FindReplace, colors.ink, onClick = onReplace))
+                }
+                else -> Unit
+            }
+        }
+        if (hasExisting && !includedDelete && onDelete != null) {
+            add(
+                0,
+                SelectionBubbleAction(
+                    id = "delete",
+                    label = deleteLabel,
                     icon = Icons.Outlined.Delete,
-                    label = stringResource(R.string.action_delete),
                     tint = colors.destructive,
                     onClick = onDelete,
                 )
+            )
+        }
+        if (isEmpty()) {
+            add(SelectionBubbleAction("copy", copyLabel, Icons.Outlined.ContentCopy, colors.ink, onClick = onCopy))
+        }
+    }
+
+    val buttonWidthDp = 36f
+    val spacingDp = 2f
+    val horizontalPaddingDp = 12f
+    val maxButtons = ((maxWidth.value - horizontalPaddingDp + spacingDp) / (buttonWidthDp + spacingDp))
+        .toInt()
+        .coerceAtLeast(1)
+    val visibleActions = if (actions.size <= maxButtons) actions else actions.take((maxButtons - 1).coerceAtLeast(1))
+    val overflowActions = if (actions.size <= maxButtons) emptyList() else actions.drop(visibleActions.size)
+    var overflowExpanded by remember(overflowActions.size) { mutableStateOf(false) }
+
+    BookdockGlassSurface(shape = CircleShape) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            for (action in visibleActions) {
+                val customIcon = action.customIcon
+                if (customIcon != null) {
+                    SelectionActionContentItem(
+                        label = action.label,
+                        active = action.active,
+                        onClick = action.onClick,
+                    ) {
+                        customIcon(action.tint)
+                    }
+                } else {
+                    SelectionActionItem(
+                        icon = requireNotNull(action.icon),
+                        label = action.label,
+                        tint = action.tint,
+                        active = action.active,
+                        onClick = action.onClick,
+                    )
+                }
             }
-            for (action in orderedVisible) {
-                when (action) {
-                    app.bookdock.android.model.ReaderSelectionAction.HIGHLIGHT -> {
-                        if (!(hasExisting && onDelete != null)) {
-                            SelectionActionContentItem(
-                                label = stringResource(R.string.annotation_highlight),
-                                onClick = onHighlight,
-                            ) {
-                                HighlighterGlyph(
-                                    color = colors.ink,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            }
+            if (overflowActions.isNotEmpty()) {
+                Box {
+                    SelectionActionItem(
+                        icon = Icons.Outlined.MoreHoriz,
+                        label = moreLabel,
+                        tint = colors.ink,
+                        onClick = { overflowExpanded = true },
+                    )
+                    DropdownMenu(
+                        expanded = overflowExpanded,
+                        onDismissRequest = { overflowExpanded = false },
+                        containerColor = colors.surface,
+                    ) {
+                        for (action in overflowActions) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = action.label,
+                                        color = action.tint,
+                                        fontSize = 14.sp,
+                                    )
+                                },
+                                leadingIcon = {
+                                    val customIcon = action.customIcon
+                                    if (customIcon != null) {
+                                        customIcon(action.tint)
+                                    } else {
+                                        Icon(
+                                            imageVector = requireNotNull(action.icon),
+                                            contentDescription = null,
+                                            tint = action.tint,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    overflowExpanded = false
+                                    action.onClick()
+                                },
+                            )
                         }
                     }
-                    app.bookdock.android.model.ReaderSelectionAction.NOTE -> SelectionActionItem(
-                        icon = Icons.Outlined.Lightbulb,
-                        label = stringResource(R.string.annotation_note),
-                        onClick = onNote,
-                    )
-                    app.bookdock.android.model.ReaderSelectionAction.COPY -> SelectionActionItem(
-                        icon = Icons.Outlined.ContentCopy,
-                        label = stringResource(R.string.action_copy),
-                        onClick = onCopy,
-                    )
-                    app.bookdock.android.model.ReaderSelectionAction.DICTIONARY -> if (onDictionary != null) {
-                        SelectionActionItem(
-                            icon = Icons.AutoMirrored.Outlined.MenuBook,
-                            label = stringResource(R.string.reader_toolbar_sel_dictionary),
-                            onClick = onDictionary,
-                        )
-                    }
-                    app.bookdock.android.model.ReaderSelectionAction.TRANSLATE -> if (onTranslate != null) {
-                        SelectionActionItem(
-                            icon = Icons.Outlined.Translate,
-                            label = stringResource(R.string.reader_toolbar_sel_translate),
-                            onClick = onTranslate,
-                        )
-                    }
-                    app.bookdock.android.model.ReaderSelectionAction.SPEAK -> if (onSpeak != null) {
-                        SelectionActionItem(
-                            icon = Icons.Outlined.GraphicEq,
-                            label = stringResource(R.string.reader_toolbar_sel_speak),
-                            onClick = onSpeak,
-                        )
-                    }
-                    app.bookdock.android.model.ReaderSelectionAction.SHARE -> SelectionActionItem(
-                        icon = Icons.Outlined.Share,
-                        label = stringResource(R.string.action_share),
-                        onClick = onShare,
-                    )
-                    app.bookdock.android.model.ReaderSelectionAction.SEARCH -> if (canSearch) {
-                        SelectionActionItem(
-                            icon = Icons.Outlined.Search,
-                            label = stringResource(R.string.action_search),
-                            onClick = onSearch,
-                        )
-                    }
-                    app.bookdock.android.model.ReaderSelectionAction.AI -> if (onAi != null) {
-                        SelectionActionItem(
-                            icon = Icons.Outlined.AutoAwesome,
-                            label = stringResource(R.string.reader_toolbar_sel_ai),
-                            onClick = onAi,
-                        )
-                    }
-                    app.bookdock.android.model.ReaderSelectionAction.REPLACE -> if (onReplace != null) {
-                        SelectionActionItem(
-                            icon = Icons.Outlined.FindReplace,
-                            label = stringResource(R.string.replacement_action),
-                            onClick = onReplace,
-                        )
-                    }
-                    else -> Unit
                 }
             }
         }
@@ -393,12 +515,15 @@ private fun SelectionActionItem(
     icon: ImageVector,
     label: String,
     tint: Color = BookdockTheme.colors.ink,
+    active: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val colors = BookdockTheme.colors
     Box(
         modifier = Modifier
             .size(36.dp)
             .clip(CircleShape)
+            .background(if (active) colors.ink.copy(alpha = 0.10f) else Color.Transparent)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
@@ -415,13 +540,16 @@ private fun SelectionActionItem(
 @Composable
 private fun SelectionActionContentItem(
     label: String,
+    active: Boolean = false,
     onClick: () -> Unit,
     content: @Composable () -> Unit,
 ) {
+    val colors = BookdockTheme.colors
     Box(
         modifier = Modifier
             .size(36.dp)
             .clip(CircleShape)
+            .background(if (active) colors.ink.copy(alpha = 0.10f) else Color.Transparent)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
@@ -489,14 +617,18 @@ private fun HighlightStyleBar(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(if (isSelected) 22.dp else 18.dp)
+                            .size(26.dp)
+                            .border(
+                                width = if (isSelected) 1.5.dp else 0.dp,
+                                color = if (isSelected) colors.ink.copy(alpha = 0.7f) else Color.Transparent,
+                                shape = CircleShape,
+                            )
+                            .padding(3.dp)
                             .background(c.color, CircleShape)
-                            .then(
-                                if (isSelected) {
-                                    Modifier.border(2.dp, colors.ink.copy(alpha = 0.8f), CircleShape)
-                                } else {
-                                    Modifier.border(0.5.dp, Color.Black.copy(alpha = 0.14f), CircleShape)
-                                },
+                            .border(
+                                width = 0.5.dp,
+                                color = if (isSelected) Color.Transparent else Color.Black.copy(alpha = 0.14f),
+                                shape = CircleShape,
                             ),
                     )
                 }

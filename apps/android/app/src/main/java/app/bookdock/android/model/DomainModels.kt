@@ -603,6 +603,9 @@ data class ReaderThemeSource(
     val presets: Map<String, String>
         get() = presetNames(deviceConfig) + presetNames(readingConfig)
 
+    val presetDetails: Map<String, Pair<Int, Double>>
+        get() = presetMetrics(deviceConfig) + presetMetrics(readingConfig)
+
     fun isAccountPreset(id: String): Boolean = presetNames(readingConfig).containsKey(id)
 
     companion object {
@@ -614,6 +617,17 @@ data class ReaderThemeSource(
                 val id = preset.optString("id")
                 val name = preset.optString("name")
                 if (id.isNotBlank() && name.isNotBlank()) put(id, name)
+            }
+        }
+
+        private fun presetMetrics(config: String?): Map<String, Pair<Int, Double>> = buildMap {
+            val presets = config?.let { runCatching { JSONObject(it).optJSONArray("presets") }.getOrNull() }
+                ?: return@buildMap
+            for (index in 0 until presets.length()) {
+                val preset = presets.optJSONObject(index) ?: continue
+                val id = preset.optString("id").takeIf(String::isNotBlank) ?: continue
+                val snapshot = preset.optJSONObject("snapshot") ?: continue
+                put(id, snapshot.optInt("fontSize", 20) to snapshot.optDouble("lineHeight", 1.6))
             }
         }
 

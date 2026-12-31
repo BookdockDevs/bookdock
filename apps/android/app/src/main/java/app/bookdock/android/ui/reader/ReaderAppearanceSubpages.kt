@@ -77,6 +77,7 @@ internal enum class AppearanceSubpage {
     DISPLAY,
     THEME,
     TOOLBAR,
+    REPLACEMENTS,
     MORE_SETTINGS,
 }
 
@@ -791,8 +792,13 @@ internal fun SubpageScaffold(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(
+                    start = app.bookdock.android.ui.components.BookdockSpacing.sheetHorizontal,
+                    end = app.bookdock.android.ui.components.BookdockSpacing.sheetHorizontal,
+                    top = 4.dp,
+                    bottom = 20.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(app.bookdock.android.ui.components.BookdockSpacing.sheetSectionGap),
             content = content,
         )
     }
@@ -803,7 +809,7 @@ private fun SubpageSection(
     title: String,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(app.bookdock.android.ui.components.BookdockSpacing.sectionHeaderGap)) {
         Text(
             text = title,
             fontSize = 12.sp,

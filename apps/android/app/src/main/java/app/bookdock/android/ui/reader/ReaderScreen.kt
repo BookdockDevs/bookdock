@@ -75,6 +75,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -85,6 +86,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -341,7 +343,6 @@ fun ReaderScreen(
     )
     val idleSpeechFlow = remember { kotlinx.coroutines.flow.MutableStateFlow(app.bookdock.android.model.ReaderSpeechState.IDLE) }
     val speechState by (speechSession?.controller?.state ?: idleSpeechFlow).collectAsState()
-    var showReplacementsSheet by remember(session.generation) { mutableStateOf(false) }
     var selectionReplacementTarget by remember(session.generation) { mutableStateOf<ReaderSelectionEvent?>(null) }
     var dictionaryTarget by remember(session.generation, connectedAccount) { mutableStateOf<String?>(null) }
     var translationTarget by remember(session.generation, connectedAccount) { mutableStateOf<String?>(null) }
@@ -442,7 +443,7 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(session.generation, connectedAccount, showReplacementsSheet) {
+    LaunchedEffect(session.generation, connectedAccount) {
         if (supportsReplacements) {
             refreshReplacementList(triggerRemount = false)
         }
@@ -1150,7 +1151,7 @@ fun ReaderScreen(
     }
 
     fun timerPanelOpen() = showContentsSheet || showAppearanceSheet || showNotesSheet || showDataSheet || showAiSheet || showAutoReadingSheet || speechSession?.sheetOpen == true ||
-        showReplacementsSheet || selectionReplacementTarget != null || dictionaryTarget != null || translationTarget != null || searchNavigatorVisible || manualTimer != null || pendingManualTime != null
+        selectionReplacementTarget != null || dictionaryTarget != null || translationTarget != null || searchNavigatorVisible || manualTimer != null || pendingManualTime != null
     fun timerBodyVisible() = ready && session.openError == null && localFailure == null &&
         !speechState.isSpeaking && !timerPanelOpen() && noteDraft == null
 
@@ -1208,7 +1209,7 @@ fun ReaderScreen(
             latestManualTimerActive(false)
         }
     }
-    val hideSystemBars = ready && !chromeVisible && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet && !showAiSheet && !showAutoReadingSheet && !showReplacementsSheet && failureMessage == null
+    val hideSystemBars = ready && !chromeVisible && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet && !showAiSheet && !showAutoReadingSheet && failureMessage == null
     LaunchedEffect(hideSystemBars) {
         val win = activity?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(win, view)
@@ -1226,11 +1227,12 @@ fun ReaderScreen(
         }
     }
 
-    val isLoading = failureMessage == null && (session.opening || !ready || sectionLoading || jumping)
-    LaunchedEffect(isLoading, ready, jumping) {
+    val effectiveJumping = jumping || searchNavigationPending
+    val isLoading = failureMessage == null && (session.opening || !ready || sectionLoading || effectiveJumping)
+    LaunchedEffect(isLoading, ready, effectiveJumping) {
         showLoadingIndicator = false
         if (isLoading) {
-            delay(if (!ready) 350L else if (jumping) 120L else 250L)
+            delay(if (!ready) 350L else if (effectiveJumping) 120L else 250L)
             showLoadingIndicator = true
         }
     }
@@ -1274,10 +1276,6 @@ fun ReaderScreen(
             showContentsSheet -> showContentsSheet = false
             showAppearanceSheet -> showAppearanceSheet = false
             showAutoReadingSheet -> showAutoReadingSheet = false
-            showReplacementsSheet -> {
-                showReplacementsSheet = false
-                showAppearanceSheet = true
-            }
             selectionReplacementTarget != null -> selectionReplacementTarget = null
             dictionaryTarget != null -> {
                 dictionaryTarget = null
@@ -1707,21 +1705,45 @@ fun ReaderScreen(
             exit = fadeOut(tween(200)),
             modifier = Modifier.align(Alignment.Center),
         ) {
-            BookdockGlassSurface(
-                shape = CircleShape,
-                modifier = Modifier
-                    .size(46.dp)
-                    .semantics { contentDescription = loadingStatus },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(19.dp),
-                        color = colors.ink,
-                        strokeWidth = 2.dp,
-                    )
+            // Leave room inside the AnimatedVisibility layer so the dropShadow is never clipped to a square during fade.
+            Box(modifier = Modifier.padding(24.dp)) {
+                BookdockGlassSurface(
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .semantics { contentDescription = loadingStatus },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(19.dp),
+                            color = colors.ink,
+                            strokeWidth = 2.dp,
+                        )
+                    }
                 }
             }
         }
+
+        // Use ignoring-visibility insets so chrome capsules never jump while system bars animate in/out.
+        val insetDensity = LocalDensity.current
+        val rootInsets = ViewCompat.getRootWindowInsets(view)
+        val stableSafeInsets = rootInsets?.getInsetsIgnoringVisibility(
+            WindowInsetsCompat.Type.statusBars() or
+                WindowInsetsCompat.Type.navigationBars() or
+                WindowInsetsCompat.Type.displayCutout(),
+        )
+        val stableNavInsets = rootInsets?.getInsetsIgnoringVisibility(
+            WindowInsetsCompat.Type.navigationBars(),
+        )
+        val stableStatusInsets = rootInsets?.getInsetsIgnoringVisibility(
+            WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout(),
+        )
+        val stableTopDp = with(insetDensity) { (stableSafeInsets?.top ?: 0).toDp() }
+        val stableBottomDp = with(insetDensity) { (stableSafeInsets?.bottom ?: 0).toDp() }
+        val stableLeftDp = with(insetDensity) { (stableSafeInsets?.left ?: 0).toDp() }
+        val stableRightDp = with(insetDensity) { (stableSafeInsets?.right ?: 0).toDp() }
+        val stableStatusTopDp = with(insetDensity) { (stableStatusInsets?.top ?: 0).toDp() }
+        val stableNavBottomDp = with(insetDensity) { (stableNavInsets?.bottom ?: 0).toDp() }
 
         if (failureMessage == null) {
             ReaderAutoReadingProgressBar(
@@ -1730,7 +1752,7 @@ fun ReaderScreen(
                 enabled = autoReadingPrefs.showProgressBar,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.statusBars),
+                    .padding(top = stableStatusTopDp),
             )
         }
 
@@ -1742,7 +1764,7 @@ fun ReaderScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing),
+                .padding(top = stableTopDp, start = stableLeftDp, end = stableRightDp),
         ) {
             Row(
                 modifier = Modifier
@@ -1846,12 +1868,16 @@ fun ReaderScreen(
         }
 
         // Bottom Controls Stack: Retry Pill + History Pill + Floating Bottom Capsule.
+        val bottomLiftExtra = (24.dp - stableNavBottomDp).coerceAtLeast(0.dp)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(bottom = 12.dp),
+                .padding(
+                    start = stableLeftDp,
+                    end = stableRightDp,
+                    bottom = stableBottomDp + 12.dp + bottomLiftExtra,
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1999,12 +2025,12 @@ fun ReaderScreen(
                 val closeLabel = stringResource(R.string.reader_search_close)
                 BookdockGlassSurface(shape = CircleShape) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.height(36.dp).padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(width = 36.dp, height = 38.dp)
+                                .size(width = 36.dp, height = 36.dp)
                                 .clip(CircleShape)
                                 .clickable(enabled = count > 1 && !searchNavigationPending, role = Role.Button) {
                                     val target = searchMatches[(index - 1 + count) % count]
@@ -2022,7 +2048,7 @@ fun ReaderScreen(
                         }
                         Box(
                             modifier = Modifier
-                                .height(38.dp)
+                                .height(36.dp)
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button) {
                                     contentsTab = ReaderContentsTab.SEARCH
@@ -2037,11 +2063,12 @@ fun ReaderScreen(
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = colors.ink,
+                                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
                             )
                         }
                         Box(
                             modifier = Modifier
-                                .size(width = 36.dp, height = 38.dp)
+                                .size(width = 36.dp, height = 36.dp)
                                 .clip(CircleShape)
                                 .clickable(enabled = count > 1 && !searchNavigationPending, role = Role.Button) {
                                     val target = searchMatches[(index + 1) % count]
@@ -2064,7 +2091,7 @@ fun ReaderScreen(
                         )
                         Box(
                             modifier = Modifier
-                                .size(width = 34.dp, height = 38.dp)
+                                .size(width = 34.dp, height = 36.dp)
                                 .clip(CircleShape)
                                 .clickable(role = Role.Button) { invalidateSearch() }
                                 .semantics { contentDescription = closeLabel },
@@ -2568,10 +2595,74 @@ fun ReaderScreen(
             onSingleHandModeChange = onSingleHandModeChange,
             portraitLock = portraitLock,
             onPortraitLockChange = onPortraitLockChange,
-            onOpenReplacements = if (supportsReplacements) {
-                {
-                    showAppearanceSheet = false
-                    showReplacementsSheet = true
+            replacementsContent = if (supportsReplacements && rulesStore != null) {
+                { onBack ->
+                    LaunchedEffect(session.generation, connectedAccount) {
+                        refreshReplacementList(triggerRemount = false)
+                    }
+                    ReaderBookReplacementsContent(
+                        bookId = replacementBookId,
+                        isServerBook = session.content is ReadingContent.Server,
+                        rules = replacementRules,
+                        chapters = chapters,
+                        matchCounts = replacementMatchCounts,
+                        readerReady = ready,
+                        canEditBookRules = true,
+                        canPublishToInstance = connectedAccount != null && isOwner,
+                        onToggleOverride = { rule, desired ->
+                            val server = connectedAccount?.let(serverForSession)
+                            if (session.content is ReadingContent.Device) {
+                                withContext(Dispatchers.IO) {
+                                    rulesStore.editDeviceRules { current ->
+                                        val currentBook = current.overrides[session.content.bookKey].orEmpty()
+                                        val nextBook = if (desired == null) currentBook - rule.id else currentBook + (rule.id to desired)
+                                        val nextOverrides = if (nextBook.isEmpty()) current.overrides - session.content.bookKey else current.overrides + (session.content.bookKey to nextBook)
+                                        current.copy(overrides = nextOverrides)
+                                    }
+                                }
+                            } else if (server != null) {
+                                server.setReplacementOverride(rule.id, replacementBookId, desired)
+                            }
+                            refreshReplacementList(triggerRemount = true)
+                        },
+                        onToggleBookRule = { rule, enabled ->
+                            val server = connectedAccount?.let(serverForSession)
+                            if (session.content is ReadingContent.Device) {
+                                withContext(Dispatchers.IO) {
+                                    rulesStore.editDeviceRules { current ->
+                                        current.copy(
+                                            replacements = current.replacements.map {
+                                                if (it.id == rule.id) it.copy(enabled = enabled) else it
+                                            },
+                                        )
+                                    }
+                                }
+                            } else if (server != null) {
+                                server.updateReplacementRule(rule.id, JSONObject().put("enabled", enabled))
+                            }
+                            refreshReplacementList(triggerRemount = true)
+                        },
+                        onSaveRule = { existing, draft -> saveReplacementDraft(existing, draft, selection = null) },
+                        onDeleteRule = { rule ->
+                            val server = connectedAccount?.let(serverForSession)
+                            if (session.content is ReadingContent.Device && rule.mine == null) {
+                                withContext(Dispatchers.IO) {
+                                    rulesStore.editDeviceRules { current ->
+                                        current.copy(replacements = current.replacements.filterNot { it.id == rule.id })
+                                    }
+                                }
+                            } else if (server != null) {
+                                server.deleteReplacementRule(rule.id)
+                            }
+                            refreshReplacementList(triggerRemount = true)
+                        },
+                        onJumpToPoint = { href, textOffset, replacement ->
+                            showAppearanceSheet = false
+                            webViewRef?.jumpToReplacement(href, textOffset, replacement)
+                        },
+                        onLoadCounts = { loadReplacementMatchCounts() },
+                        onBack = onBack,
+                    )
                 }
             } else null,
             replacementCount = replacementRules.count {
@@ -2988,33 +3079,22 @@ fun ReaderScreen(
         }
     }
 
-    ReaderReplacementOverlays(
-        showReplacementsSheet = showReplacementsSheet && supportsReplacements,
-        selectionReplacementTarget = selectionReplacementTarget,
-        rulesStore = rulesStore,
-        replacementBookId = replacementBookId,
-        content = session.content,
-        replacementRules = replacementRules,
-        chapters = chapters,
-        replacementMatchCounts = replacementMatchCounts,
-        readerReady = ready,
-        connectedAccount = connectedAccount,
-        isOwner = isOwner,
-        serverForSession = serverForSession,
-        onRefreshList = { refreshReplacementList(triggerRemount = true) },
-        onSaveDraft = { existing, draft, selection -> saveReplacementDraft(existing, draft, selection = selection) },
-        onLoadCounts = { loadReplacementMatchCounts() },
-        onJumpToPoint = { href, textOffset, replacement ->
-            showReplacementsSheet = false
-            showAppearanceSheet = false
-            webViewRef?.jumpToReplacement(href, textOffset, replacement)
-        },
-        onDismissList = {
-            showReplacementsSheet = false
-            showAppearanceSheet = true
-        },
-        onDismissSelectionEditor = { selectionReplacementTarget = null },
-    )
+    selectionReplacementTarget?.let { targetSel ->
+        val existingGroups = replacementRules
+            .filter { it.matchType == "pattern" && it.bookId.isNullOrEmpty() }
+            .mapNotNull { it.group?.trim()?.takeIf(String::isNotEmpty) }
+            .distinct()
+            .sorted()
+        ReplacementRuleEditorSheet(
+            initial = null,
+            bookId = replacementBookId,
+            selection = targetSel,
+            existingGroups = existingGroups,
+            canPublishToInstance = connectedAccount != null && isOwner,
+            onDismiss = { selectionReplacementTarget = null },
+            onSave = { draft -> saveReplacementDraft(null, draft, selection = targetSel) },
+        )
+    }
 
     if (showAiSheet && aiHost != null) {
         val activeAiStore = preparedAiStore(null)
@@ -3384,108 +3464,6 @@ private fun ReaderShareOverlay(
         },
         dismiss = onDismiss,
     )
-}
-
-@Composable
-private fun ReaderReplacementOverlays(
-    showReplacementsSheet: Boolean,
-    selectionReplacementTarget: ReaderSelectionEvent?,
-    rulesStore: ReadingRulesStore?,
-    replacementBookId: String,
-    content: ReadingContent,
-    replacementRules: List<ReaderReplacementRule>,
-    chapters: List<ReaderChapter>,
-    replacementMatchCounts: Map<String, Int>,
-    readerReady: Boolean,
-    connectedAccount: ServerAccount?,
-    isOwner: Boolean,
-    serverForSession: (ServerAccount) -> BookDockServer?,
-    onRefreshList: suspend () -> Unit,
-    onSaveDraft: suspend (ReaderReplacementRule?, ReplacementRuleDraft, ReaderSelectionEvent?) -> Unit,
-    onLoadCounts: suspend () -> Unit,
-    onJumpToPoint: (String, Int?, String?) -> Unit,
-    onDismissList: () -> Unit,
-    onDismissSelectionEditor: () -> Unit,
-) {
-    if (showReplacementsSheet && rulesStore != null) {
-        ReaderBookReplacementsSheet(
-            bookId = replacementBookId,
-            isServerBook = content is ReadingContent.Server,
-            rules = replacementRules,
-            chapters = chapters,
-            matchCounts = replacementMatchCounts,
-            readerReady = readerReady,
-            canEditBookRules = true,
-            canPublishToInstance = connectedAccount != null && isOwner,
-            onToggleOverride = { rule, desired ->
-                val server = connectedAccount?.let(serverForSession)
-                if (content is ReadingContent.Device) {
-                    withContext(Dispatchers.IO) {
-                        rulesStore.editDeviceRules { current ->
-                            val currentBook = current.overrides[content.bookKey].orEmpty()
-                            val nextBook = if (desired == null) currentBook - rule.id else currentBook + (rule.id to desired)
-                            val nextOverrides = if (nextBook.isEmpty()) current.overrides - content.bookKey else current.overrides + (content.bookKey to nextBook)
-                            current.copy(overrides = nextOverrides)
-                        }
-                    }
-                } else if (server != null) {
-                    server.setReplacementOverride(rule.id, replacementBookId, desired)
-                }
-                onRefreshList()
-            },
-            onToggleBookRule = { rule, enabled ->
-                val server = connectedAccount?.let(serverForSession)
-                if (content is ReadingContent.Device) {
-                    withContext(Dispatchers.IO) {
-                        rulesStore.editDeviceRules { current ->
-                            current.copy(
-                                replacements = current.replacements.map {
-                                    if (it.id == rule.id) it.copy(enabled = enabled) else it
-                                },
-                            )
-                        }
-                    }
-                } else if (server != null) {
-                    server.updateReplacementRule(rule.id, JSONObject().put("enabled", enabled))
-                }
-                onRefreshList()
-            },
-            onSaveRule = { existing, draft -> onSaveDraft(existing, draft, null) },
-            onDeleteRule = { rule ->
-                val server = connectedAccount?.let(serverForSession)
-                if (content is ReadingContent.Device && rule.mine == null) {
-                    withContext(Dispatchers.IO) {
-                        rulesStore.editDeviceRules { current ->
-                            current.copy(replacements = current.replacements.filterNot { it.id == rule.id })
-                        }
-                    }
-                } else if (server != null) {
-                    server.deleteReplacementRule(rule.id)
-                }
-                onRefreshList()
-            },
-            onJumpToPoint = onJumpToPoint,
-            onLoadCounts = onLoadCounts,
-            onDismiss = onDismissList,
-        )
-    }
-
-    selectionReplacementTarget?.let { targetSel ->
-        val existingGroups = replacementRules
-            .filter { it.matchType == "pattern" && it.bookId.isNullOrEmpty() }
-            .mapNotNull { it.group?.trim()?.takeIf(String::isNotEmpty) }
-            .distinct()
-            .sorted()
-        ReplacementRuleEditorSheet(
-            initial = null,
-            bookId = replacementBookId,
-            selection = targetSel,
-            existingGroups = existingGroups,
-            canPublishToInstance = connectedAccount != null && isOwner,
-            onDismiss = onDismissSelectionEditor,
-            onSave = { draft -> onSaveDraft(null, draft, targetSel) },
-        )
-    }
 }
 
 @Composable

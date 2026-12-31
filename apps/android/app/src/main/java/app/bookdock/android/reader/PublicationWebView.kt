@@ -792,7 +792,8 @@ class PublicationWebView(
         val density = resources.displayMetrics.density
         put("top", publicationInsets.top / density)
         put("right", publicationInsets.right / density)
-        put("bottom", publicationInsets.bottom / density)
+        // Ensure a comfortable minimum footer clearance on narrow gesture-bar devices.
+        put("bottom", (publicationInsets.bottom / density).coerceAtLeast(24f))
         put("left", publicationInsets.left / density)
     }
 

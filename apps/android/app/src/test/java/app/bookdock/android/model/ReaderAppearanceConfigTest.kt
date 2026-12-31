@@ -7,6 +7,15 @@ import org.junit.Test
 
 class ReaderAppearanceConfigTest {
     @Test
+    fun presetDetailsReadSnapshotsAndPreferAccountValues() {
+        val source = ReaderThemeSource(
+            deviceConfig = """{"presets":[{"id":"a","name":"Reading","snapshot":{"fontSize":18}},{"id":"b","name":"Study","snapshot":{}}]}""",
+            readingConfig = """{"presets":[{"id":"a","name":"Reading","snapshot":{"fontSize":24,"lineHeight":1.8}}]}""",
+        )
+        assertEquals(mapOf("a" to (24 to 1.8), "b" to (20 to 1.6)), source.presetDetails)
+    }
+
+    @Test
     fun `canonical settings repair legacy values and keep stored presets`() {
         val legacy = """{"global":{"chapterTitleAlign":"left","chineseConversion":"none","customField":true},"presets":[{"id":"my-preset"}]}"""
         val config = ReaderAppearanceConfig(

@@ -18,14 +18,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,7 +50,6 @@ import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuDivider
-import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.components.BookdockSwipeAction
 import app.bookdock.android.ui.components.BookdockSwipeActionRow
 import app.bookdock.android.ui.components.BookdockSwitch
@@ -64,12 +61,8 @@ import app.bookdock.android.ui.settings.ReplacementRuleMatchPreview
 import app.bookdock.android.ui.theme.BookdockTheme
 import kotlinx.coroutines.launch
 
-/**
- * In-reader book replacements management sheet mirroring iOS `ReaderBookReplacementsView`.
- */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ReaderBookReplacementsSheet(
+internal fun ReaderBookReplacementsContent(
     bookId: String,
     isServerBook: Boolean = true,
     rules: List<ReaderReplacementRule>,
@@ -84,7 +77,8 @@ internal fun ReaderBookReplacementsSheet(
     onDeleteRule: suspend (ReaderReplacementRule) -> Unit,
     onJumpToPoint: (String, Int?, String?) -> Unit,
     onLoadCounts: suspend () -> Unit,
-    onDismiss: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val scope = rememberCoroutineScope()
@@ -148,76 +142,69 @@ internal fun ReaderBookReplacementsSheet(
         }
     }
 
-    BookdockSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.groupedCanvas,
+    Column(
+        modifier = modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.88f).navigationBarsPadding(),
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp)
+                .padding(horizontal = 6.dp),
         ) {
-            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onDismiss)
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-                        contentDescription = stringResource(R.string.action_back),
-                        tint = colors.ink,
-                        modifier = Modifier.size(22.dp),
+            BookdockIconButton(
+                icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                contentDescription = stringResource(R.string.action_back),
+                iconSize = 19.dp,
+                onClick = onBack,
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
+            Row(
+                modifier = Modifier.align(Alignment.Center),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.replacements_title),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.ink,
+                )
+                if (effectiveCount > 0) {
+                    ReplacementRuleBadge(
+                        text = effectiveCount.toString(),
+                        tone = ReplacementBadgeTone.NEUTRAL,
                     )
-                }
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.replacements_title),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.ink,
-                    )
-                    if (effectiveCount > 0) {
-                        ReplacementRuleBadge(
-                            text = effectiveCount.toString(),
-                            tone = ReplacementBadgeTone.NEUTRAL,
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (busy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp).padding(end = 4.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.inkSecondary,
-                        )
-                    }
-                    if (canEditBookRules) {
-                        BookdockIconButton(
-                            icon = Icons.Outlined.Add,
-                            contentDescription = stringResource(R.string.replacement_new),
-                            enabled = !busy,
-                            onClick = { creatingNew = true },
-                        )
-                    }
                 }
             }
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp).padding(end = 4.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.inkSecondary,
+                    )
+                }
+                if (canEditBookRules) {
+                    BookdockIconButton(
+                        icon = Icons.Outlined.Add,
+                        contentDescription = stringResource(R.string.replacement_new),
+                        enabled = !busy,
+                        iconSize = 20.dp,
+                        onClick = { creatingNew = true },
+                    )
+                }
+            }
+        }
 
-            Column(
+        Column(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(app.bookdock.android.ui.components.BookdockSpacing.sheetSectionGap),
             ) {
                 if (errorMessage != null) {
                     Text(errorMessage ?: "", fontSize = 13.sp, color = colors.destructive, modifier = Modifier.padding(horizontal = 4.dp))
@@ -264,11 +251,11 @@ internal fun ReaderBookReplacementsSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 56.dp)
+                                        .heightIn(min = 50.dp)
                                         .clickable(enabled = canEditBookRules, role = Role.Button) { editingRule = rule }
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Column(
                                         modifier = Modifier.weight(1f).alpha(if (effective) 1f else 0.55f),
@@ -421,11 +408,11 @@ internal fun ReaderBookReplacementsSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 56.dp)
+                                        .heightIn(min = 50.dp)
                                         .clickable(enabled = canEditBookRules, role = Role.Button) { editingRule = rule }
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Column(
                                         modifier = Modifier.weight(1f).alpha(if (effective) 1f else 0.55f),
@@ -487,7 +474,6 @@ internal fun ReaderBookReplacementsSheet(
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
-    }
 
     pendingDelete?.let { target ->
         BookdockDialog(

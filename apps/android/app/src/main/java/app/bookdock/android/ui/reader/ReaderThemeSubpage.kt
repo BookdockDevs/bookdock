@@ -12,6 +12,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -527,13 +528,12 @@ internal fun ReaderThemeSubpage(
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
-        // Header bar
-        Row(
+        // Header bar matching SubpageScaffold (centered title, 42dp height).
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
+                .height(42.dp)
                 .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
             BookdockIconButton(
                 icon = Icons.AutoMirrored.Outlined.ArrowBack,
@@ -546,14 +546,19 @@ internal fun ReaderThemeSubpage(
                     }
                     onBack()
                 },
+                modifier = Modifier.align(Alignment.CenterStart),
             )
             Text(
                 text = stringResource(R.string.reader_override_theme),
-                fontSize = 15.5.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.ink,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.align(Alignment.Center),
             )
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             if (busy) {
                 CircularProgressIndicator(
                     modifier = Modifier.padding(end = 6.dp).size(16.dp),
@@ -611,6 +616,7 @@ internal fun ReaderThemeSubpage(
                     }
                 }
             }
+            }
         }
 
         Column(
@@ -618,8 +624,8 @@ internal fun ReaderThemeSubpage(
                 .fillMaxWidth()
                 .weight(1f, fill = false)
                 .verticalScroll(scrollState)
-                .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = if (isEditing) 12.dp else 22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(start = 14.dp, end = 14.dp, top = 2.dp, bottom = if (isEditing) 12.dp else 18.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             // Section 1: Themes
             ThemeSectionHeader(
@@ -647,24 +653,27 @@ internal fun ReaderThemeSubpage(
                     },
                 )
             } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    sortedThemes.forEach { option ->
-                        val label = displayThemeName(option)
-                        var menuOpen by remember { mutableStateOf(false) }
-                        val anchorKey = "theme-tile:${option.id}"
-                        val tileBounds = remember(option.id) { ContextMenuAnchorBounds() }
-                        val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
-                        Box(
-                            modifier = Modifier
-                                .width(82.dp)
-                                .alpha(if (isLifted) 0f else 1f)
-                                .contextMenuAnchor(tileBounds),
-                        ) {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val spacing = 8.dp
+                    val cardWidth = ((maxWidth - spacing * 3) / 4).coerceIn(70.dp, 104.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(spacing),
+                    ) {
+                        sortedThemes.forEach { option ->
+                            val label = displayThemeName(option)
+                            var menuOpen by remember { mutableStateOf(false) }
+                            val anchorKey = "theme-tile:${option.id}"
+                            val tileBounds = remember(option.id) { ContextMenuAnchorBounds() }
+                            val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
+                            Box(
+                                modifier = Modifier
+                                    .width(cardWidth)
+                                    .alpha(if (isLifted) 0f else 1f)
+                                    .contextMenuAnchor(tileBounds),
+                            ) {
                             ThemeGalleryTile(
                                 option = option,
                                 label = label,
@@ -718,6 +727,7 @@ internal fun ReaderThemeSubpage(
                             }
                         }
                     }
+                }
                 }
             }
             ThemeOrderRetryIfNeeded("themes", controller, orderScope, orderErrors)
@@ -1116,6 +1126,7 @@ internal fun ReaderThemeSubpage(
             ThemeOrderRetryIfNeeded("highlights", controller, orderScope, orderErrors)
 
             if (hasThemeSource) {
+                Spacer(modifier = Modifier.height(4.dp))
                 BookdockGroupedCard(shape = BookdockShapeTokens.card) {
                     ToggleSettingRow(
                         title = stringResource(R.string.reader_book_override_theme),
@@ -1158,7 +1169,8 @@ private fun ThemeSectionHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 4.dp, end = 0.dp),
+            .heightIn(min = 28.dp)
+            .padding(start = 4.dp, end = 0.dp, top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -1169,12 +1181,20 @@ private fun ThemeSectionHeader(
             modifier = Modifier.weight(1f),
         )
         if (showAdd) {
-            BookdockIconButton(
-                icon = Icons.Outlined.Add,
-                contentDescription = desc,
-                iconSize = 19.dp,
-                onClick = onAdd,
-            )
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onAdd),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Add,
+                    contentDescription = desc,
+                    tint = colors.inkSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }

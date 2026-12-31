@@ -119,6 +119,19 @@ object BookdockShapeTokens {
 }
 
 /**
+ * Shared spacing tokens keeping grouped pages and sheets visually consistent across Android.
+ */
+object BookdockSpacing {
+    val pageHorizontal: Dp = 16.dp
+    val sheetHorizontal: Dp = 14.dp
+    val sectionGap: Dp = 16.dp
+    val sheetSectionGap: Dp = 12.dp
+    val sectionHeaderGap: Dp = 5.dp
+    val rowVertical: Dp = 8.dp
+    val rowMinHeight: Dp = 44.dp
+}
+
+/**
  * Standardized shadow presets matching iOS Bookdock's three elevation tiers.
  */
 enum class BookdockShadowPreset(

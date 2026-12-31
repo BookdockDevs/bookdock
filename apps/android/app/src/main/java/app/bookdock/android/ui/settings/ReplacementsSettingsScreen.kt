@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
@@ -63,6 +64,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -162,14 +164,16 @@ fun ReplacementRuleBadge(
     }
     Text(
         text = text,
-        fontSize = 11.sp,
+        fontSize = 10.sp,
+        lineHeight = 12.sp,
         fontWeight = FontWeight.Medium,
         color = fg,
         maxLines = 1,
+        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
         modifier = modifier
             .clip(CircleShape)
             .background(bg)
-            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+            .padding(horizontal = 5.dp, vertical = 1.5.dp),
     )
 }
 
@@ -184,6 +188,8 @@ fun ReplacementRuleMatchPreview(
     val colors = BookdockTheme.colors
     val trimmed = replacement?.trim().orEmpty()
     val fontFamily = if (monospaced) FontFamily.Monospace else FontFamily.Default
+    val pillShape = RoundedCornerShape(5.dp)
+    val pillTextStyle = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -191,38 +197,44 @@ fun ReplacementRuleMatchPreview(
     ) {
         Text(
             text = original,
-            fontSize = 12.5.sp,
+            fontSize = 11.5.sp,
+            lineHeight = 14.sp,
             fontFamily = fontFamily,
+            style = pillTextStyle,
             color = if (trimmed.isEmpty()) colors.inkSecondary else colors.ink,
             textDecoration = if (trimmed.isEmpty()) TextDecoration.LineThrough else TextDecoration.None,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f, fill = false)
-                .clip(BookdockShapeTokens.control)
+                .clip(pillShape)
                 .background(colors.surfaceMuted)
-                .padding(horizontal = 6.dp, vertical = 2.dp),
+                .padding(horizontal = 5.dp, vertical = 1.5.dp),
         )
         if (trimmed.isNotEmpty()) {
             Text(
                 text = "→",
-                fontSize = 12.sp,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                style = pillTextStyle,
                 color = colors.inkSecondary,
             )
             val green = Color(0xFF16A34A)
             Text(
                 text = trimmed,
-                fontSize = 12.5.sp,
+                fontSize = 11.5.sp,
+                lineHeight = 14.sp,
                 fontFamily = fontFamily,
                 fontWeight = FontWeight.Medium,
+                style = pillTextStyle,
                 color = if (effective) green else colors.inkSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f, fill = false)
-                    .clip(BookdockShapeTokens.control)
+                    .clip(pillShape)
                     .background(if (effective) green.copy(alpha = 0.14f) else colors.surfaceMuted)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .padding(horizontal = 5.dp, vertical = 1.5.dp),
             )
         }
     }
@@ -1380,17 +1392,17 @@ fun ReplacementRuleEditorSheet(
                                     else -> R.string.replacement_apply_content
                                 },
                             )
-                            Box {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .clickable(enabled = !saving, role = Role.Button) { applyMenuExpanded = true }
-                                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(stringResource(R.string.replacement_apply_to), fontSize = 15.sp, color = colors.ink)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable(enabled = !saving, role = Role.Button) { applyMenuExpanded = true }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(stringResource(R.string.replacement_apply_to), fontSize = 15.sp, color = colors.ink)
+                                Box {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1403,23 +1415,24 @@ fun ReplacementRuleEditorSheet(
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
-                                }
-                                BookdockPopupMenu(
-                                    expanded = applyMenuExpanded,
-                                    onDismissRequest = { applyMenuExpanded = false },
-                                ) {
-                                    listOf(
-                                        "content" to R.string.replacement_apply_content,
-                                        "title" to R.string.replacement_apply_title,
-                                        "both" to R.string.replacement_apply_both,
-                                    ).forEach { (value, labelRes) ->
-                                        BookdockMenuItem(
-                                            text = stringResource(labelRes),
-                                            onClick = {
-                                                applyTo = value
-                                                applyMenuExpanded = false
-                                            },
-                                        )
+                                    BookdockPopupMenu(
+                                        expanded = applyMenuExpanded,
+                                        onDismissRequest = { applyMenuExpanded = false },
+                                    ) {
+                                        listOf(
+                                            "content" to R.string.replacement_apply_content,
+                                            "title" to R.string.replacement_apply_title,
+                                            "both" to R.string.replacement_apply_both,
+                                        ).forEach { (value, labelRes) ->
+                                            BookdockMenuItem(
+                                                text = stringResource(labelRes),
+                                                selected = applyTo == value,
+                                                onClick = {
+                                                    applyTo = value
+                                                    applyMenuExpanded = false
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }

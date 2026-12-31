@@ -861,7 +861,7 @@ fun ReaderAiChatSheet(
                             ) {
                                 Text(
                                     text = currentModeLabel,
-                                    fontSize = 16.5.sp,
+                                    fontSize = 16.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.ink,
                                     maxLines = 1,

@@ -31,10 +31,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FilterNone
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.FormatLineSpacing
 import androidx.compose.material.icons.outlined.PushPin
@@ -97,6 +99,7 @@ import app.bookdock.android.model.ThemeGallerySlot
 import app.bookdock.android.model.ThemeMode
 import app.bookdock.android.ui.components.BookdockCloseButton
 import app.bookdock.android.ui.components.BookdockContextMenuRequest
+import app.bookdock.android.ui.components.BookdockDetentSheet
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockGroupedCard
@@ -110,6 +113,8 @@ import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockShadowPreset
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
+import app.bookdock.android.ui.components.BookdockSwipeAction
+import app.bookdock.android.ui.components.BookdockSwipeActionRow
 import app.bookdock.android.ui.components.ContextMenuAnchorBounds
 import app.bookdock.android.ui.components.LocalBookdockContextMenu
 import app.bookdock.android.ui.components.bookdockShadow
@@ -156,16 +161,18 @@ fun ReaderAppearanceSheet(
     onSingleHandModeChange: (Boolean) -> Unit = {},
     portraitLock: Boolean = false,
     onPortraitLockChange: (Boolean) -> Unit = {},
-    onOpenReplacements: (() -> Unit)? = null,
+    replacementsContent: (@Composable (onBack: () -> Unit) -> Unit)? = null,
     replacementCount: Int = 0,
 ) {
-    // Allow native medium <-> large detents matching iOS `.presentationDetents([.medium, .large])`.
+    // Use BookdockDetentSheet so switching between main panel, presets, and subpages
+    // preserves stable medium <-> large detents matching iOS `.presentationDetents([.medium, .large])`.
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    BookdockSheet(
+    BookdockDetentSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = BookdockTheme.colors.groupedCanvas,
         showDragHandle = true,
+        maxHeightFraction = 0.90f,
     ) {
         BookdockLocalContextMenuHost {
             ReaderAppearanceContent(
@@ -201,7 +208,7 @@ fun ReaderAppearanceSheet(
                 onSingleHandModeChange = onSingleHandModeChange,
                 portraitLock = portraitLock,
                 onPortraitLockChange = onPortraitLockChange,
-                onOpenReplacements = onOpenReplacements,
+                replacementsContent = replacementsContent,
                 replacementCount = replacementCount,
             )
         }
@@ -242,7 +249,7 @@ internal fun ReaderAppearanceContent(
     onSingleHandModeChange: (Boolean) -> Unit = {},
     portraitLock: Boolean = false,
     onPortraitLockChange: (Boolean) -> Unit = {},
-    onOpenReplacements: (() -> Unit)? = null,
+    replacementsContent: (@Composable (onBack: () -> Unit) -> Unit)? = null,
     replacementCount: Int = 0,
 ) {
     val colors = BookdockTheme.colors
@@ -265,6 +272,7 @@ internal fun ReaderAppearanceContent(
         AppearanceSubpage.PRESETS -> {
             ReaderPresetManager(
                 presets = presets,
+                presetDetails = themeSource?.presetDetails.orEmpty(),
                 activeId = themeSource?.activePresetId,
                 onSelect = onSelectPreset,
                 onDelete = onDeletePreset,
@@ -328,6 +336,10 @@ internal fun ReaderAppearanceContent(
                 onSelectionPrefsChange = onSelectionPrefsChange,
                 onBack = { activeSubpage = null },
             )
+            return
+        }
+        AppearanceSubpage.REPLACEMENTS -> {
+            replacementsContent?.invoke { activeSubpage = null }
             return
         }
         AppearanceSubpage.MORE_SETTINGS -> {
@@ -671,47 +683,26 @@ internal fun ReaderAppearanceContent(
                     )
                 }
 
-                if (onOpenReplacements != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(BookdockShapeTokens.card)
-                            .background(colors.surface)
-                            .clickable(role = Role.Button) { onOpenReplacements() }
-                            .padding(horizontal = 14.dp)
-                            .heightIn(min = 46.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.FindReplace,
-                            contentDescription = null,
-                            tint = colors.ink,
-                            modifier = Modifier.size(17.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.replacements_title),
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.ink,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = if (replacementCount > 0) {
-                                stringResource(R.string.replacement_effective_count_fmt, replacementCount)
-                            } else {
-                                stringResource(R.string.action_manage)
-                            },
-                            fontSize = 13.5.sp,
-                            color = colors.inkSecondary,
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = colors.inkTertiary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
+                if (replacementsContent != null) {
+                    AppearanceActionRow(
+                        icon = Icons.Outlined.FindReplace,
+                        iconTint = colors.ink,
+                        title = stringResource(R.string.replacements_title),
+                        value = if (replacementCount > 0) {
+                            stringResource(R.string.replacement_effective_count_fmt, replacementCount)
+                        } else {
+                            stringResource(R.string.action_manage)
+                        },
+                        trailing = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.inkTertiary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        },
+                        onClick = { activeSubpage = AppearanceSubpage.REPLACEMENTS },
+                    )
                 }
 
                 // Matches iOS toolbarEntryCard placement right above moreSettingsEntryCard.
@@ -1415,7 +1406,12 @@ private fun ReaderPresetsMenu(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            BookdockPickerChevron()
+            Icon(
+                imageVector = Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = if (enabled) colors.inkSecondary else colors.inkTertiary,
+                modifier = Modifier.size(16.dp),
+            )
         }
         BookdockPopupMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             for ((id, name) in presets) {
@@ -1450,6 +1446,14 @@ private fun ReaderPresetsMenu(
             if (presets.isNotEmpty()) {
                 BookdockMenuItem(
                     text = stringResource(R.string.reader_manage_presets),
+                    leadingIcon = {
+                        Icon(
+                            Icons.Outlined.Tune,
+                            contentDescription = null,
+                            tint = colors.ink,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
                     onClick = {
                         expanded = false
                         onManage()
@@ -1463,29 +1467,33 @@ private fun ReaderPresetsMenu(
 @Composable
 private fun ReaderPresetManager(
     presets: Map<String, String>,
+    presetDetails: Map<String, Pair<Int, Double>>,
     activeId: String?,
     onSelect: (String?) -> Unit,
     onDelete: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
+    val accentTint = if (colors.isDark) Color(0xFF0A84FF) else Color(0xFF007AFF)
+    val lineHeightLabel = stringResource(R.string.reader_line_height)
     var deleting by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth()) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(48.dp)
-                .padding(horizontal = 8.dp),
+                .height(42.dp)
+                .padding(horizontal = 6.dp),
         ) {
             BookdockIconButton(
                 icon = Icons.AutoMirrored.Outlined.ArrowBack,
                 contentDescription = stringResource(R.string.action_back),
+                iconSize = 19.dp,
                 onClick = onBack,
                 modifier = Modifier.align(Alignment.CenterStart),
             )
             Text(
                 text = stringResource(R.string.reader_manage_presets),
-                fontSize = 16.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.ink,
                 modifier = Modifier.align(Alignment.Center),
@@ -1495,60 +1503,80 @@ private fun ReaderPresetManager(
             Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             if (presets.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.reader_no_presets),
-                    fontSize = 14.sp,
-                    color = colors.inkSecondary,
-                    modifier = Modifier.padding(vertical = 24.dp),
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Tune,
+                        contentDescription = null,
+                        tint = colors.inkTertiary,
+                        modifier = Modifier.size(32.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.reader_no_presets),
+                        fontSize = 14.sp,
+                        color = colors.inkSecondary,
+                    )
+                }
             } else {
                 BookdockGroupedCard(shape = AppearanceCardShape) {
                     val entries = presets.entries.toList()
                     entries.forEachIndexed { index, (id, name) ->
                         val active = activeId == id
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        val detail = presetDetails[id]
+                        BookdockSwipeActionRow(
+                            trailingAction = BookdockSwipeAction(
+                                label = stringResource(R.string.action_delete),
+                                background = colors.destructive,
+                                onClick = { deleting = id },
+                            ),
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp)
+                                    .background(colors.surface)
                                     .selectable(
                                         selected = active,
                                         onClick = { onSelect(if (active) null else id) },
                                     )
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = name,
-                                    fontSize = 15.sp,
-                                    color = colors.ink,
+                                Column(
                                     modifier = Modifier.weight(1f),
-                                )
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = name,
+                                        fontSize = 15.sp,
+                                        color = colors.ink,
+                                    )
+                                    if (detail != null) {
+                                        Text(
+                                            text = "${detail.first}pt · $lineHeightLabel ${String.format(Locale.US, "%.1f", detail.second)}",
+                                            fontSize = 12.sp,
+                                            color = colors.inkSecondary,
+                                        )
+                                    }
+                                }
                                 if (active) {
                                     Icon(
                                         Icons.Outlined.Check,
                                         contentDescription = null,
-                                        tint = colors.ink,
-                                        modifier = Modifier.size(17.dp),
+                                        tint = accentTint,
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 }
                             }
-                            BookdockIconButton(
-                                icon = Icons.Outlined.Delete,
-                                contentDescription = stringResource(R.string.action_delete),
-                                tint = colors.destructive,
-                                iconSize = 18.dp,
-                                onClick = { deleting = id },
-                            )
-                            Spacer(Modifier.width(4.dp))
                         }
                         if (index < entries.lastIndex) {
                             BookdockInsetDivider(startIndent = 16.dp)
@@ -1581,6 +1609,52 @@ private fun ReaderPresetManager(
 }
 
 @Composable
+private fun AppearanceActionRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    value: String,
+    trailing: @Composable () -> Unit,
+    onClick: () -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(BookdockShapeTokens.card)
+            .background(colors.surface)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp)
+            .heightIn(min = 46.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(17.dp),
+        )
+        Text(
+            text = title,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.ink,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = value,
+            fontSize = 13.5.sp,
+            color = colors.inkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 142.dp),
+        )
+        trailing()
+    }
+}
+
+@Composable
 private fun ReaderBookOverridesCard(
     themeSource: ReaderThemeSource,
     onSetOverride: (ReaderOverrideGroup?, Boolean) -> Unit,
@@ -1591,44 +1665,21 @@ private fun ReaderBookOverridesCard(
         themeSource.bookSettings?.let { runCatching { JSONObject(it) }.getOrNull() }
     }
     val enabled = ReaderOverrideGroup.entries.filter { book?.optJSONObject(it.key) != null }
+    val hasOverrides = enabled.isNotEmpty()
     val separator = stringResource(R.string.reader_override_separator)
-    val summary = if (enabled.isEmpty()) stringResource(R.string.reader_override_none)
+    val summary = if (!hasOverrides) stringResource(R.string.reader_override_none)
     else enabled.map { stringResource(it.label) }.joinToString(separator)
+    val accentTint = if (colors.isDark) Color(0xFF0A84FF) else Color(0xFF007AFF)
 
     Box(Modifier.fillMaxWidth()) {
-        AppearanceControlCard(Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 42.dp)
-                    .clickable(role = Role.Button) { expanded = true }
-                    .padding(horizontal = 13.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.PushPin,
-                    contentDescription = null,
-                    tint = colors.inkSecondary,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = stringResource(R.string.reader_book_overrides),
-                    fontSize = 14.sp,
-                    color = colors.ink,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = summary,
-                    fontSize = 13.sp,
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 142.dp),
-                )
-                BookdockPickerChevron()
-            }
-        }
+        AppearanceActionRow(
+            icon = if (hasOverrides) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+            iconTint = if (hasOverrides) accentTint else colors.ink,
+            title = stringResource(R.string.reader_book_overrides),
+            value = summary,
+            trailing = { BookdockPickerChevron() },
+            onClick = { expanded = true },
+        )
         Box(Modifier.align(Alignment.BottomEnd)) {
             BookdockPopupMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 for (group in ReaderOverrideGroup.entries) {
@@ -1694,7 +1745,7 @@ private val ThemeMode.iconRes: Int
 
 private val PageTurnStyle.icon: ImageVector
     get() = when (this) {
-        PageTurnStyle.SLIDE -> Icons.Outlined.AutoStories
+        PageTurnStyle.SLIDE -> Icons.Outlined.FilterNone
         PageTurnStyle.FAST -> Icons.Outlined.Bolt
         PageTurnStyle.SCROLL -> Icons.Outlined.ViewStream
     }

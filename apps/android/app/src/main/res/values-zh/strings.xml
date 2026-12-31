@@ -313,8 +313,8 @@
     <string name="reader_chinese_traditional">繁体</string>
     <string name="reader_clean_reading">纯净阅读</string>
     <string name="reader_book_override_display">本书独立显示</string>
-    <string name="reader_theme_combinations">主题组合</string>
-    <string name="reader_theme_palettes">色板</string>
+    <string name="reader_theme_combinations">主题</string>
+    <string name="reader_theme_palettes">配色</string>
     <string name="reader_book_override_theme">本书独立主题</string>
 
     <!-- Library search, sort, organization, trash & book detail -->

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -457,12 +458,12 @@ internal fun ReaderFontSubpage(
             .fillMaxWidth()
             .then(if (isEditing) Modifier else Modifier.padding(bottom = 16.dp)),
     ) {
-        // Header with Edit/Done and Import (+)
-        Row(
+        // Header bar matching SubpageScaffold (centered title, 42dp height).
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .height(42.dp)
+                .padding(horizontal = 6.dp),
         ) {
             BookdockIconButton(
                 icon = Icons.AutoMirrored.Outlined.ArrowBack,
@@ -474,15 +475,20 @@ internal fun ReaderFontSubpage(
                     }
                     onBack()
                 },
-                iconSize = 20.dp,
+                iconSize = 19.dp,
+                modifier = Modifier.align(Alignment.CenterStart),
             )
             Text(
                 text = stringResource(R.string.reader_override_font),
-                fontSize = 17.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.ink,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.align(Alignment.Center),
             )
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             if (busy) {
                 CircularProgressIndicator(
                     modifier = Modifier
@@ -526,8 +532,9 @@ internal fun ReaderFontSubpage(
                             ),
                         )
                     },
-                    iconSize = 22.dp,
+                    iconSize = 20.dp,
                 )
+            }
             }
         }
 
