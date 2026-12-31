@@ -1,5 +1,6 @@
 package app.bookdock.android.ui.interactions
 
+import app.bookdock.android.ui.components.BookdockDelayedLoading
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -110,6 +111,12 @@ fun LibraryActivityScreen(
                 }
             }.onFailure {
                 if (targetFilter == filter) {
+                    if (it is app.bookdock.android.data.server.ServerException && (it.deniesAccess || it.isPermissionOrMissing)) {
+                        items = emptyList()
+                        canManage = false
+                        nextCursor = null
+                        loaded = false
+                    }
                     errorMessage = it.message
                     if (userInitiated && items.isNotEmpty()) it.message?.let(onShowToast)
                 }
@@ -117,7 +124,7 @@ fun LibraryActivityScreen(
         }
     }
 
-    LaunchedEffect(library.id) { reload(filter, force = true) }
+    LaunchedEffect(library.id) { reload(filter, force = false) }
 
     Column(
         modifier = modifier
@@ -213,8 +220,10 @@ fun LibraryActivityScreen(
         ) {
             when {
                 !loaded && loading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(26.dp))
+                    BookdockDelayedLoading {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(26.dp))
+                        }
                     }
                 }
                 errorMessage != null && items.isEmpty() -> {

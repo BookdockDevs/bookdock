@@ -39,8 +39,6 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Translate
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -84,6 +82,8 @@ import app.bookdock.android.model.ReaderSelectionAction
 import app.bookdock.android.model.ReaderSelectionEvent
 import app.bookdock.android.model.ReaderSelectionToolbarPreferences
 import app.bookdock.android.ui.components.BookdockGlassSurface
+import app.bookdock.android.ui.components.BookdockMenuItem
+import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.theme.BookdockTheme
 import kotlin.math.roundToInt
 
@@ -470,20 +470,14 @@ private fun SelectionActionBubble(
                         tint = colors.ink,
                         onClick = { overflowExpanded = true },
                     )
-                    DropdownMenu(
+                    BookdockPopupMenu(
                         expanded = overflowExpanded,
                         onDismissRequest = { overflowExpanded = false },
-                        containerColor = colors.surface,
                     ) {
                         for (action in overflowActions) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = action.label,
-                                        color = action.tint,
-                                        fontSize = 14.sp,
-                                    )
-                                },
+                            BookdockMenuItem(
+                                text = action.label,
+                                destructive = action.tint == colors.destructive,
                                 leadingIcon = {
                                     val customIcon = action.customIcon
                                     if (customIcon != null) {
@@ -493,7 +487,7 @@ private fun SelectionActionBubble(
                                             imageVector = requireNotNull(action.icon),
                                             contentDescription = null,
                                             tint = action.tint,
-                                            modifier = Modifier.size(18.dp),
+                                            modifier = Modifier.size(17.dp),
                                         )
                                     }
                                 },

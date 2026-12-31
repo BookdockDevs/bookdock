@@ -1,5 +1,6 @@
 package app.bookdock.android.ui.library
 
+import app.bookdock.android.ui.components.BookdockDelayedLoading
 import android.net.Uri
 import android.text.format.DateFormat
 import android.text.format.Formatter
@@ -95,7 +96,6 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
@@ -651,12 +651,14 @@ fun LibraryScreen(
             ) {
                 when {
                     !state.catalogInitialized ||
-                        ((if (state.viewingTrash) state.loadingTrash else state.loadingCatalog || state.serverSearchLoading) && visibleBooks.isEmpty()) -> {
-                        Box(modifier = Modifier.fillMaxSize().padding(top = headerHeightDp)) {
-                            LibrarySkeletonGrid(
-                                gridColumns = state.gridColumns,
-                                coverDisplayMode = state.coverDisplayMode,
-                            )
+                        ((if (state.viewingTrash) state.loadingTrash else (state.loadingCatalog && !state.hasCatalogSnapshot) || state.serverSearchLoading) && visibleBooks.isEmpty()) -> {
+                        BookdockDelayedLoading {
+                            Box(modifier = Modifier.fillMaxSize().padding(top = headerHeightDp)) {
+                                LibrarySkeletonGrid(
+                                    gridColumns = state.gridColumns,
+                                    coverDisplayMode = state.coverDisplayMode,
+                                )
+                            }
                         }
                     }
                     !state.viewingTrash && visibleBooks.isEmpty() && state.libraryLoadError != null -> {
@@ -803,7 +805,7 @@ fun LibraryScreen(
                     }
                     else -> {
                         val columns = when (state.gridColumns) {
-                            GridColumnsMode.AUTO -> GridCells.Adaptive(minSize = 112.dp)
+                            GridColumnsMode.AUTO -> GridCells.Adaptive(minSize = 132.dp)
                             GridColumnsMode.TWO -> GridCells.Fixed(2)
                             GridColumnsMode.THREE -> GridCells.Fixed(3)
                         }
@@ -1185,19 +1187,27 @@ fun LibraryScreen(
             AnimatedVisibility(visible = searchActive) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        FilterChip(
-                            selected = !state.fullLibrarySearch,
-                            onClick = { onSetFullLibrarySearch(false) },
-                            label = { Text(stringResource(R.string.search_scope_basic)) },
-                        )
-                        FilterChip(
-                            selected = state.fullLibrarySearch,
-                            onClick = { onSetFullLibrarySearch(true) },
-                            label = { Text(stringResource(R.string.search_scope_full)) },
-                        )
+                        listOf(false to R.string.search_scope_basic, true to R.string.search_scope_full).forEach { (isFull, labelRes) ->
+                            val selected = state.fullLibrarySearch == isFull
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) colors.ink else colors.surfaceMuted,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.RadioButton) { onSetFullLibrarySearch(isFull) },
+                            ) {
+                                Text(
+                                    text = stringResource(labelRes),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (selected) colors.canvas else colors.inkSecondary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
                     }
                     if (state.searchQuery.isBlank() && state.librarySearchHistory.isNotEmpty()) {
                         Row(

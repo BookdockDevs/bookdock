@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -78,6 +79,7 @@ import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockShapeTokens
+import app.bookdock.android.ui.components.bookdockShadow
 import app.bookdock.android.ui.library.BookCoverView
 import app.bookdock.android.ui.theme.BookdockTheme
 import java.time.DayOfWeek
@@ -513,7 +515,7 @@ private fun ArchiveGoalsCard(
                 ) {
                     ReadingGoalArcGauge(metric = primary, accent = accent)
                     if (secondary.isNotEmpty()) {
-                        HorizontalDivider(color = colors.hairline.copy(alpha = 0.5f))
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.hairline.copy(alpha = 0.5f))
                         ReadingGoalSecondaryStrip(metrics = secondary, accent = accent)
                     }
                 }
@@ -606,18 +608,20 @@ private fun ReadingGoalArcGauge(metric: GoalMetricItem, accent: Color) {
                     numberWeight = FontWeight.Medium,
                 )
             } else if (metric.currentBooks != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = metric.currentBooks.toString(),
                         fontSize = 44.sp,
                         fontWeight = FontWeight.Medium,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                         color = colors.ink,
+                        modifier = Modifier.alignByBaseline(),
                     )
                     Text(
                         text = stringResource(R.string.archive_unit_books),
                         fontSize = 16.sp,
                         color = colors.inkSecondary,
-                        modifier = Modifier.padding(bottom = 7.dp),
+                        modifier = Modifier.alignByBaseline(),
                     )
                 }
             }
@@ -854,7 +858,7 @@ private fun ArchiveSummarySection(
                 }
 
                 if (totalSeconds > 0 || totalNotes > 0 || words >= 10000) {
-                    HorizontalDivider(color = colors.hairline)
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -863,6 +867,7 @@ private fun ArchiveSummarySection(
                             Text(
                                 text = stringResource(R.string.archive_summary_total_fmt, formatArchiveDuration(totalSeconds, english)),
                                 fontSize = 12.sp,
+                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                                 color = colors.inkSecondary,
                             )
                         }
@@ -875,6 +880,7 @@ private fun ArchiveSummarySection(
                             Text(
                                 text = parts.joinToString(" · "),
                                 fontSize = 12.sp,
+                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                                 color = colors.inkTertiary,
                             )
                         }
@@ -989,7 +995,7 @@ private fun ArchiveBooksPreviewSection(
                 fontWeight = FontWeight.Bold,
                 color = colors.ink,
             )
-            if (initialLoading) ArchivePlaceholders() else BookdockGroupedCard {
+            if (initialLoading) app.bookdock.android.ui.components.BookdockDelayedLoading { ArchivePlaceholders() } else BookdockGroupedCard {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp, horizontal = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1043,7 +1049,7 @@ private fun ArchiveBooksPreviewSection(
                             },
                         )
                         if (index < previewStats.lastIndex) {
-                            HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(start = 62.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline, modifier = Modifier.padding(start = 62.dp))
                         }
                     }
                 }
@@ -1125,6 +1131,13 @@ internal fun ArchiveReadingNowCard(
     Row(
         modifier = Modifier
             .width(236.dp)
+            .bookdockShadow(
+                shape = BookdockShapeTokens.card,
+                radius = 8.dp,
+                offsetY = 3.dp,
+                lightAlpha = 0.06f,
+                darkAlpha = 0.22f,
+            )
             .clip(BookdockShapeTokens.card)
             .background(colors.surface)
             .padding(12.dp),
@@ -1143,7 +1156,7 @@ internal fun ArchiveReadingNowCard(
             showPinnedBadge = false,
             showHiddenBadge = false,
             compact = true,
-            modifier = Modifier.size(width = 48.dp, height = 66.dp).clip(BookdockShapeTokens.segmentedThumb),
+            modifier = Modifier.size(width = 48.dp, height = 66.dp),
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
@@ -1183,6 +1196,7 @@ internal fun ArchiveReadingNowCard(
                     text = "${(fraction * 100).toInt()}%",
                     fontSize = 11.sp,
                     color = colors.inkSecondary,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                 )
             }
         }
@@ -1197,32 +1211,32 @@ internal fun ArchiveDurationHeroText(
     numberWeight: FontWeight = FontWeight.Bold,
 ) {
     val colors = BookdockTheme.colors
-    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
-        val unitBottomPad = 3.dp
+    val tnumStyle = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         when {
             seconds <= 0 -> {
-                Text("0", fontSize = numberSize, fontWeight = numberWeight, color = colors.ink)
-                Text(stringResource(R.string.archive_unit_minutes), fontSize = unitSize, color = colors.inkSecondary, modifier = Modifier.padding(bottom = unitBottomPad))
+                Text("0", fontSize = numberSize, fontWeight = numberWeight, style = tnumStyle, color = colors.ink, modifier = Modifier.alignByBaseline())
+                Text(stringResource(R.string.archive_unit_minutes), fontSize = unitSize, color = colors.inkSecondary, modifier = Modifier.alignByBaseline())
             }
             seconds < 60 -> {
-                Text(stringResource(R.string.archive_duration_less_than_min), fontSize = numberSize, fontWeight = numberWeight, color = colors.ink)
-                Text(stringResource(R.string.archive_unit_minutes), fontSize = unitSize, color = colors.inkSecondary, modifier = Modifier.padding(bottom = unitBottomPad))
+                Text(stringResource(R.string.archive_duration_less_than_min), fontSize = numberSize, fontWeight = numberWeight, style = tnumStyle, color = colors.ink, modifier = Modifier.alignByBaseline())
+                Text(stringResource(R.string.archive_unit_minutes), fontSize = unitSize, color = colors.inkSecondary, modifier = Modifier.alignByBaseline())
             }
             else -> {
                 val totalMinutes = seconds / 60
                 val hours = totalMinutes / 60
                 val remMinutes = totalMinutes % 60
                 if (hours > 0) {
-                    Text("$hours", fontSize = numberSize, fontWeight = numberWeight, color = colors.ink)
-                    Text(stringResource(R.string.archive_unit_hours), fontSize = unitSize, color = colors.inkSecondary, modifier = Modifier.padding(bottom = unitBottomPad))
+                    Text("$hours", fontSize = numberSize, fontWeight = numberWeight, style = tnumStyle, color = colors.ink, modifier = Modifier.alignByBaseline())
+                    Text(stringResource(R.string.archive_unit_hours), fontSize = unitSize, color = colors.inkSecondary, modifier = Modifier.alignByBaseline())
                     if (remMinutes > 0 && hours < 100) {
                         Spacer(Modifier.width(2.dp))
-                        Text("$remMinutes", fontSize = numberSize, fontWeight = numberWeight, color = colors.ink)
-                        Text(stringResource(R.string.archive_unit_min_short), fontSize = unitSize, color = colors.inkSecondary, modifier = Modifier.padding(bottom = unitBottomPad))
+                        Text("$remMinutes", fontSize = numberSize, fontWeight = numberWeight, style = tnumStyle, color = colors.ink, modifier = Modifier.alignByBaseline())
+                        Text(stringResource(R.string.archive_unit_min_short), fontSize = unitSize, color = colors.inkSecondary, modifier = Modifier.alignByBaseline())
                     }
                 } else {
-                    Text("$remMinutes", fontSize = numberSize, fontWeight = numberWeight, color = colors.ink)
-                    Text(stringResource(R.string.archive_unit_minutes), fontSize = unitSize, color = colors.inkSecondary, modifier = Modifier.padding(bottom = unitBottomPad))
+                    Text("$remMinutes", fontSize = numberSize, fontWeight = numberWeight, style = tnumStyle, color = colors.ink, modifier = Modifier.alignByBaseline())
+                    Text(stringResource(R.string.archive_unit_minutes), fontSize = unitSize, color = colors.inkSecondary, modifier = Modifier.alignByBaseline())
                 }
             }
         }

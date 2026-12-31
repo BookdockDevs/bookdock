@@ -281,6 +281,7 @@ data class AppUiState(
     val loadingCatalog: Boolean = false,
     val userRefreshing: Boolean = false,
     val catalogInitialized: Boolean = false,
+    val hasCatalogSnapshot: Boolean = false,
     val libraryLoadError: String? = null,
     val importingDeviceBook: Boolean = false,
     val activeUploads: Map<String, ActiveUpload> = emptyMap(),
@@ -1013,8 +1014,10 @@ class AppViewModel(context: Context) {
     private val archiveHomeStore = ArchiveHomeStore(java.io.File(appContext.cacheDir, "ArchiveHome"))
     private val statsCache = ArchiveReadCache<StatsKey, ArchiveStatsSnapshot>(12)
     private val heatmapCache = ArchiveReadCache<StatsKey, List<ArchiveDailyPoint>>(1)
-    private val bookCache = ArchiveReadCache<BookArchiveTarget, BookArchiveDetail>(24)
-    private val notesCache = ArchiveReadCache<BookArchiveTarget, CachedNotes>(24)
+    private fun archiveBookKey(target: BookArchiveTarget): String =
+        "${target.accountScope.orEmpty()}|${target.isDevice}|${target.imported}|${target.bookId}"
+    private val bookCache = ArchiveReadCache<String, BookArchiveDetail>(24)
+    private val notesCache = ArchiveReadCache<String, CachedNotes>(24)
     private val listCache = ArchiveReadCache<ArchiveBookQuery, List<ArchiveBookStat>>(12)
     private var archiveStatsJob: Job? = null
 
@@ -1206,8 +1209,10 @@ class AppViewModel(context: Context) {
     private val coverCache = LruCache<String, ByteArray>(96)
     private val avatarCache = LruCache<String, ByteArray>(64)
     private val contentImageCache = LruCache<String, ByteArray>(32)
+    private var lastArchiveHomeRefreshMs: Long = 0L
     private val avatarInFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<ByteArray?>>()
     private val contentImageInFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<ByteArray?>>()
+    private val coverInFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<ByteArray?>>()
     private val coverDiskCacheRoot = File(appContext.cacheDir, "Covers").apply { mkdirs() }
     private val avatarDiskCacheRoot = File(appContext.cacheDir, "Avatars").apply { mkdirs() }
     private val contentImageDiskCacheRoot = File(appContext.cacheDir, "ContentImages").apply { mkdirs() }
@@ -1962,7 +1967,7 @@ class AppViewModel(context: Context) {
                 archiveLoading = false, archiveListLoading = false, archiveDayLoading = false,
             ).reconcileDirectory()
         }
-        if (rootTab == RootTab.ARCHIVE) refreshArchive()
+        if (rootTab == RootTab.ARCHIVE) refreshArchiveHome(allowDisk = false)
         refreshLibrarySearch()
     }
 
@@ -2534,15 +2539,15 @@ class AppViewModel(context: Context) {
         val expiresAt: Long,
     )
 
-    private var recentDetail: RecentDetail? = null
+    private val recentDetails = LruCache<String, RecentDetail>(32)
 
     fun openBookDetail(item: LibraryBookItem) {
         detailJob?.cancel()
         val state = _state.value
         val book = (item as? LibraryBookItem.Server)?.book
-        val warm = recentDetail?.takeIf {
+        val entry = recentDetails.get(item.stableId)?.takeIf {
             book != null && it.catalog == book && it.directorySession == state.directorySession &&
-                state.detailBookId == null && android.os.SystemClock.elapsedRealtime() < it.expiresAt &&
+                state.detailBookId == null &&
                 (if (book.sharedLibraryId == null) state.serverBookDetails.containsKey(book.id) else it.versions.isNotEmpty())
         }
         _state.update {
@@ -2556,15 +2561,15 @@ class AppViewModel(context: Context) {
                 detailLoadErrorBookId = null,
                 sharedDetailAccessDenied = same && it.sharedDetailAccessDenied,
             )
-            if (warm != null && warm.versions.isNotEmpty()) next.withVersions(warm.catalog, warm.versions) else next
+            if (entry != null && entry.versions.isNotEmpty()) next.withVersions(entry.catalog, entry.versions) else next
         }
-        if (item is LibraryBookItem.Server && warm == null) loadBookDetail(item)
+        if (item is LibraryBookItem.Server && (entry == null || android.os.SystemClock.elapsedRealtime() >= entry.expiresAt)) loadBookDetail(item)
     }
 
     private fun loadBookDetail(item: LibraryBookItem.Server) {
         val server = activeServer ?: return
         val account = _state.value.connectedAccount ?: return
-        recentDetail = null
+        recentDetails.remove(item.stableId)
         detailJob = scope.launch {
             _state.refreshBookDetail(
                 item,
@@ -2576,8 +2581,8 @@ class AppViewModel(context: Context) {
             if (isActive && activeServer === server && state.connectedAccount == account &&
                 state.detailBookId == item.stableId && state.detailLoadErrorBookId == null && !state.sharedDetailAccessDenied
             ) {
-                recentDetail = RecentDetail(item.book, state.directorySession, state.sharedDetailVersions,
-                    android.os.SystemClock.elapsedRealtime() + 30_000L)
+                recentDetails.put(item.stableId, RecentDetail(item.book, state.directorySession, state.sharedDetailVersions,
+                    android.os.SystemClock.elapsedRealtime() + 30_000L))
             }
         }
     }
@@ -3241,15 +3246,6 @@ class AppViewModel(context: Context) {
         }
     }
 
-    suspend fun refreshThirdPartyServices(force: Boolean): Pair<app.bookdock.android.model.MetadataLookupConfiguration?, List<app.bookdock.android.model.PersonalMetadataSource>> {
-        val server = activeServer ?: return null to emptyList()
-        val account = server.account ?: return null to emptyList()
-        val cfg = runCatching { server.cachedMetadataConfiguration(force) }.getOrNull()
-        val sources = server.cachedPersonalMetadataSources(force)
-        if (activeServer !== server || server.account != account) throw CancellationException("account_changed")
-        return cfg to sources
-    }
-
     suspend fun testThirdPartyConnection(provider: String, usesServer: Boolean, key: String?): Boolean {
         return if (usesServer) {
             val server = activeServer ?: throw CancellationException("disconnected")
@@ -3740,7 +3736,9 @@ class AppViewModel(context: Context) {
 
     fun closeBookDetail() {
         detailJob?.cancel()
-        if (recentDetail?.versions != _state.value.sharedDetailVersions) recentDetail = null
+        _state.value.detailBookId?.let { id ->
+            if (recentDetails.get(id)?.versions != _state.value.sharedDetailVersions) recentDetails.remove(id)
+        }
         _state.update {
             it.copy(
                 detailBookId = null,
@@ -4083,6 +4081,8 @@ class AppViewModel(context: Context) {
     }
 
     private fun clearServerConnection() {
+        storageJob?.cancel()
+        storageRefreshAt = 0L
         librarySearchJob?.cancel()
         detailJob?.cancel()
         if (_state.value.archiveOwner?.isDevice != true) resetArchiveDetail()
@@ -4120,7 +4120,7 @@ class AppViewModel(context: Context) {
         releaseTemporaryReaderFile()
         debouncedFlushJob?.cancel()
         remoteStore.clearSessionGrants()
-        recentDetail = null
+        recentDetails.evictAll()
         missingCovers.evictAll()
         coverCache.evictAll()
         avatarCache.evictAll()
@@ -4131,6 +4131,7 @@ class AppViewModel(context: Context) {
             it.copy(
                 directorySession = it.directorySession + 1,
                 connectedAccount = null,
+                hasCatalogSnapshot = false,
                 normalizeTitle = prefs.loadNormalizeTitle(),
                 trashAutoCleanDays = prefs.loadTrashAutoCleanDays(),
                 serverVersion = null,
@@ -4200,7 +4201,21 @@ class AppViewModel(context: Context) {
         }
     }
 
-    private fun activateServer(server: BookDockServer, account: ServerAccount, profile: AccountProfile?) {
+    private suspend fun activateServer(server: BookDockServer, account: ServerAccount, profile: AccountProfile?) {
+        val previous = activeServer
+        val cachedMeta = withContext(Dispatchers.IO) { catalogSync.loadAccountMetadata(account) }
+        val cachedLibs = cachedMeta?.libraries.orEmpty()
+        val cachedPersonalLib = cachedLibs.firstOrNull { it.isPrivate }
+        val cachedPersonalId = cachedPersonalLib?.id
+        val (cachedBooks, cachedVis, cachedDir) = withContext(Dispatchers.IO) {
+            Triple(
+                cachedPersonalId?.let { catalogSync.loadCachedBooks(account, it) },
+                cachedPersonalId?.let { catalogSync.loadVisibility(account, it) },
+                cachedPersonalId?.let { catalogSync.loadDirectorySnapshot(account, it) },
+            )
+        }
+        val (downloaded, syncSummary, localProgress) = withContext(Dispatchers.IO) { remoteStore.catalogState(account) }
+        if (activeServer !== previous || server.account != account || (profile == null && previous != null)) throw CancellationException("account_changed")
         val switchingAccount = activeServer != null && activeServer?.account != account
         val replacingConnection = activeServer != null && activeServer !== server
         val previousArchive = _state.value.archiveOwner
@@ -4236,39 +4251,33 @@ class AppViewModel(context: Context) {
                 deviceTtsStore.clearPersonalServices(it)
                 runCatching { readerAiStore.clearPersonalConnections(it) }
             }
-            activeServer?.invalidateMetadataLookupCaches(discard = true)
+            activeServer?.clearSocialCaches()
             cancelReaderReads()
             remoteStore.clearSessionGrants()
-            recentDetail = null
+            recentDetails.evictAll()
             missingCovers.evictAll()
             coverCache.evictAll()
+            avatarCache.evictAll()
+            contentImageCache.evictAll()
             releaseTemporaryReaderFile()
         }
         if (activeServer !== server) answerUploadConfirmation(false)
+        storageJob?.cancel()
+        storageRefreshAt = 0L
         activeServer = server
+        server.attachPreview(app.bookdock.android.data.server.SettingsPreview(
+            appContext.getSharedPreferences("settings_preview", android.content.Context.MODE_PRIVATE), account.scopeKey,
+        ))
         readingRules.catalogs.switchAccount(account)
         uploadRetryBackoffMs = 10_000L
         serverSupportsReadingGoals = null
-        val downloaded = remoteStore.downloadedBookIds(account)
-        val syncSummary = remoteStore.getSyncStatus(account)
-        val localProgress = remoteStore.localCatalogProgress(account)
-        // Cold-start fast-path: restore cached libraries & personal catalog snapshot before network revalidation.
-        val cachedMeta = catalogSync.loadAccountMetadata(account)
-        // Strictly match iOS LocalProfile.swift: signing in clears standalone local profile.
         localProfileStore.reset()
-        val cachedLibs = cachedMeta?.libraries.orEmpty()
-        val cachedPersonalLib = cachedLibs.firstOrNull { it.isPrivate }
-        val cachedPersonalId = cachedPersonalLib?.id
-        if (cachedPersonalLib != null) {
-            prefs.saveRestoringPersonalLibraryName(cachedPersonalLib.name)
-        }
-        val cachedBooks = cachedPersonalId?.let { catalogSync.loadCachedBooks(account, it) }
-        val cachedVis = cachedPersonalId?.let { catalogSync.loadVisibility(account, it) }
-        val cachedDir = cachedPersonalId?.let { catalogSync.loadDirectorySnapshot(account, it) }
+        if (cachedPersonalLib != null) prefs.saveRestoringPersonalLibraryName(cachedPersonalLib.name)
         _state.update {
             it.copy(
                 directorySession = it.directorySession + 1,
                 connectedAccount = account,
+                cachedServerStorage = if (switchingAccount) emptyList() else it.cachedServerStorage,
                 normalizeTitle = prefs.cachedNormalizeTitle(account.scopeKey),
                 trashAutoCleanDays = prefs.cachedRetention(account.scopeKey),
                 serverVersion = null,
@@ -4316,6 +4325,7 @@ class AppViewModel(context: Context) {
                 downloadedBookIds = downloaded,
                 syncStatus = syncSummary,
                 catalogInitialized = it.catalogInitialized || cachedBooks != null,
+                hasCatalogSnapshot = cachedBooks != null,
                 libraryLoadError = null,
                 activeReader = it.activeReader?.takeUnless { reader -> replacingConnection && reader.content is ReadingContent.Server },
             )
@@ -4325,7 +4335,10 @@ class AppViewModel(context: Context) {
         if (replacingConnection && previousArchive != null && (previousArchive.isDevice || !switchingAccount)) {
             loadBookArchive(previousArchive, _state.value.resolveBookByStableId(previousArchive.stableId))
         }
-        if (rootTab == RootTab.ARCHIVE) refreshArchiveHome() else scope.launch { syncReadingGoalsFromServer(server, account) }
+        if (rootTab == RootTab.ARCHIVE) refreshArchiveHome() else {
+            scope.launch { syncReadingGoalsFromServer(server, account) }
+            refreshArchiveHome(preloadOnly = true)
+        }
     }
 
     // --- Catalog & Libraries ---
@@ -4377,6 +4390,7 @@ class AppViewModel(context: Context) {
                 selectedCategoryPath = null,
                 selectedTagName = null,
                 serverBooks = cached ?: emptyList(),
+                hasCatalogSnapshot = cached != null,
                 directoryShelves = cachedDir?.shelves.orEmpty(),
                 directoryCategories = cachedDir?.categories.orEmpty(),
                 directoryTags = cachedDir?.tags.orEmpty(),
@@ -4498,10 +4512,10 @@ class AppViewModel(context: Context) {
 
         // Warm only the catalog scope that initiated this request.
         val warmLibId = currentActiveLib?.id ?: _state.value.personalLibrary?.id
-        if (_state.value.serverBooks.isEmpty() && warmLibId != null) {
+        if (!_state.value.hasCatalogSnapshot && _state.value.serverBooks.isEmpty() && warmLibId != null) {
             val cached = withContext(Dispatchers.IO) { catalogSync.loadCachedBooks(account, warmLibId) }
             if (cached != null && isCurrentRequest()) {
-                _state.update { it.copy(serverBooks = cached, catalogInitialized = true) }
+                _state.update { it.copy(serverBooks = cached, catalogInitialized = true, hasCatalogSnapshot = true) }
             }
         }
 
@@ -4540,7 +4554,7 @@ class AppViewModel(context: Context) {
             } ?: (null to null)
             if (!isCurrentRequest()) return false
 
-            val downloaded = withContext(Dispatchers.IO) { remoteStore.downloadedBookIds(account) }
+            val (downloaded, syncSummary, progress) = withContext(Dispatchers.IO) { remoteStore.catalogState(account) }
             if (!isCurrentRequest()) return false
             prefs.saveRestoringPersonalLibraryName(personalLib?.name)
             _state.update {
@@ -4555,16 +4569,17 @@ class AppViewModel(context: Context) {
                     directoryTags = if (targetLib?.id == it.activeLibrary?.id) it.directoryTags else emptyList(),
                     activeLibrary = targetLib,
                     serverBooks = fetchedBooks,
+                    hasCatalogSnapshot = true,
                     catalogVisibility = fetchedVisibility,
                     cachedCatalogVisibility = cachedVisibility,
                     visibilityLoadedLibraryId = visLibId,
-                    localServerProgress = remoteStore.localCatalogProgress(account),
+                    localServerProgress = progress,
                     downloadedBookIds = downloaded,
                     loadingCatalog = false,
                     userRefreshing = false,
                     catalogInitialized = true,
                     libraryLoadError = null,
-                    syncStatus = remoteStore.getSyncStatus(account),
+                    syncStatus = syncSummary,
                 )
             }
             if (refreshFilters == _state.value.visibleCatalogFilters() && readingChanges == catalogReadingChanges) {
@@ -4595,6 +4610,7 @@ class AppViewModel(context: Context) {
                 _state.update {
                     it.withoutDirectory().copy(
                         serverBooks = emptyList(),
+                        hasCatalogSnapshot = false,
                         serverSearchBooks = null,
                         catalogVisibility = null,
                         cachedCatalogVisibility = null,
@@ -4608,7 +4624,7 @@ class AppViewModel(context: Context) {
                 return false
             }
             // Transport failure: preserve valid cached books; show inline error only if empty.
-            val hasCache = _state.value.visibleBooks.isNotEmpty()
+            val hasCache = _state.value.hasCatalogSnapshot || _state.value.visibleBooks.isNotEmpty()
             _state.update {
                 it.copy(
                     loadingCatalog = false,
@@ -4630,7 +4646,7 @@ class AppViewModel(context: Context) {
             throw e
         } catch (_: Exception) {
             if (!isCurrentRequest()) return false
-            val hasCache = _state.value.visibleBooks.isNotEmpty()
+            val hasCache = _state.value.hasCatalogSnapshot || _state.value.visibleBooks.isNotEmpty()
             _state.update {
                 it.copy(
                     loadingCatalog = false,
@@ -4822,8 +4838,14 @@ class AppViewModel(context: Context) {
         }
     }
 
-    fun refreshStorageSummary() {
-        scope.launch {
+    private var storageJob: Job? = null
+    private var storageRefreshAt = 0L
+
+    fun refreshStorageSummary(force: Boolean = true) {
+        if (!force && (storageJob?.isActive == true ||
+                (storageRefreshAt != 0L && android.os.SystemClock.elapsedRealtime() - storageRefreshAt < 5_000L))) return
+        storageJob?.cancel()
+        storageJob = scope.launch {
             val account = _state.value.connectedAccount
             val serverBooksById = _state.value.serverBooks.associateBy { it.id }
             val deviceBooks = _state.value.deviceBooks + _state.value.trashedDeviceBooks
@@ -4848,6 +4870,7 @@ class AppViewModel(context: Context) {
                 cached to sizes
             }
             if (_state.value.connectedAccount != account) return@launch
+            storageRefreshAt = android.os.SystemClock.elapsedRealtime()
             _state.update {
                 it.copy(
                     cachedServerStorage = serverEntries,
@@ -5284,6 +5307,7 @@ class AppViewModel(context: Context) {
             _state.update {
                 it.copy(
                     serverBooks = fetchedBooks,
+                    hasCatalogSnapshot = true,
                     catalogVisibility = fetchedVisibility,
                     cachedCatalogVisibility = cachedVisibility,
                     visibilityLoadedLibraryId = targetLibId,
@@ -5303,6 +5327,7 @@ class AppViewModel(context: Context) {
                 _state.update {
                     it.withoutDirectory().copy(
                         serverBooks = emptyList(),
+                        hasCatalogSnapshot = false,
                         serverSearchBooks = null,
                         catalogVisibility = null,
                         cachedCatalogVisibility = null,
@@ -5490,7 +5515,10 @@ class AppViewModel(context: Context) {
             val account = _state.value.connectedAccount ?: return
             visibleRefreshJob = scope.launch { refreshVisibleLibrary(server, account) }
         } else if (tab == RootTab.ARCHIVE && archiveRefreshJob?.isActive != true) {
-            refreshArchiveHome()
+            val elapsed = android.os.SystemClock.elapsedRealtime() - lastArchiveHomeRefreshMs
+            if (lastArchiveHomeRefreshMs == 0L || elapsed >= VISIBLE_REFRESH_COALESCE_MS) {
+                refreshArchiveHome()
+            }
         }
     }
 
@@ -5637,7 +5665,7 @@ class AppViewModel(context: Context) {
                 is ReadingContent.BundledSample -> return Result.success(Unit)
             }
             invalidateArchiveReads()
-            if (rootTab == RootTab.ARCHIVE) refreshArchive()
+            if (rootTab == RootTab.ARCHIVE) refreshArchiveHome(allowDisk = false)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -6298,7 +6326,7 @@ class AppViewModel(context: Context) {
         refreshArchiveHome(allowDisk = false)
     }
 
-    private fun refreshArchiveHome(allowDisk: Boolean = true) {
+    private fun refreshArchiveHome(allowDisk: Boolean = true, preloadOnly: Boolean = false) {
         archiveRefreshJob?.cancel()
         val st = _state.value
         val range = ArchiveStatsRange.WEEK
@@ -6322,6 +6350,13 @@ class AppViewModel(context: Context) {
                 val from = today.with(java.time.DayOfWeek.MONDAY).minusWeeks(1).toString()
                 val to = todayStr
                 val yearFrom = today.withDayOfYear(1).format(fmt)
+                val cached = if (account != null && !showHidden && !st.archiveHasSnapshot && allowDisk) {
+                    withContext(Dispatchers.IO) { archiveHomeStore.load(account, today) }
+                } else null
+                if (preloadOnly && cached == null && rootTab != RootTab.ARCHIVE) {
+                    _state.update { it.copy(archiveLoading = false) }
+                    return@launch
+                }
                 val (deviceSnap, deviceAllBooks) = withContext(Dispatchers.IO) {
                     val visibleDeviceBooks = if (showHidden) st.deviceBooks else st.deviceBooks.filter { !it.hidden }
                     val sessions = vault.listReadingSessions()
@@ -6391,10 +6426,12 @@ class AppViewModel(context: Context) {
                     publish(null, loading = false)
                     return@launch
                 }
-                val cached = if (!showHidden && !st.archiveHasSnapshot && allowDisk) {
-                    withContext(Dispatchers.IO) { archiveHomeStore.load(account, today) }
-                } else null
-                if (cached != null) publish(cached, loading = true)
+                val backgroundOnly = preloadOnly && rootTab != RootTab.ARCHIVE
+                if (cached != null) publish(cached, loading = !backgroundOnly)
+                if (backgroundOnly) {
+                    if (cached == null) _state.update { it.copy(archiveLoading = false) }
+                    return@launch
+                }
                 val remote = try {
                     coroutineScope {
                         launch { syncReadingGoalsFromServer(server, account) }
@@ -6408,13 +6445,14 @@ class AppViewModel(context: Context) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (st.archiveHasSnapshot || (e is ServerException && e.deniesAccess)) throw e
+                    if (_state.value.archiveHasSnapshot || (e is ServerException && e.deniesAccess)) throw e
                     publish(cached, loading = false, failure = e)
                     return@launch
                 }
                 currentCoroutineContext().ensureActive()
                 if (activeServer !== server || _state.value.connectedAccount != account ||
                     _state.value.showsHiddenBooks != showHidden) return@launch
+                lastArchiveHomeRefreshMs = android.os.SystemClock.elapsedRealtime()
                 publish(remote, loading = false)
                 if (!showHidden) withContext(Dispatchers.IO) { archiveHomeStore.save(account, remote) }
             } catch (e: CancellationException) {
@@ -6556,7 +6594,8 @@ class AppViewModel(context: Context) {
 
     suspend fun galleryDetail(book: LibraryBookItem): BookArchiveDetail? {
         val target = BookArchiveTarget.fromLibraryItem(book)
-        bookCache.fresh(target)?.let { return it }
+        val cacheKey = archiveBookKey(target)
+        bookCache.fresh(cacheKey)?.let { return it }
         val server = activeServer
         val account = _state.value.connectedAccount
         val hidden = _state.value.showsHiddenBooks
@@ -6566,15 +6605,15 @@ class AppViewModel(context: Context) {
             currentCoroutineContext().ensureActive()
             if (!target.isDevice && (activeServer !== server || _state.value.connectedAccount != account)) return null
             if (e is ServerException && e.deniesAccess) {
-                bookCache.remove(target)
+                bookCache.remove(cacheKey)
                 return null
             }
-            return bookCache.peek(target)
+            return bookCache.peek(cacheKey)
         }
         currentCoroutineContext().ensureActive()
         if (hidden != _state.value.showsHiddenBooks ||
             (!target.isDevice && (activeServer !== server || _state.value.connectedAccount != account))) return null
-        bookCache.put(target, detail)
+        bookCache.put(cacheKey, detail)
         return detail
     }
 
@@ -6654,11 +6693,12 @@ class AppViewModel(context: Context) {
         if (!target.isDevice && target.accountScope != state.connectedAccount?.scopeKey) return
         val same = state.archiveOwner == target
         if (!same) resetArchiveDetail(target)
-        val detail = if (force) null else bookCache.fresh(target)
-        val notes = if (force) null else notesCache.fresh(target)
+        val cacheKey = archiveBookKey(target)
+        val detail = if (force) null else bookCache.fresh(cacheKey)
+        val notes = if (force) null else notesCache.fresh(cacheKey)
         if (!force) {
-            val cached = detail ?: bookCache.peek(target)
-            val previous = notes ?: notesCache.peek(target)
+            val cached = detail ?: bookCache.peek(cacheKey)
+            val previous = notes ?: notesCache.peek(cacheKey)
             _state.update {
                 it.copy(
                     archiveBookDetail = cached ?: it.archiveBookDetail,
@@ -6682,7 +6722,8 @@ class AppViewModel(context: Context) {
         libraryBook: LibraryBookItem?,
     ) {
         if (_state.value.archiveOwner != target) return
-        bookCache.remove(target)
+        val cacheKey = archiveBookKey(target)
+        bookCache.remove(cacheKey)
         archivePageJob?.cancel()
         archiveBookJob?.cancel()
         _state.update { it.copy(archiveBookSessionsLoadingMore = false, archiveBookDetailLoading = true, archiveBookDetailError = null) }
@@ -6695,7 +6736,7 @@ class AppViewModel(context: Context) {
                 currentCoroutineContext().ensureActive()
                 if (_state.value.archiveOwner != target || _state.value.showsHiddenBooks != showHidden ||
                     (!target.isDevice && (activeServer !== server || _state.value.connectedAccount != account))) return@launch
-                bookCache.put(target, detail)
+                bookCache.put(cacheKey, detail)
                 _state.update { it.copy(archiveBookDetail = detail, archiveBookDetailLoading = false, archiveBookDetailError = null) }
             } catch (e: CancellationException) {
                 throw e
@@ -6713,7 +6754,7 @@ class AppViewModel(context: Context) {
 
     fun loadArchiveBookNotes(target: app.bookdock.android.model.BookArchiveTarget) {
         if (_state.value.archiveOwner != target) return
-        notesCache.remove(target)
+        notesCache.remove(archiveBookKey(target))
         archiveBookNotesJob?.cancel()
         archiveBookNotesJob = scope.launch {
             _state.update { it.copy(
@@ -6780,7 +6821,7 @@ class AppViewModel(context: Context) {
         }
         val revisionId = resolvedRevision.ifBlank { marks.firstNotNullOfOrNull { it.revisionId }.orEmpty() }
         currentCoroutineContext().ensureActive()
-        notesCache.put(target, CachedNotes(marks, reviews, revisionId))
+        notesCache.put(archiveBookKey(target), CachedNotes(marks, reviews, revisionId))
         _state.update {
             it.copy(
                 archiveBookMarks = marks,
@@ -6800,7 +6841,7 @@ class AppViewModel(context: Context) {
         if (_state.value.archiveOwner != target || _state.value.archiveBookNotesBusy) return
         val generation = archiveGeneration
         val server = activeServer
-        notesCache.remove(target)
+        notesCache.remove(archiveBookKey(target))
         archiveBookNotesJob?.cancel()
         _state.update { it.copy(archiveBookNotesBusy = true, archiveBookNotesMutationError = null) }
         scope.launch {
@@ -6942,7 +6983,7 @@ class AppViewModel(context: Context) {
                         )
                     }
                 }
-                _state.value.archiveBookDetail?.takeIf { _state.value.archiveOwner == target }?.let { bookCache.put(target, it) }
+                _state.value.archiveBookDetail?.takeIf { _state.value.archiveOwner == target }?.let { bookCache.put(archiveBookKey(target), it) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -7439,7 +7480,7 @@ class AppViewModel(context: Context) {
         appForegrounded = true
         nextUploadRetryAtMs = 0L
         ensureTimerLoop()
-        if (rootTab == RootTab.ARCHIVE) refreshArchive()
+        if (rootTab == RootTab.ARCHIVE) refreshArchiveHome(allowDisk = false)
         scheduleReaderWarmup()
         val server = activeServer ?: return
         val account = _state.value.connectedAccount ?: return
@@ -8543,7 +8584,7 @@ class AppViewModel(context: Context) {
         val key = "archive:" + scopeKey + ":" + stat.bookId + ":" + (stat.coverKey ?: stat.coverUrl.orEmpty())
         coverCache.get(key)?.let { return it }
         val bytes = server.fetchArchiveCover(stat.bookId, stat.coverUrl.takeIf { stat.coverKey == null })
-        if (server !== activeServer) return null
+        if (server !== activeServer || server.account?.scopeKey != scopeKey) return null
         if (bytes != null) coverCache.put(key, bytes)
         return bytes
     }
@@ -8574,22 +8615,37 @@ class AppViewModel(context: Context) {
                         diskFile.readBytes()
                     } else {
                         if (server == null || server.account != account || activeServer !== server) return@withContext null
-                        val fetched = try {
-                            server.fetchCoverBytes(item.book.id, item.book.coverUrl)
-                        } catch (_: ServerException.Api) {
-                            if (server.account == account && activeServer === server) {
-                                missingCovers.put(cacheKey, android.os.SystemClock.elapsedRealtime() + 60_000L)
+                        val deferred = coverInFlight.computeIfAbsent(cacheKey) {
+                            scope.async(Dispatchers.IO) {
+                                try {
+                                    val fetched = try {
+                                        server.fetchCoverBytes(item.book.id, item.book.coverUrl)
+                                    } catch (e: ServerException.Api) {
+                                        if (e.httpStatus == 404 && server.account == account && activeServer === server) {
+                                            missingCovers.put(cacheKey, android.os.SystemClock.elapsedRealtime() + 60_000L)
+                                        }
+                                        null
+                                    }
+                                    if (server.account != account || activeServer !== server) return@async null
+                                    if (fetched != null && fetched.isNotEmpty() && diskFile != null) {
+                                        runCatching {
+                                            diskFile.parentFile?.mkdirs()
+                                            val tmp = File(diskFile.parentFile, "${diskFile.name}.tmp")
+                                            try {
+                                                tmp.writeBytes(fetched)
+                                                Files.move(tmp.toPath(), diskFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                                            } finally {
+                                                tmp.delete()
+                                            }
+                                        }
+                                    }
+                                    fetched
+                                } finally {
+                                    coverInFlight.remove(cacheKey)
+                                }
                             }
-                            null
                         }
-                        if (server.account != account || activeServer !== server) return@withContext null
-                        if (fetched != null && fetched.isNotEmpty() && diskFile != null) {
-                            runCatching {
-                                diskFile.parentFile?.mkdirs()
-                                diskFile.writeBytes(fetched)
-                            }
-                        }
-                        fetched
+                        deferred.await()
                     }
                 }
             }
@@ -8754,7 +8810,7 @@ class AppViewModel(context: Context) {
                 refreshServerState(userInitiated = false)
                 if (result.removedDeviceCopy) {
                     invalidateArchiveReads()
-                    if (rootTab == RootTab.ARCHIVE) refreshArchive()
+                    if (rootTab == RootTab.ARCHIVE) refreshArchiveHome(allowDisk = false)
                 }
             } catch (_: kotlinx.coroutines.CancellationException) {
                 finishUploadState(uploadId, showCompleted = false)

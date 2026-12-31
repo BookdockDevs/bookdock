@@ -1,5 +1,6 @@
 package app.bookdock.android.ui.settings
 
+import app.bookdock.android.ui.components.BookdockDelayedLoading
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -137,7 +138,10 @@ fun ThirdPartyServicesSettingsScreen(
     deviceMaskedKey: (String) -> String?,
     usesDeviceKey: (String) -> Boolean,
     usesDeviceSource: (String, List<PersonalMetadataSource>) -> Boolean,
-    onRefreshServer: suspend (Boolean) -> Pair<MetadataLookupConfiguration?, List<PersonalMetadataSource>>,
+    previewProviders: List<String>?,
+    previewSources: List<String>?,
+    onLoadConfig: suspend (Boolean) -> MetadataLookupConfiguration,
+    onLoadSources: suspend (Boolean) -> List<PersonalMetadataSource>,
     onTestConnection: suspend (provider: String, usesServer: Boolean, key: String?) -> Boolean,
     onSaveApiKey: suspend (provider: String, usesServer: Boolean, key: String?) -> MetadataLookupConfiguration?,
     onTransferKeyToServer: suspend (provider: String) -> MetadataLookupConfiguration?,
@@ -182,6 +186,9 @@ fun ThirdPartyServicesSettingsScreen(
     }
 
     val usesServer = connectedAccount != null
+    var configError by remember(connectedAccount) { mutableStateOf<String?>(null) }
+    var providerLabels by remember(connectedAccount) { mutableStateOf(previewProviders) }
+    var sourceLabels by remember(connectedAccount) { mutableStateOf(previewSources) }
     var config by remember(connectedAccount) { mutableStateOf(cachedConfig) }
     var accountSources by remember(connectedAccount) { mutableStateOf(cachedAccountSources.orEmpty()) }
     var sourcesLoaded by remember(connectedAccount) { mutableStateOf(cachedAccountSources != null) }
@@ -207,7 +214,7 @@ fun ThirdPartyServicesSettingsScreen(
     fun editsAccountKey(providerId: String): Boolean = usesServer && !usesDeviceKey(providerId)
 
     fun isAccountConfigured(providerId: String): Boolean {
-        val c = config ?: cachedConfig
+        val c = config
         return when (providerId) {
             DeviceMetadataCredentials.PROVIDER_WEREAD -> c?.weread == true
             DeviceMetadataCredentials.PROVIDER_GOOGLE_BOOKS -> c?.googlebooks == true
@@ -216,7 +223,7 @@ fun ThirdPartyServicesSettingsScreen(
     }
 
     fun accountMaskedKey(providerId: String): String? {
-        val c = config ?: cachedConfig
+        val c = config
         return when (providerId) {
             DeviceMetadataCredentials.PROVIDER_WEREAD -> c?.keys?.weread
             DeviceMetadataCredentials.PROVIDER_GOOGLE_BOOKS -> c?.keys?.googlebooks
@@ -233,32 +240,53 @@ fun ThirdPartyServicesSettingsScreen(
         activeDevice + accountSources.filter { it.sourceId !in deviceIds }
     }
 
-    val hasResolvedSources = !usesServer || sourcesLoaded || cachedAccountSources != null
+    val hasResolvedSources = !usesServer || sourcesLoaded || sourceLabels != null
 
     suspend fun loadData(force: Boolean, userInitiated: Boolean) {
         if (!usesServer || loading) return
         loading = true
         if (userInitiated) refreshing = true
         try {
-            val (nextConfig, nextSources) = onRefreshServer(force)
-            if (nextConfig != null) config = nextConfig
-            accountSources = nextSources
-            sourcesLoaded = true
-            sourcesLoadError = null
-            nextSources.filter { it.hasIcon }.forEach { src ->
-                serverSourceIconCached(src.sourceId)?.let { sourceIcons[src.sourceId] = it }
-                scope.launch {
-                    runCatching { onLoadServerSourceIcon(src.sourceId, force) }
-                        .getOrNull()?.let { bytes -> sourceIcons[src.sourceId] = bytes }
+            kotlinx.coroutines.coroutineScope {
+                launch {
+                    try {
+                        config = onLoadConfig(force)
+                        configError = null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (e is app.bookdock.android.data.server.ServerException && (e.deniesAccess || e.isPermissionOrMissing)) {
+                            config = null
+                            providerLabels = null
+                        }
+                        configError = formatError(e)
+                        if (userInitiated) errorMessage = configError
+                    }
                 }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            val msg = formatError(e)
-            sourcesLoadError = msg
-            if (userInitiated && (resolvedSources.isNotEmpty() || deviceSources.isNotEmpty())) {
-                errorMessage = msg
+                try {
+                    val nextSources = onLoadSources(force)
+                    accountSources = nextSources
+                    sourcesLoaded = true
+                    sourcesLoadError = null
+                    nextSources.filter { it.hasIcon }.forEach { src ->
+                        serverSourceIconCached(src.sourceId)?.let { sourceIcons[src.sourceId] = it }
+                        scope.launch {
+                            runCatching { onLoadServerSourceIcon(src.sourceId, force) }
+                                .getOrNull()?.let { bytes -> sourceIcons[src.sourceId] = bytes }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (e is app.bookdock.android.data.server.ServerException && (e.deniesAccess || e.isPermissionOrMissing)) {
+                        accountSources = emptyList()
+                        sourceIcons.clear()
+                        sourcesLoaded = false
+                        sourceLabels = null
+                    }
+                    sourcesLoadError = formatError(e)
+                    if (userInitiated) errorMessage = sourcesLoadError
+                }
             }
         } finally {
             loading = false
@@ -425,7 +453,10 @@ fun ThirdPartyServicesSettingsScreen(
                             val isAccount = editsAccountKey(service.id)
                             val configured = if (isAccount) isAccountConfigured(service.id) else hasDeviceKey(service.id)
                             val statusText = when {
-                                isAccount && config == null && cachedConfig == null ->
+                                isAccount && config == null && providerLabels != null ->
+                                    stringResource(if (service.id in providerLabels.orEmpty()) R.string.third_party_configured else R.string.third_party_not_configured)
+                                isAccount && config == null && configError != null -> stringResource(R.string.review_load_failed)
+                                isAccount && config == null ->
                                     stringResource(R.string.third_party_loading)
                                 configured -> stringResource(R.string.third_party_configured)
                                 else -> stringResource(R.string.third_party_not_configured)
@@ -572,22 +603,25 @@ fun ThirdPartyServicesSettingsScreen(
                         modifier = Modifier.padding(horizontal = 12.dp),
                     )
                     BookdockGroupedCard {
+                        if (!sourcesLoaded) SettingsPreviewRows(sourceLabels.orEmpty())
                         when {
                             !hasResolvedSources && sourcesLoadError == null && deviceSources.isEmpty() -> {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 24.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(22.dp),
-                                        strokeWidth = 2.dp,
-                                        color = colors.inkSecondary,
-                                    )
+                                BookdockDelayedLoading {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 24.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(22.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.inkSecondary,
+                                        )
+                                    }
                                 }
                             }
-                            hasResolvedSources && resolvedSources.isEmpty() && sourcesLoadError == null -> {
+                            hasResolvedSources && (sourcesLoaded || sourceLabels.isNullOrEmpty()) && resolvedSources.isEmpty() && sourcesLoadError == null -> {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -858,7 +892,9 @@ fun ThirdPartyServicesSettingsScreen(
                             }
                         }
 
-                        if (sourcesLoadError != null && resolvedSources.isEmpty() && deviceSources.isEmpty()) {
+                        val failure = configError?.takeIf { config == null && providerLabels == null }
+                            ?: sourcesLoadError?.takeIf { !hasResolvedSources }
+                        if (failure != null) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -867,7 +903,7 @@ fun ThirdPartyServicesSettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
-                                    text = sourcesLoadError.orEmpty(),
+                                    text = failure,
                                     fontSize = 13.sp,
                                     color = colors.inkSecondary,
                                     modifier = Modifier.weight(1f),
@@ -1239,7 +1275,7 @@ private fun ServiceAPIKeySheet(
                         .padding(horizontal = 6.dp, vertical = 6.dp),
                 )
             }
-            HorizontalDivider(color = colors.hairline)
+            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
 
             Column(
                 modifier = Modifier
@@ -1551,7 +1587,7 @@ private fun MetadataVariablesSheet(
                         .padding(horizontal = 6.dp, vertical = 6.dp),
                 )
             }
-            HorizontalDivider(color = colors.hairline)
+            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
 
             Column(
                 modifier = Modifier
@@ -1632,16 +1668,20 @@ private fun MetadataVariablesSheet(
                             }
                         }
                     }
+                } else if (error == null && !source.variables.isNullOrEmpty()) {
+                    SettingsPreviewRows(source.variables.map { it.label })
                 } else if (error == null) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.inkSecondary,
-                        )
+                    BookdockDelayedLoading {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.inkSecondary,
+                            )
+                        }
                     }
                 }
                 error?.let { msg ->

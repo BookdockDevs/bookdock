@@ -242,7 +242,7 @@ fun BookdockGlassSurface(
 }
 
 /**
- * Refined 32dp circular close button with a 44dp touch target,
+ * Refined 28dp circular close button with a 36dp touch target,
  * matching iOS Bookdock's muted-circle `xmark` sheet dismiss control.
  */
 @Composable
@@ -1069,7 +1069,7 @@ fun BookdockIconButton(
 }
 
 /**
- * Sleek 44x26dp tactile switch replacing bulky M3 Switch.
+ * Sleek 40x23dp tactile switch replacing bulky M3 Switch.
  */
 @Composable
 fun BookdockSwitch(
@@ -1132,7 +1132,7 @@ fun BookdockSegmentedControl(
             .fillMaxWidth()
             .clip(BookdockShapeTokens.segmentedTrack)
             .background(colors.surfaceMuted)
-            .padding(2.5.dp),
+            .padding(2.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         options.forEachIndexed { index, label ->
@@ -1140,7 +1140,7 @@ fun BookdockSegmentedControl(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 30.dp)
+                    .heightIn(min = 28.dp)
                     .then(
                         if (selected) {
                             Modifier.bookdockShadow(
@@ -1160,7 +1160,7 @@ fun BookdockSegmentedControl(
                         onClick = { onSelect(index) },
                     )
                     .semantics { this.selected = selected }
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1242,4 +1242,13 @@ fun BookdockPillButton(
             )
         }
     }
+}
+
+@Composable
+internal fun BookdockDelayedLoading(content: @Composable () -> Unit) {
+    val visible = androidx.compose.runtime.produceState(false) {
+        kotlinx.coroutines.delay(180L)
+        value = true
+    }
+    if (visible.value) content()
 }

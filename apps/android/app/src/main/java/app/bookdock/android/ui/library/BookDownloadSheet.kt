@@ -26,7 +26,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -54,6 +53,7 @@ import app.bookdock.android.model.BookExportProgress
 import app.bookdock.android.model.BookExportTarget
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
+import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.theme.BookdockTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -365,7 +365,7 @@ fun BookDownloadSheet(
                                 color = colors.inkSecondary,
                             )
                         }
-                        Switch(
+                        BookdockSwitch(
                             checked = applyReplacements,
                             enabled = !preparing,
                             onCheckedChange = { next ->

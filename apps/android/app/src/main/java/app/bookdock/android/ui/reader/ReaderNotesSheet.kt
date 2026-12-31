@@ -41,8 +41,6 @@ import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.FormatUnderlined
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -97,6 +95,7 @@ import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockDragHandle
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
+import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.components.ContinuousRoundedCornerShape
@@ -517,46 +516,36 @@ internal fun ReaderNotesSheet(
                             Spacer(Modifier.size(36.dp))
                         }
 
-                        DropdownMenu(
+                        BookdockPopupMenu(
                             expanded = showFilterMenu,
                             onDismissRequest = { showFilterMenu = false },
                         ) {
                             fun countOf(type: ReaderMarkType): Int = marks.count { it.type == type }
-                            DropdownMenuItem(
-                                text = { Text("$allLabel (${marks.size + reviews.size})") },
-                                trailingIcon = if (filterType == null && !filterReviewOnly) {
-                                    { Text("✓", color = colors.ink, fontWeight = FontWeight.Bold) }
-                                } else null,
+                            BookdockMenuItem(
+                                text = "$allLabel (${marks.size + reviews.size})",
+                                selected = filterType == null && !filterReviewOnly,
                                 onClick = { filterReviewOnly = false; filterType = null; filterColors = emptySet(); filterStyles = emptySet(); if (embedded) showFilterMenu = false },
                             )
-                            DropdownMenuItem(
-                                text = { Text("$highlightsLabel (${countOf(ReaderMarkType.HIGHLIGHT)})") },
-                                trailingIcon = if (filterType == ReaderMarkType.HIGHLIGHT) {
-                                    { Text("✓", color = colors.ink, fontWeight = FontWeight.Bold) }
-                                } else null,
+                            BookdockMenuItem(
+                                text = "$highlightsLabel (${countOf(ReaderMarkType.HIGHLIGHT)})",
+                                selected = filterType == ReaderMarkType.HIGHLIGHT,
                                 onClick = { filterReviewOnly = false; filterType = ReaderMarkType.HIGHLIGHT; if (embedded) showFilterMenu = false },
                             )
-                            DropdownMenuItem(
-                                text = { Text("$notesLabel (${countOf(ReaderMarkType.NOTE)})") },
-                                trailingIcon = if (filterType == ReaderMarkType.NOTE) {
-                                    { Text("✓", color = colors.ink, fontWeight = FontWeight.Bold) }
-                                } else null,
+                            BookdockMenuItem(
+                                text = "$notesLabel (${countOf(ReaderMarkType.NOTE)})",
+                                selected = filterType == ReaderMarkType.NOTE,
                                 onClick = { filterReviewOnly = false; filterType = ReaderMarkType.NOTE; filterColors = emptySet(); filterStyles = emptySet(); if (embedded) showFilterMenu = false },
                             )
-                            DropdownMenuItem(
-                                text = { Text("$bookmarksLabel (${countOf(ReaderMarkType.BOOKMARK)})") },
-                                trailingIcon = if (filterType == ReaderMarkType.BOOKMARK) {
-                                    { Text("✓", color = colors.ink, fontWeight = FontWeight.Bold) }
-                                } else null,
+                            BookdockMenuItem(
+                                text = "$bookmarksLabel (${countOf(ReaderMarkType.BOOKMARK)})",
+                                selected = filterType == ReaderMarkType.BOOKMARK,
                                 onClick = { filterReviewOnly = false; filterType = ReaderMarkType.BOOKMARK; filterColors = emptySet(); filterStyles = emptySet(); if (embedded) showFilterMenu = false },
                             )
 
                             if (reviews.isNotEmpty()) {
-                                DropdownMenuItem(
-                                    text = { Text("$reviewsLabel (${reviews.size})") },
-                                    trailingIcon = if (filterReviewOnly) {
-                                        { Text("✓", color = colors.ink, fontWeight = FontWeight.Bold) }
-                                    } else null,
+                                BookdockMenuItem(
+                                    text = "$reviewsLabel (${reviews.size})",
+                                    selected = filterReviewOnly,
                                     onClick = { filterReviewOnly = true; filterType = null; filterColors = emptySet(); filterStyles = emptySet(); if (embedded) showFilterMenu = false },
                                 )
                             }
@@ -565,14 +554,12 @@ internal fun ReaderNotesSheet(
                                 BookdockMenuDivider()
                                 for (c in ReaderHighlightColor.entries) {
                                     val checked = c in filterColors
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(c.labelRes())) },
+                                    BookdockMenuItem(
+                                        text = stringResource(c.labelRes()),
                                         leadingIcon = {
                                             Box(Modifier.size(12.dp).background(c.color, CircleShape))
                                         },
-                                        trailingIcon = if (checked) {
-                                            { Text("✓", color = colors.ink, fontWeight = FontWeight.Bold) }
-                                        } else null,
+                                        selected = checked,
                                         onClick = {
                                             filterColors = if (checked) filterColors - c else filterColors + c
                                         },
@@ -581,11 +568,9 @@ internal fun ReaderNotesSheet(
                                 BookdockMenuDivider()
                                 for (s in ReaderHighlightStyle.entries) {
                                     val checked = s in filterStyles
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(s.labelRes())) },
-                                        trailingIcon = if (checked) {
-                                            { Text("✓", color = colors.ink, fontWeight = FontWeight.Bold) }
-                                        } else null,
+                                    BookdockMenuItem(
+                                        text = stringResource(s.labelRes()),
+                                        selected = checked,
                                         onClick = {
                                             filterStyles = if (checked) filterStyles - s else filterStyles + s
                                         },
@@ -595,11 +580,9 @@ internal fun ReaderNotesSheet(
 
                             if (!embedded) BookdockMenuDivider()
                             if (!embedded) for (option in BookNoteSort.entries) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(option.labelRes())) },
-                                    trailingIcon = if (sort == option) {
-                                        { Text("✓", color = colors.ink, fontWeight = FontWeight.Bold) }
-                                    } else null,
+                                BookdockMenuItem(
+                                    text = stringResource(option.labelRes()),
+                                    selected = sort == option,
                                     onClick = {
                                         sort = option
                                         onSortChange(option)
@@ -610,8 +593,9 @@ internal fun ReaderNotesSheet(
 
                             if (isFiltered) {
                                 BookdockMenuDivider()
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.notes_clear_filter), color = colors.destructive) },
+                                BookdockMenuItem(
+                                    text = stringResource(R.string.notes_clear_filter),
+                                    destructive = true,
                                     onClick = {
                                         filterType = null
                                         filterReviewOnly = false
@@ -639,15 +623,17 @@ internal fun ReaderNotesSheet(
                                 Icon(Icons.Outlined.SwapVert, null, Modifier.size(17.dp), tint = colors.inkSecondary)
                                 Text(stringResource(sort.labelRes()), fontSize = 15.sp, color = colors.inkSecondary)
                             }
-                            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                            BookdockPopupMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                                 for (option in BookNoteSort.entries) {
-                                    DropdownMenuItem(text = { Text(stringResource(option.labelRes())) },
-                                        trailingIcon = if (sort == option) ({ Text("✓") }) else null,
+                                    BookdockMenuItem(
+                                        text = stringResource(option.labelRes()),
+                                        selected = sort == option,
                                         onClick = {
                                             sort = option
                                             onSortChange(option)
                                             showSortMenu = false
-                                        })
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -998,14 +984,14 @@ internal fun ReaderNotesSheet(
                             Spacer(Modifier.width(4.dp))
                             Text(stringResource(R.string.notes_export))
                         }
-                        DropdownMenu(
+                        BookdockPopupMenu(
                             expanded = showExportMenu,
                             onDismissRequest = { showExportMenu = false },
                         ) {
                             val selected = marks.filter { it.id in selectedIds }
                             for (format in NotesExportFormat.entries) {
-                                DropdownMenuItem(
-                                    text = { Text(format.label ?: stringResource(R.string.notes_export_plain_text)) },
+                                BookdockMenuItem(
+                                    text = format.label ?: stringResource(R.string.notes_export_plain_text),
                                     onClick = { export(format, selected) },
                                 )
                             }
@@ -1218,46 +1204,43 @@ private fun NoteCardRow(
         }
 
         Box(modifier = Modifier.align(Alignment.TopEnd)) {
-            DropdownMenu(
+            BookdockPopupMenu(
                 expanded = menuExpanded,
                 onDismissRequest = onDismissMenu,
             ) {
                 if (canJump) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.notes_jump_to_text)) },
+                    BookdockMenuItem(
+                        text = stringResource(R.string.notes_jump_to_text),
                         onClick = onJump,
                     )
                 }
                 if (mark.type != ReaderMarkType.BOOKMARK) {
-                    DropdownMenuItem(text = { Text(stringResource(R.string.action_share)) }, onClick = { onDismissMenu(); onShareMark(mark) })
+                    BookdockMenuItem(text = stringResource(R.string.action_share), onClick = { onDismissMenu(); onShareMark(mark) })
                 }
                 if (copyPayload(mark) != null) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_copy)) },
+                    BookdockMenuItem(
+                        text = stringResource(R.string.action_copy),
                         onClick = onCopy,
                     )
                 }
                 if (canMutate && mark.type != ReaderMarkType.HIGHLIGHT) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                stringResource(
-                                    if (mark.type == ReaderMarkType.BOOKMARK) R.string.action_rename
-                                    else R.string.notes_edit_note,
-                                ),
-                            )
-                        },
+                    BookdockMenuItem(
+                        text = stringResource(
+                            if (mark.type == ReaderMarkType.BOOKMARK) R.string.action_rename
+                            else R.string.notes_edit_note,
+                        ),
                         onClick = onEdit,
                     )
                 }
                 if (canMutate) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.notes_multi_select)) },
+                    BookdockMenuItem(
+                        text = stringResource(R.string.notes_multi_select),
                         onClick = onStartMultiSelect,
                     )
                     BookdockMenuDivider()
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_delete), color = colors.destructive) },
+                    BookdockMenuItem(
+                        text = stringResource(R.string.action_delete),
+                        destructive = true,
                         onClick = onDelete,
                     )
                 }

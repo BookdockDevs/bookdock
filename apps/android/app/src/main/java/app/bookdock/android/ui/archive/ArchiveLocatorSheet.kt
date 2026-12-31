@@ -273,7 +273,7 @@ fun ArchiveLocatorSheet(
                                             }
                                             Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(18.dp))
                                         }
-                                        HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(start = 62.dp))
+                                        HorizontalDivider(thickness = 0.5.dp, color = colors.hairline, modifier = Modifier.padding(start = 62.dp))
                                     }
                                 }
                             }
@@ -392,7 +392,7 @@ fun ArchiveLocatorSheet(
                                             )
                                         }
                                     }
-                                    HorizontalDivider(color = colors.hairline)
+                                    HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                                     when {
                                         currentReport.items.isEmpty() -> Box(Modifier.fillMaxWidth().padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
                                             Text(stringResource(R.string.archive_locator_no_notes), fontSize = 14.sp, color = colors.inkSecondary)
@@ -403,7 +403,7 @@ fun ArchiveLocatorSheet(
                                         else -> LazyColumn(modifier = Modifier.fillMaxWidth()) {
                                             items(filtered, key = { it.recordId }) { item ->
                                                 LocatorItemRow(item = item, isDark = colors.isDark)
-                                                HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(start = 48.dp))
+                                                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline, modifier = Modifier.padding(start = 48.dp))
                                             }
                                         }
                                     }
@@ -412,7 +412,7 @@ fun ArchiveLocatorSheet(
                         }
                     }
 
-                    HorizontalDivider(color = colors.hairline)
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                     val canMount = report?.targetBookVersionId == target.rawBookId() && !loading && !mounting && errorMessage == null
                     Box(
                         modifier = Modifier

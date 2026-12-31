@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -664,11 +665,11 @@ fun BookGridCard(
             }
             return@Column
         }
-        // Compact footer row mirroring iOS BookGridCard (24dp height, secondary caption + monospaced digits).
+        // Compact footer row mirroring iOS BookGridCard (20dp height, secondary caption + monospaced digits).
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(22.dp),
+                .height(20.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -689,7 +690,7 @@ fun BookGridCard(
                         text = "$pct%",
                         fontSize = 12.sp,
                         color = colors.inkSecondary,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                         modifier = Modifier.padding(start = 1.dp),
                     )
                 }
@@ -699,7 +700,7 @@ fun BookGridCard(
                 val moreLabel = stringResource(R.string.more_actions)
                 Box(
                     modifier = Modifier
-                        .size(width = 24.dp, height = 22.dp)
+                        .size(width = 24.dp, height = 20.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button) { menuExpanded = true }
                         .semantics { contentDescription = moreLabel },
@@ -727,7 +728,7 @@ fun BookGridCard(
 }
 
 @Composable
-private fun ColumnScope.BookCardMenuContent(
+internal fun ColumnScope.BookCardMenuContent(
     item: LibraryBookItem,
     isTrashMode: Boolean,
     canOrganize: Boolean,
@@ -814,7 +815,6 @@ private fun ColumnScope.BookCardMenuContent(
         if (canOrganize && (onTogglePin != null || onToggleHide != null)) {
             BookdockMenuDivider()
             if (shelfMenu != null) ShelfMenuEntry { showingShelves = true }
-            if (onOrganize != null) DeviceOrganizationActions { kind -> runAction { onOrganize(kind) } }
             if (onTogglePin != null) {
                 BookdockMenuItem(
                     text = stringResource(if (item.pinned) R.string.book_unpin else R.string.book_pin),

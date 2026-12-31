@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -567,16 +568,17 @@ private fun OverviewMetricCell(
             overflow = TextOverflow.Ellipsis,
         )
         Row(
-            verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
                 text = value,
-                fontSize = 17.sp,
+                fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                 color = if (secondary) colors.inkSecondary else colors.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.alignByBaseline(),
             )
             if (!unit.isNullOrEmpty()) {
                 Text(
@@ -584,6 +586,7 @@ private fun OverviewMetricCell(
                     fontSize = 11.sp,
                     color = colors.inkSecondary,
                     maxLines = 1,
+                    modifier = Modifier.alignByBaseline(),
                 )
             }
         }

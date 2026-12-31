@@ -1167,6 +1167,7 @@ fun LibraryDirectorySheet(
 
     if (showDiscovery) {
         LibraryDiscoverySheet(
+            initialLibraries = state.libraries.filter { it.isShared && it.visibility != "private" },
             instanceUrl = state.connectedAccount?.instanceUrl,
             onDismiss = { showDiscovery = false },
             onLoadDiscoverable = onLoadDiscoverableLibraries,

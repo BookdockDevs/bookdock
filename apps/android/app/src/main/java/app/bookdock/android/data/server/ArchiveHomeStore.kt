@@ -49,6 +49,16 @@ internal class ArchiveHomeStore(private val directory: File) {
                 totalWordsRead = data.getInt("words"),
                 todaySeconds = if (today == saved) data.getInt("today") else 0,
                 weekSeconds = if (today == saved) data.getInt("week") else points.filter { it.date >= monday }.sumOf { it.durationSeconds },
+                totalReadingDays = data.optInt("totalReadingDays", 0),
+                currentStreak = if (today == saved) data.optInt("currentStreak", 0) else 0,
+                longestStreak = data.optInt("longestStreak", 0),
+                booksRead = data.optInt("booksRead", 0),
+                finishedBooks = data.optInt("finishedBooks", 0),
+                scopeFinishedBooks = if (today == saved) data.optInt("scopeFinishedBooks", 0) else 0,
+                scopeSeconds = if (today == saved) data.optInt("scopeSeconds", 0) else 0,
+                scopeLongestStreak = if (today == saved) data.optInt("scopeLongestStreak", 0) else 0,
+                scopeWordsRead = if (today == saved && data.has("scopeWordsRead") && !data.isNull("scopeWordsRead")) data.optInt("scopeWordsRead") else null,
+                scopeWordsPartial = today == saved && data.optBoolean("scopeWordsPartial", false),
             ),
             yearFinished = if (saved.year == today.year) data.getInt("finished") else 0,
             daily = points,
@@ -62,6 +72,7 @@ internal class ArchiveHomeStore(private val directory: File) {
                     lastActivityAt = b.getLong("last"), readStatus = optional("status"), format = optional("format"),
                     coverKey = optional("coverKey"), coverUrl = optional("coverUrl"), coverPaletteId = optional("palette"),
                     imported = b.getBoolean("imported"),
+                    referenceDurationSeconds = b.optInt("refSeconds", 0),
                 )
             },
         )
@@ -77,6 +88,16 @@ internal class ArchiveHomeStore(private val directory: File) {
             val data = JSONObject().put("version", 1).put("scope", account.scopeKey).put("date", home.day.toString())
                 .put("today", home.summary.todaySeconds).put("week", home.summary.weekSeconds)
                 .put("total", home.summary.totalSeconds).put("words", home.summary.totalWordsRead)
+                .put("totalReadingDays", home.summary.totalReadingDays)
+                .put("currentStreak", home.summary.currentStreak)
+                .put("longestStreak", home.summary.longestStreak)
+                .put("booksRead", home.summary.booksRead)
+                .put("finishedBooks", home.summary.finishedBooks)
+                .put("scopeFinishedBooks", home.summary.scopeFinishedBooks)
+                .put("scopeSeconds", home.summary.scopeSeconds)
+                .put("scopeLongestStreak", home.summary.scopeLongestStreak)
+                .put("scopeWordsRead", home.summary.scopeWordsRead ?: JSONObject.NULL)
+                .put("scopeWordsPartial", home.summary.scopeWordsPartial)
                 .put("finished", home.yearFinished)
                 .put("daily", JSONArray(home.daily.map {
                     JSONObject().put("date", it.date).put("seconds", it.durationSeconds)
@@ -88,6 +109,7 @@ internal class ArchiveHomeStore(private val directory: File) {
                         .put("last", it.lastActivityAt).put("status", it.readStatus).put("format", it.format)
                         .put("coverKey", it.coverKey).put("coverUrl", it.coverUrl).put("palette", it.coverPaletteId)
                         .put("imported", it.imported)
+                        .put("refSeconds", it.referenceDurationSeconds)
                 }))
             temp.writeText(data.toString())
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)

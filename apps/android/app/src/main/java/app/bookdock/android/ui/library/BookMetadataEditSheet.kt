@@ -585,7 +585,7 @@ fun BookMetadataEditSheet(
                                 placeholder = stringResource(R.string.metadata_optional),
                                 onValueChange = { versionName = it },
                             )
-                            HorizontalDivider(color = colors.hairline)
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                             val isDefault = sharedVersion.defaultVersionLinkId == sharedVersion.libraryVersionLinkId
                             Row(
                                 modifier = Modifier
@@ -813,7 +813,7 @@ fun BookMetadataEditSheet(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                             )
                         }
-                        HorizontalDivider(color = colors.hairline)
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                         EditTextRow(
                             label = stringResource(R.string.metadata_field_authors),
                             value = authorsText,
@@ -827,7 +827,7 @@ fun BookMetadataEditSheet(
                                 metadataSource?.textValue(BookMetadataSourceField.AUTHORS)?.let { authorsText = it }
                             },
                         )
-                        HorizontalDivider(color = colors.hairline)
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -913,7 +913,7 @@ fun BookMetadataEditSheet(
                             focus.clearFocus()
                             activePage = MetadataEditPage.CATEGORY
                         }
-                        HorizontalDivider(color = colors.hairline)
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                         ClassificationRow(stringResource(R.string.metadata_field_tags),
                             tags.joinToString(" · ").ifEmpty { stringResource(R.string.metadata_no_tags) }) {
                             focus.clearFocus()
@@ -942,7 +942,7 @@ fun BookMetadataEditSheet(
                                 restoreVisible = metadataSource?.canRestore(BookMetadataSourceField.PUBLISHER, publisher) == true,
                                 onRestore = { metadataSource?.textValue(BookMetadataSourceField.PUBLISHER)?.let { publisher = it } },
                             )
-                            HorizontalDivider(color = colors.hairline)
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                             EditTextRow(
                                 label = stringResource(R.string.detail_metric_published),
                                 value = published,
@@ -951,7 +951,7 @@ fun BookMetadataEditSheet(
                                 restoreVisible = metadataSource?.canRestore(BookMetadataSourceField.PUBLISHED, published) == true,
                                 onRestore = { metadataSource?.textValue(BookMetadataSourceField.PUBLISHED)?.let { published = it } },
                             )
-                            HorizontalDivider(color = colors.hairline)
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                             EditTextRow(
                                 label = stringResource(R.string.detail_metric_language),
                                 value = language,
@@ -960,7 +960,7 @@ fun BookMetadataEditSheet(
                                 restoreVisible = metadataSource?.canRestore(BookMetadataSourceField.LANGUAGE, language) == true,
                                 onRestore = { metadataSource?.textValue(BookMetadataSourceField.LANGUAGE)?.let { language = it } },
                             )
-                            HorizontalDivider(color = colors.hairline)
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                             EditTextRow(
                                 label = "ISBN",
                                 value = isbn,
@@ -984,7 +984,7 @@ fun BookMetadataEditSheet(
                                 restoreVisible = metadataSource?.canRestore(BookMetadataSourceField.SERIES, series) == true,
                                 onRestore = { metadataSource?.textValue(BookMetadataSourceField.SERIES)?.let { series = it } },
                             )
-                            HorizontalDivider(color = colors.hairline)
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                             EditTextRow(
                                 label = stringResource(R.string.metadata_field_series_index),
                                 value = seriesIndexText,
@@ -994,7 +994,7 @@ fun BookMetadataEditSheet(
                                 restoreVisible = metadataSource?.canRestore(BookMetadataSourceField.SERIES_INDEX, seriesIndexText) == true,
                                 onRestore = { metadataSource?.textValue(BookMetadataSourceField.SERIES_INDEX)?.let { seriesIndexText = it } },
                             )
-                            HorizontalDivider(color = colors.hairline)
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                             EditTextRow(
                                 label = stringResource(R.string.detail_subjects),
                                 value = subjectsText,

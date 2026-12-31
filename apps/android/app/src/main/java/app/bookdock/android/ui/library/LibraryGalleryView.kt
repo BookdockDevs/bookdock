@@ -15,12 +15,15 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,16 +42,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Assessment
-import androidx.compose.material.icons.outlined.CloudDownload
-import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material.icons.outlined.CloudUpload
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,6 +66,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -82,12 +78,15 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -105,10 +104,10 @@ import app.bookdock.android.model.CoverDisplayMode
 import app.bookdock.android.model.DirectoryKind
 import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.MorandiPalette
-import app.bookdock.android.ui.components.BookdockMenuDivider
-import app.bookdock.android.ui.components.BookdockMenuItem
+import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.ContinuousRoundedCornerShape
+import app.bookdock.android.ui.components.LocalBookdockContextMenu
 import app.bookdock.android.ui.reader.formatRelativeIdeaTime
 import app.bookdock.android.ui.theme.BookdockTheme
 import kotlinx.coroutines.Dispatchers
@@ -166,6 +165,8 @@ fun LibraryGalleryView(
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val contextMenu = LocalBookdockContextMenu.current
+    val isContextMenuOpen = contextMenu?.activeRequest != null
 
     if (books.isEmpty()) return
 
@@ -197,7 +198,7 @@ fun LibraryGalleryView(
     val horizontalDragOffset = horizontalDragAnim.value
     val drawerVisible = drawerExpanded || drawerDragOffset < -1f || drawerAxis != GalleryDrawerDragAxis.NONE
 
-    val trackMotion = motionEnabled && !drawerExpanded && !isScrubbing &&
+    val trackMotion = motionEnabled && !drawerExpanded && !isScrubbing && !isContextMenuOpen &&
         stageAxis == GalleryStageDragAxis.NONE && !horizontalDragging && abs(drawerDragOffset) < 1f
     val tilt = rememberGalleryMotionTilt(enabled = trackMotion)
 
@@ -243,6 +244,7 @@ fun LibraryGalleryView(
     val currentBooks by rememberUpdatedState(books)
     val currentActiveIndex by rememberUpdatedState(activeIndex)
     val currentDrawerExpanded by rememberUpdatedState(drawerExpanded)
+    val currentContextMenuOpen by rememberUpdatedState(isContextMenuOpen)
     androidx.activity.compose.BackHandler(enabled = drawerExpanded) { collapseDrawer() }
 
     fun finishHorizontalDrag(dx: Float, velocityX: Float, stageWidthPx: Float) {
@@ -280,7 +282,9 @@ fun LibraryGalleryView(
         val hPadding = if (maxWidth > 560.dp) 72.dp else 30.dp
         val cardWidth = (maxWidth - hPadding * 2).coerceIn(240.dp, 380.dp)
         val usableHeight = maxHeight - topContentPadding - bottomContentPadding
-        val coverHeight = ((maxHeight - topContentPadding) * 0.58f).coerceIn(300.dp, 520.dp)
+        // Match the iOS gallery's side margins for a 3:4 cover on tall phones.
+        val coverHeight = (usableHeight * 0.58f).coerceIn(300.dp, 520.dp)
+            .coerceAtMost(maxWidth * 0.84f)
             .coerceAtMost((usableHeight - 190.dp).coerceAtLeast(64.dp))
 
         // Smooth ambient background (edge-to-edge behind transparent bars!)
@@ -345,10 +349,10 @@ fun LibraryGalleryView(
                     alpha = stageAlpha
                 }
                 .pointerInput(stageWidthPx) {
-                    val slopPx = with(density) { 10.dp.toPx() }
+                    val slopPx = viewConfiguration.touchSlop
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        if (currentDrawerExpanded || isScrubbing) return@awaitEachGesture
+                        if (currentDrawerExpanded || isScrubbing || currentContextMenuOpen) return@awaitEachGesture
                         val velocityTracker = VelocityTracker()
                         velocityTracker.addPosition(down.uptimeMillis, down.position)
                         var totalX = 0f
@@ -360,7 +364,7 @@ fun LibraryGalleryView(
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                             if (!change.pressed) break
-                            if (isScrubbing) break
+                            if (isScrubbing || currentContextMenuOpen) break
                             val delta = change.positionChange()
                             totalX += delta.x
                             totalY += delta.y
@@ -454,6 +458,7 @@ fun LibraryGalleryView(
                     val coverIdentity = book.coverIdentity(accountScopeKey)
 
                     androidx.compose.runtime.key(coverIdentity) {
+                        val personal = book !is LibraryBookItem.Server || book.book.sharedLibraryId == null
                         GalleryStageCover(
                             book = book,
                             coverIdentity = coverIdentity,
@@ -463,6 +468,9 @@ fun LibraryGalleryView(
                             isDownloading = book is LibraryBookItem.Server && book.book.id in downloadingBookIds,
                             tiltX = cardTiltX,
                             tiltY = cardTiltY,
+                            interactionEnabled = isFocused && !drawerExpanded && !isScrubbing &&
+                                !isContextMenuOpen && stageAxis == GalleryStageDragAxis.NONE &&
+                                abs(horizontalDragOffset) < 2f && abs(drawerDragOffset) < 2f,
                             peekCover = peekCover,
                             loadCover = loadCover,
                             onDominantExtracted = { color ->
@@ -471,11 +479,32 @@ fun LibraryGalleryView(
                                 }
                             },
                             onClick = {
-                                if (isFocused && !drawerExpanded && stageAxis == GalleryStageDragAxis.NONE &&
+                                if (isFocused && !drawerExpanded && !isScrubbing && !isContextMenuOpen &&
+                                    stageAxis == GalleryStageDragAxis.NONE &&
                                     abs(horizontalDragOffset) < 2f && abs(drawerDragOffset) < 2f
                                 ) {
                                     onOpenBook(book)
                                 }
+                            },
+                            menuContent = { runAction ->
+                                BookCardMenuContent(
+                                    item = book,
+                                    isTrashMode = false,
+                                    canOrganize = personal,
+                                    runAction = runAction,
+                                    onOpen = { onOpenBook(book) },
+                                    onOpenDetail = { onOpenDetail(book) },
+                                    onOrganize = onOrganize?.let { cb -> { kind -> cb(book, kind) } },
+                                    shelfMenu = shelfMenu,
+                                    onTogglePin = onTogglePin?.let { cb -> { cb(book) } },
+                                    onToggleHide = onToggleHide?.let { cb -> { cb(book) } },
+                                    onUploadToServer = if (canUploadToServer) onUploadToServer?.let { cb -> { cb(book) } } else null,
+                                    onDownload = onDownload?.let { cb -> { cb(book) } },
+                                    onRemoveDownload = onRemoveDownload?.let { cb -> { cb(book) } },
+                                    onMoveToTrash = onMoveToTrash?.let { cb -> { cb(book) } },
+                                    onRestoreFromTrash = null,
+                                    onPurgeFromTrash = null,
+                                )
                             },
                             modifier = Modifier.graphicsLayer {
                                 translationX = pos * pageStridePx + drag
@@ -496,8 +525,16 @@ fun LibraryGalleryView(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = !drawerExpanded) {
-                        if (stageAxis == GalleryStageDragAxis.NONE && abs(horizontalDragOffset) < 2f) {
+                    .clickable(
+                        enabled = !drawerExpanded && !isContextMenuOpen,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        if (!isScrubbing && !isContextMenuOpen &&
+                            stageAxis == GalleryStageDragAxis.NONE &&
+                            abs(horizontalDragOffset) < 2f &&
+                            abs(drawerDragOffset) < 2f
+                        ) {
                             onOpenDetail(activeBook)
                         }
                     }
@@ -578,6 +615,10 @@ fun LibraryGalleryView(
                 book = activeBook,
                 ambient = bgBase,
                 accent = buttonAccentFor(activeBook),
+                onOpenBook = {
+                    collapseDrawer()
+                    onOpenBook(activeBook)
+                },
                 onOpenDetail = {
                     collapseDrawer()
                     onOpenDetail(activeBook)
@@ -650,6 +691,7 @@ fun LibraryGalleryView(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryStageCover(
     book: LibraryBookItem,
@@ -660,14 +702,21 @@ private fun GalleryStageCover(
     isDownloading: Boolean,
     tiltX: Float,
     tiltY: Float,
+    interactionEnabled: Boolean,
     peekCover: (LibraryBookItem) -> ByteArray?,
     loadCover: suspend (LibraryBookItem) -> ByteArray?,
     onDominantExtracted: (Color) -> Unit,
     onClick: () -> Unit,
+    menuContent: @Composable androidx.compose.foundation.layout.ColumnScope.((() -> Unit) -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
+    val contextMenu = LocalBookdockContextMenu.current
+    val haptics = LocalHapticFeedback.current
+    val anchorKey = "gallery:${book.stableId}"
+    val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
     var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(book)) }
+    var coverBounds by remember { mutableStateOf<Rect?>(null) }
 
     LaunchedEffect(coverIdentity) {
         if (coverBytes == null) {
@@ -676,6 +725,9 @@ private fun GalleryStageCover(
         val bytes = coverBytes ?: return@LaunchedEffect
         val color = withContext(Dispatchers.Default) { extractDominantColor(bytes) }
         if (color != null) onDominantExtracted(color)
+    }
+    LaunchedEffect(isLifted, coverIdentity, coverBytes) {
+        if (isLifted) coverBytes?.let { warmCoverAccent(coverIdentity, it) }
     }
 
     val shape = ContinuousRoundedCornerShape(8.dp)
@@ -687,6 +739,14 @@ private fun GalleryStageCover(
         modifier = modifier
             .widthIn(max = maxWidth)
             .heightIn(max = maxHeight)
+            .alpha(if (isLifted) 0f else 1f)
+            .then(if (isLifted) Modifier.clearAndSetSemantics {} else Modifier)
+            .onGloballyPositioned { coords ->
+                coverBounds = Rect(
+                    offset = coords.positionInRoot(),
+                    size = Size(coords.size.width.toFloat(), coords.size.height.toFloat()),
+                )
+            }
             .dropShadow(
                 shape = shape,
                 shadow = Shadow(
@@ -704,7 +764,49 @@ private fun GalleryStageCover(
                 ),
             )
             .clip(shape)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                enabled = interactionEnabled,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+                onLongClick = {
+                    val bounds = coverBounds
+                    if (interactionEnabled && contextMenu != null && bounds != null &&
+                        bounds.width > 0f && bounds.height > 0f
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        contextMenu.show(
+                            BookdockContextMenuRequest(
+                                anchorKey = anchorKey,
+                                anchorBounds = bounds,
+                                previewScale = 1.04f,
+                                previewShadowShape = shape,
+                                preview = {
+                                    BookCoverView(
+                                        title = book.title,
+                                        author = book.displayAuthor,
+                                        format = book.format,
+                                        paletteSeed = book.paletteSeed,
+                                        customPaletteId = book.customPaletteId,
+                                        coverBytes = coverBytes,
+                                        displayMode = displayMode,
+                                        heroPlaceholder = true,
+                                        naturalAspectInFullMode = true,
+                                        cornerRadius = 8.dp,
+                                        centerContent = true,
+                                        isDownloading = isDownloading,
+                                        coverIdentity = coverIdentity,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                },
+                                menuContent = { _, runAfterDismiss ->
+                                    menuContent(runAfterDismiss)
+                                },
+                            ),
+                        )
+                    }
+                },
+            )
             .drawWithContent {
                 drawContent()
                 if (magnitude > 0.005f) {
@@ -1027,6 +1129,7 @@ private fun GalleryDrawerCard(
     book: LibraryBookItem,
     ambient: Color,
     accent: Color,
+    onOpenBook: () -> Unit,
     onOpenDetail: () -> Unit,
     onOpenArchive: () -> Unit,
     onOrganize: ((DirectoryKind) -> Unit)?,
@@ -1190,69 +1293,27 @@ private fun GalleryDrawerCard(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
                 ) {
-                    if (personal && book is LibraryBookItem.Device && onOrganize != null) {
-                        BookdockMenuItem(
-                            text = stringResource(R.string.directory_move),
-                            leadingIcon = { Icon(Icons.Outlined.Inbox, null, Modifier.size(17.dp)) },
-                            onClick = { menuExpanded = false; onOrganize(DirectoryKind.SHELF) },
-                        )
-                    } else if (personal && shelfMenu != null) {
-                        shelfMenu(book, { open -> open() }, { menuExpanded = false })
-                    }
-                    if (book is LibraryBookItem.Server) {
-                        if (book.isDownloaded && onRemoveDownload != null) {
-                            BookdockMenuItem(
-                                text = stringResource(R.string.remove_offline_copy),
-                                leadingIcon = { Icon(Icons.Outlined.CloudOff, null, Modifier.size(17.dp)) },
-                                onClick = { menuExpanded = false; onRemoveDownload() },
-                            )
-                        } else if (!book.isDownloaded && onDownload != null) {
-                            BookdockMenuItem(
-                                text = stringResource(R.string.cache_for_offline),
-                                leadingIcon = { Icon(Icons.Outlined.CloudDownload, null, Modifier.size(17.dp)) },
-                                onClick = { menuExpanded = false; onDownload() },
-                            )
-                        }
-                    }
-                    if (book is LibraryBookItem.Device && canUploadToServer && onUploadToServer != null) {
-                        BookdockMenuItem(
-                            text = stringResource(R.string.upload_book_to_server),
-                            leadingIcon = { Icon(Icons.Outlined.CloudUpload, null, Modifier.size(17.dp)) },
-                            onClick = { menuExpanded = false; onUploadToServer() },
-                        )
-                    }
-                    if (personal && (onTogglePin != null || onToggleHide != null)) {
-                        BookdockMenuDivider()
-                        onTogglePin?.let {
-                            BookdockMenuItem(
-                                text = stringResource(if (book.pinned) R.string.action_unpin else R.string.action_pin),
-                                leadingIcon = { Icon(Icons.Outlined.PushPin, null, Modifier.size(17.dp)) },
-                                onClick = { menuExpanded = false; it() },
-                            )
-                        }
-                        onToggleHide?.let {
-                            BookdockMenuItem(
-                                text = stringResource(if (book.hidden) R.string.action_unhide else R.string.action_hide),
-                                leadingIcon = {
-                                    Icon(
-                                        if (book.hidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
-                                        null,
-                                        Modifier.size(17.dp),
-                                    )
-                                },
-                                onClick = { menuExpanded = false; it() },
-                            )
-                        }
-                    }
-                    if (personal && onMoveToTrash != null) {
-                        BookdockMenuDivider()
-                        BookdockMenuItem(
-                            text = stringResource(R.string.action_delete),
-                            destructive = true,
-                            leadingIcon = { Icon(Icons.Outlined.Delete, null, Modifier.size(17.dp)) },
-                            onClick = { menuExpanded = false; onMoveToTrash() },
-                        )
-                    }
+                    BookCardMenuContent(
+                        item = book,
+                        isTrashMode = false,
+                        canOrganize = personal,
+                        runAction = { action ->
+                            menuExpanded = false
+                            action()
+                        },
+                        onOpen = onOpenBook,
+                        onOpenDetail = onOpenDetail,
+                        onOrganize = onOrganize,
+                        shelfMenu = shelfMenu,
+                        onTogglePin = onTogglePin,
+                        onToggleHide = onToggleHide,
+                        onUploadToServer = if (canUploadToServer) onUploadToServer else null,
+                        onDownload = onDownload,
+                        onRemoveDownload = onRemoveDownload,
+                        onMoveToTrash = onMoveToTrash,
+                        onRestoreFromTrash = null,
+                        onPurgeFromTrash = null,
+                    )
                 }
             }
         }

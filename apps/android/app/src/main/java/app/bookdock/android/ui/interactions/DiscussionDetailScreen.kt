@@ -633,7 +633,7 @@ fun DiscussionDetailScreen(
                                 item(key = "likers-card") {
                                     BookdockGroupedCard(shape = BookdockShapeTokens.card) {
                                         likers.forEachIndexed { idx, liker ->
-                                            if (idx > 0) HorizontalDivider(Modifier.padding(start = 54.dp), color = colors.hairline)
+                                            if (idx > 0) HorizontalDivider(modifier = Modifier.padding(start = 54.dp), thickness = 0.5.dp, color = colors.hairline)
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()

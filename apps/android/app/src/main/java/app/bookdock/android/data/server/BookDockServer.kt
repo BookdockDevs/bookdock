@@ -23,12 +23,15 @@ import app.bookdock.android.model.ServerShelf
 import app.bookdock.android.model.ServerTag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Cookie
+import okhttp3.Dispatcher
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -232,6 +235,9 @@ class BookDockServer internal constructor(
     private val fontPreferenceMutex = Mutex()
     internal val translationPreferenceMutex = Mutex()
 
+    internal val aiBasicStatusCache = SessionReadCache<app.bookdock.android.model.InstanceAIStatus>(30_000L)
+    internal val translationPrefsCache = SessionReadCache<app.bookdock.android.model.TranslationPreferences>(120_000L)
+
     @Volatile
     internal var cachedAIStatus: app.bookdock.android.model.InstanceAIStatus? = null
 
@@ -241,18 +247,18 @@ class BookDockServer internal constructor(
     internal val metadataConfigCache = MetadataReadCache<app.bookdock.android.model.MetadataLookupConfiguration>(60_000L)
     internal val personalSourcesCache = MetadataReadCache<List<app.bookdock.android.model.PersonalMetadataSource>>(30_000L)
     internal val speechServicesCache = MetadataReadCache<List<app.bookdock.android.model.InstanceSpeechService>>(120_000L)
-    internal val speechVoicesCache = LinkedHashMap<String, Pair<Long, List<app.bookdock.android.model.InstanceSpeechVoice>>>()
+    internal val speechVoicesCache = KeyedSessionCache<String, List<app.bookdock.android.model.InstanceSpeechVoice>>(300_000L, 16)
     internal val aiConfigCache = MetadataReadCache<app.bookdock.android.model.InstanceAiConfiguration>(60_000L)
     internal val aiStatusCache = MetadataReadCache<app.bookdock.android.model.InstanceAiFullStatus>(30_000L)
     internal val aiProvidersCache = MetadataReadCache<List<app.bookdock.android.model.InstanceAiProviderInfo>>(300_000L)
-    internal val aiThreadsCache = LinkedHashMap<String, Pair<Long, List<app.bookdock.android.model.InstanceAiThread>>>()
-    internal val aiThreadDetailCache = LinkedHashMap<String, Pair<Long, app.bookdock.android.model.InstanceAiThreadDetail>>()
+    internal val aiThreadsCache = KeyedSessionCache<String, List<app.bookdock.android.model.InstanceAiThread>>(30_000L, 32)
+    internal val aiThreadDetailCache = KeyedSessionCache<String, app.bookdock.android.model.InstanceAiThreadDetail>(30_000L, 32)
     internal val cachedAiConfiguration get() = aiConfigCache.value
     internal val cachedAiFullStatus get() = aiStatusCache.value
     internal val cachedMetadataConfig get() = metadataConfigCache.value
     internal val cachedPersonalSources get() = personalSourcesCache.value
     internal val cachedSpeechServices get() = speechServicesCache.value
-    internal val personalSourceIconCache = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+    internal val personalSourceIconCache = KeyedSessionCache<String, ByteArray>(300_000L, 32)
 
     @Volatile
     private var readerOpenUnavailableUntilMs: Long = 0L
@@ -287,6 +293,10 @@ class BookDockServer internal constructor(
     )
 
     private val client: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 12
+        })
         .followRedirects(false)
         .followSslRedirects(false)
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -342,6 +352,10 @@ class BookDockServer internal constructor(
         }
         meProfile
     }
+
+    private val editableProfileCache = SessionReadCache<AccountProfile>(30_000L)
+
+    suspend fun editableProfile(): AccountProfile = readSession(editableProfileCache, force = false) { me() }
 
     suspend fun me(): AccountProfile = withContext(Dispatchers.IO) {
         val root = getJson(apiUrl("auth", "me"))
@@ -670,29 +684,35 @@ class BookDockServer internal constructor(
                 }
             }
 
-            val shelves = if (isPersonal) {
-                readRules { hiddenValues("shelves") { it.getString("id") }.toSet() }
-            } else {
-                emptySet()
-            }
-            val classifications = readRules {
-                val categories = hiddenValues("libraries", libraryId, "categories") { row ->
-                    val path = row.getJSONArray("path")
-                    List(path.length()) { path.getString(it) }
+            val (shelves, categories, tags) = coroutineScope {
+                val shelvesJob = if (isPersonal) {
+                    async { readRules { hiddenValues("shelves") { it.getString("id") }.toSet() } }
+                } else null
+                val categoriesJob = async {
+                    readRules {
+                        hiddenValues("libraries", libraryId, "categories") { row ->
+                            val path = row.getJSONArray("path")
+                            List(path.length()) { path.getString(it) }
+                        }
+                    }
                 }
-                val tags = if (isPersonal) {
-                    hiddenValues("tags") { it.getString("name") }
-                } else {
-                    hiddenValues("libraries", libraryId, "tags") { it.getString("name") }
+                val tagsJob = async {
+                    readRules {
+                        if (isPersonal) {
+                            hiddenValues("tags") { it.getString("name") }.toSet()
+                        } else {
+                            hiddenValues("libraries", libraryId, "tags") { it.getString("name") }.toSet()
+                        }
+                    }
                 }
-                categories to tags.toSet()
+                Triple(shelvesJob?.await() ?: emptySet(), categoriesJob.await(), tagsJob.await())
             }
             CatalogVisibility(
                 hiddenShelfIds = shelves.orEmpty(),
-                hiddenCategoryPaths = classifications?.first.orEmpty(),
-                hiddenTagNames = classifications?.second.orEmpty(),
+                hiddenCategoryPaths = categories.orEmpty(),
+                hiddenTagNames = tags.orEmpty(),
                 shelvesKnown = shelves != null,
-                classificationsKnown = classifications != null,
+                classificationsKnown = categories != null && tags != null,
             )
         }
 
@@ -2066,64 +2086,72 @@ class BookDockServer internal constructor(
 
     suspend fun readerThemeWithStatus(cached: ReaderThemeSource?): Pair<ReaderThemeSource, Boolean> =
         withContext(Dispatchers.IO) {
-            val settings = readerSettings()
-            val preferencesJson = settings.optJSONObject("fontPreferences") ?: JSONObject()
+            val (settings, fontsData, instanceThemes, allowUserResourceUpload) = coroutineScope {
+                val settingsJob = async { readerSettings() }
+                val fontsJob = async {
+                    try {
+                        val entries = getJson(apiUrl("fonts")).optJSONArray("data") ?: JSONArray()
+                        val parsedIds = mutableListOf<String>()
+                        val parsedNames = mutableMapOf<String, String>()
+                        val parsedOwned = mutableSetOf<String>()
+                        val parsedInstance = mutableSetOf<String>()
+                        for (i in 0 until entries.length()) {
+                            val entry = entries.optJSONObject(i) ?: continue
+                            val id = entry.stringOrNull("id") ?: continue
+                            parsedIds.add(id)
+                            entry.stringOrNull("family")?.let { parsedNames[id] = it }
+                            val scope = entry.stringOrNull("scope")
+                            if (scope == "instance") parsedInstance.add(id)
+                            // Server returns per-user `mine` boolean instead of `userId`.
+                            if (entry.optBoolean("mine", false)) parsedOwned.add(id)
+                        }
+                        Pair(listOf(parsedIds, parsedOwned, parsedInstance), parsedNames to true)
+                    } catch (e: ServerException) {
+                        if (e is ServerException.Api && e.httpStatus == 401) throw e
+                        if (!e.isTransportFailure) {
+                            Pair(listOf(emptyList<String>(), emptySet<String>(), emptySet<String>()), emptyMap<String, String>() to false)
+                        } else {
+                            null
+                        }
+                    }
+                }
+                val themesJob = async {
+                    try {
+                        getJson(apiUrl("reading-themes", "instance")).optJSONObject("data")?.toString()
+                    } catch (e: ServerException) {
+                        if (e.isTransportFailure) cached?.instanceThemes else null
+                    }
+                }
+                val instanceJob = async {
+                    try {
+                        val instanceData = getJson(apiUrl("auth", "instance")).optJSONObject("data")
+                        instanceData?.optBoolean("allowUserResourceUpload", true) ?: (cached?.allowUserResourceUpload ?: true)
+                    } catch (e: ServerException) {
+                        if (e is ServerException.Api && e.httpStatus == 401) throw e
+                        cached?.allowUserResourceUpload ?: true
+                    }
+                }
+                listOf(settingsJob.await(), fontsJob.await(), themesJob.await(), instanceJob.await())
+            }
+            @Suppress("UNCHECKED_CAST")
+            val settingsJson = settings as JSONObject
+            val preferencesJson = settingsJson.optJSONObject("fontPreferences") ?: JSONObject()
             val fontPreferences = parseFontPreferences(preferencesJson)
             val hidden = fontPreferences.filterValues { it.enabled == false }.keys
-            val accountFontOrder = settings.optJSONArray("fontOrder")?.let { arr ->
+            val accountFontOrder = settingsJson.optJSONArray("fontOrder")?.let { arr ->
                 (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
             }.orEmpty()
-            var fontIds = cached?.availableFonts.orEmpty()
-            var fontNames = cached?.availableFontNames.orEmpty()
-            var ownedIds = cached?.ownedAccountFontIDs.orEmpty()
-            var instanceIds = cached?.instanceFontIDs.orEmpty()
-            var fontsFetched = false
-            try {
-                val entries = getJson(apiUrl("fonts")).optJSONArray("data") ?: JSONArray()
-                val parsedIds = mutableListOf<String>()
-                val parsedNames = mutableMapOf<String, String>()
-                val parsedOwned = mutableSetOf<String>()
-                val parsedInstance = mutableSetOf<String>()
-                for (i in 0 until entries.length()) {
-                    val entry = entries.optJSONObject(i) ?: continue
-                    val id = entry.stringOrNull("id") ?: continue
-                    parsedIds.add(id)
-                    entry.stringOrNull("family")?.let { parsedNames[id] = it }
-                    val scope = entry.stringOrNull("scope")
-                    if (scope == "instance") parsedInstance.add(id)
-                    // Server returns per-user `mine` boolean instead of `userId`.
-                    if (entry.optBoolean("mine", false)) parsedOwned.add(id)
-                }
-                fontIds = parsedIds
-                fontNames = parsedNames
-                ownedIds = parsedOwned
-                instanceIds = parsedInstance
-                fontsFetched = true
-            } catch (e: ServerException) {
-                if (e is ServerException.Api && e.httpStatus == 401) throw e
-                if (!e.isTransportFailure) {
-                    fontIds = emptyList()
-                    fontNames = emptyMap()
-                    ownedIds = emptySet()
-                    instanceIds = emptySet()
-                }
-            }
-            val instanceThemes = try {
-                getJson(apiUrl("reading-themes", "instance")).optJSONObject("data")?.toString()
-            } catch (e: ServerException) {
-                if (e.isTransportFailure) cached?.instanceThemes else null
-            }
-            val allowUserResourceUpload = try {
-                val instanceData = getJson(apiUrl("auth", "instance")).optJSONObject("data")
-                instanceData?.optBoolean("allowUserResourceUpload", true) ?: (cached?.allowUserResourceUpload ?: true)
-            } catch (e: ServerException) {
-                if (e is ServerException.Api && e.httpStatus == 401) throw e
-                cached?.allowUserResourceUpload ?: true
-            }
+            @Suppress("UNCHECKED_CAST")
+            val parsedFonts = fontsData as? Pair<List<Collection<String>>, Pair<Map<String, String>, Boolean>>
+            val fontIds = parsedFonts?.first?.get(0)?.toList() ?: cached?.availableFonts.orEmpty()
+            val ownedIds = parsedFonts?.first?.get(1)?.toSet() ?: cached?.ownedAccountFontIDs.orEmpty()
+            val instanceIds = parsedFonts?.first?.get(2)?.toSet() ?: cached?.instanceFontIDs.orEmpty()
+            val fontNames = parsedFonts?.second?.first ?: cached?.availableFontNames.orEmpty()
+            val fontsFetched = parsedFonts?.second?.second ?: false
             val source = ReaderThemeSource(
-                readingConfig = settings.stringOrNull("readingConfig"),
-                customThemes = settings.stringOrNull("customThemes"),
-                instanceThemes = instanceThemes,
+                readingConfig = settingsJson.stringOrNull("readingConfig"),
+                customThemes = settingsJson.stringOrNull("customThemes"),
+                instanceThemes = instanceThemes as String?,
                 availableFonts = fontIds,
                 hiddenFontIDs = hidden,
                 availableFontNames = fontNames,
@@ -2131,7 +2159,7 @@ class BookDockServer internal constructor(
                 instanceFontIDs = instanceIds,
                 fontPreferences = fontPreferences,
                 accountFontOrder = accountFontOrder,
-                allowUserResourceUpload = allowUserResourceUpload,
+                allowUserResourceUpload = allowUserResourceUpload as Boolean,
             )
             source to fontsFetched
         }
@@ -2884,45 +2912,71 @@ class BookDockServer internal constructor(
     // --- Social: Reviews, Discussions, Profile, Activity & Notifications ---
 
     private val reviewContextCache = java.util.concurrent.ConcurrentHashMap<String, app.bookdock.android.model.InstanceReviewContext>()
-    private val profileCache = java.util.concurrent.ConcurrentHashMap<String, app.bookdock.android.model.ReaderProfile>()
-    private val personalActivityCache = java.util.concurrent.ConcurrentHashMap<String, app.bookdock.android.model.ActivityPage>()
-    private val libraryActivityCache = java.util.concurrent.ConcurrentHashMap<String, app.bookdock.android.model.ActivityPage>()
-    private val notificationInboxCache = java.util.concurrent.ConcurrentHashMap<Boolean, app.bookdock.android.model.InteractionPage<app.bookdock.android.model.ReaderNotification>>()
+    private val profileCache = KeyedSessionCache<String, app.bookdock.android.model.ReaderProfile>(30_000L, 32)
+    private val personalActivityCache = KeyedSessionCache<String, app.bookdock.android.model.ActivityPage>(30_000L, 32)
+    private val libraryActivityCache = KeyedSessionCache<String, app.bookdock.android.model.ActivityPage>(30_000L, 32)
+    private val notificationInboxCache = KeyedSessionCache<Boolean, app.bookdock.android.model.InteractionPage<app.bookdock.android.model.ReaderNotification>>(30_000L, 32)
     @Volatile private var lastUnreadNotificationCount: Int? = null
 
     fun invalidateReviewCaches() { reviewContextCache.clear() }
-    fun invalidateProfileCaches() { profileCache.clear(); personalActivityCache.clear() }
-    fun invalidateLibraryActivityCaches() { libraryActivityCache.clear() }
-    fun invalidateNotificationInbox() { notificationInboxCache.clear() }
+    fun invalidateProfileCaches() {
+        editableProfileCache.invalidate(discard = true)
+        profileCache.invalidateAll(discard = true)
+        personalActivityCache.invalidateAll(discard = true)
+    }
+    fun invalidateLibraryActivityCaches() { libraryActivityCache.invalidateAll(discard = true) }
+    fun invalidateNotificationInbox() { notificationInboxCache.invalidateAll(discard = true) }
     fun invalidateMetadataLookupCaches(discard: Boolean = true) {
         metadataConfigCache.invalidate(discard)
         personalSourcesCache.invalidate(discard)
-        if (discard) personalSourceIconCache.clear()
+        if (discard) personalSourceIconCache.invalidateAll(discard = true)
     }
     fun invalidateSpeechCaches(discard: Boolean = true) {
         speechServicesCache.invalidate(discard)
-        if (discard) {
-            synchronized(speechVoicesCache) { speechVoicesCache.clear() }
-        }
+        if (discard) speechVoicesCache.invalidateAll(discard = true)
     }
     fun invalidateAiCaches(discard: Boolean = true) {
         aiConfigCache.invalidate(discard)
         aiStatusCache.invalidate(discard)
+        aiProvidersCache.invalidate(discard)
+        aiBasicStatusCache.invalidate(discard)
         if (discard) {
             cachedAIStatus = null
             invalidateAiThreadCaches(bookId = null, threadId = null)
         }
     }
     fun invalidateAiThreadCaches(bookId: String? = null, threadId: String? = null) {
-        synchronized(aiThreadsCache) {
-            if (bookId != null) aiThreadsCache.remove(bookId) else aiThreadsCache.clear()
+        if (bookId != null) aiThreadsCache.invalidate(bookId, discard = true) else if (threadId == null) aiThreadsCache.invalidateAll(discard = true)
+        if (threadId != null) aiThreadDetailCache.invalidate(threadId, discard = true) else if (bookId == null) aiThreadDetailCache.invalidateAll(discard = true)
+    }
+    internal var settingsPreview: SettingsPreview? = null
+        private set
+
+    internal fun attachPreview(preview: SettingsPreview) {
+        settingsPreview = preview
+        aiConfigCache.observe { config ->
+            preview.save("connections", config?.connections?.map { it.name })
+            preview.save("commands", config?.prompts?.map { it.name })
         }
-        synchronized(aiThreadDetailCache) {
-            if (threadId != null) aiThreadDetailCache.remove(threadId)
-            else if (bookId == null) aiThreadDetailCache.clear()
+        speechServicesCache.observe { services -> preview.save("speech", services?.map { it.name }) }
+        personalSourcesCache.observe { sources -> preview.save("sources", sources?.map { it.name }) }
+        metadataConfigCache.observe { config ->
+            preview.save("providers", config?.let {
+                buildList {
+                    if (it.googlebooks) add("googlebooks")
+                    if (it.weread) add("weread")
+                }
+            })
         }
     }
+
     fun clearSocialCaches() {
+        aiConfigCache.observe(null)
+        speechServicesCache.observe(null)
+        personalSourcesCache.observe(null)
+        metadataConfigCache.observe(null)
+        settingsPreview?.clear()
+        settingsPreview = null
         invalidateReviewCaches()
         invalidateProfileCaches()
         invalidateLibraryActivityCaches()
@@ -2930,7 +2984,8 @@ class BookDockServer internal constructor(
         invalidateMetadataLookupCaches(discard = true)
         invalidateSpeechCaches(discard = true)
         invalidateAiCaches(discard = true)
-        aiProvidersCache.invalidate(discard = true)
+        translationPrefsCache.invalidate(discard = true)
+        cachedTranslationPreferences = null
         lastUnreadNotificationCount = null
     }
 
@@ -2941,16 +2996,16 @@ class BookDockServer internal constructor(
         reviewContextCache["work:$libraryId:$libraryBookId"]
 
     fun cachedReaderProfile(userId: String): app.bookdock.android.model.ReaderProfile? =
-        profileCache[userId]
+        profileCache.peek(userId)
 
     fun cachedPersonalActivity(userId: String, type: app.bookdock.android.model.PersonalActivityFilter): app.bookdock.android.model.ActivityPage? =
-        personalActivityCache["$userId:${type.rawValue}"]
+        personalActivityCache.peek("$userId:${type.rawValue}")
 
     fun cachedLibraryActivity(libraryId: String, type: app.bookdock.android.model.LibraryActivityFilter): app.bookdock.android.model.ActivityPage? =
-        libraryActivityCache["$libraryId:${type.rawValue}"]
+        libraryActivityCache.peek("$libraryId:${type.rawValue}")
 
     fun cachedNotifications(unreadOnly: Boolean): app.bookdock.android.model.InteractionPage<app.bookdock.android.model.ReaderNotification>? =
-        notificationInboxCache[unreadOnly]
+        notificationInboxCache.peek(unreadOnly)
 
     suspend fun reviewContext(bookVersionId: String, force: Boolean = false): app.bookdock.android.model.InstanceReviewContext =
         withContext(Dispatchers.IO) {
@@ -3105,18 +3160,18 @@ class BookDockServer internal constructor(
 
     suspend fun readerProfile(userId: String, page: Int = 1, pageSize: Int = 20, force: Boolean = false): app.bookdock.android.model.ReaderProfile =
         withContext(Dispatchers.IO) {
-            if (!force && page == 1) profileCache[userId]?.let { return@withContext it }
-            val today = java.time.LocalDate.now().toString()
-            val url = apiUrl("reviews", "author", userId).newBuilder()
-                .addQueryParameter("profile", "1")
-                .addQueryParameter("page", page.toString())
-                .addQueryParameter("pageSize", pageSize.toString())
-                .addQueryParameter("today", today)
-                .build()
-            val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
-            app.bookdock.android.model.ReaderProfile.fromJson(data).also {
-                if (page == 1) profileCache[userId] = it
+            suspend fun fetch(): app.bookdock.android.model.ReaderProfile {
+                val today = java.time.LocalDate.now().toString()
+                val url = apiUrl("reviews", "author", userId).newBuilder()
+                    .addQueryParameter("profile", "1")
+                    .addQueryParameter("page", page.toString())
+                    .addQueryParameter("pageSize", pageSize.toString())
+                    .addQueryParameter("today", today)
+                    .build()
+                val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+                return app.bookdock.android.model.ReaderProfile.fromJson(data)
             }
+            if (page == 1 && pageSize == 20) readKeyedSession(profileCache, userId, force) { fetch() } else fetch()
         }
 
     suspend fun updateAccountProfile(username: String?, bio: String?): AccountProfile = withContext(Dispatchers.IO) {
@@ -3302,20 +3357,20 @@ class BookDockServer internal constructor(
         force: Boolean = false,
     ): app.bookdock.android.model.ActivityPage = withContext(Dispatchers.IO) {
         val cacheKey = if (cursor == null && userId != null) "$userId:${type.rawValue}" else null
-        if (!force && cacheKey != null) personalActivityCache[cacheKey]?.let { return@withContext it }
-        val url = apiUrl("activity").newBuilder()
-            .addQueryParameter("scope", "personal")
-            .addQueryParameter("type", type.rawValue)
-            .addQueryParameter("limit", limit.toString())
-            .apply {
-                if (!userId.isNullOrBlank()) addQueryParameter("userId", userId)
-                if (!cursor.isNullOrBlank()) addQueryParameter("cursor", cursor)
-            }
-            .build()
-        val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
-        app.bookdock.android.model.ActivityPage.fromJson(data).also {
-            if (cacheKey != null) personalActivityCache[cacheKey] = it
+        suspend fun fetch(): app.bookdock.android.model.ActivityPage {
+            val url = apiUrl("activity").newBuilder()
+                .addQueryParameter("scope", "personal")
+                .addQueryParameter("type", type.rawValue)
+                .addQueryParameter("limit", limit.toString())
+                .apply {
+                    if (!userId.isNullOrBlank()) addQueryParameter("userId", userId)
+                    if (!cursor.isNullOrBlank()) addQueryParameter("cursor", cursor)
+                }
+                .build()
+            val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+            return app.bookdock.android.model.ActivityPage.fromJson(data)
         }
+        if (cacheKey != null && limit == 20) readKeyedSession(personalActivityCache, cacheKey, force) { fetch() } else fetch()
     }
 
     suspend fun libraryActivity(
@@ -3327,21 +3382,21 @@ class BookDockServer internal constructor(
         force: Boolean = false,
     ): app.bookdock.android.model.ActivityPage = withContext(Dispatchers.IO) {
         val cacheKey = if (cursor == null && groupEventId == null) "$libraryId:${type.rawValue}" else null
-        if (!force && cacheKey != null) libraryActivityCache[cacheKey]?.let { return@withContext it }
-        val url = apiUrl("activity").newBuilder()
-            .addQueryParameter("scope", "library")
-            .addQueryParameter("libraryId", libraryId)
-            .addQueryParameter("type", type.rawValue)
-            .addQueryParameter("limit", limit.toString())
-            .apply {
-                if (!cursor.isNullOrBlank()) addQueryParameter("cursor", cursor)
-                if (!groupEventId.isNullOrBlank()) addQueryParameter("groupEventId", groupEventId)
-            }
-            .build()
-        val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
-        app.bookdock.android.model.ActivityPage.fromJson(data).also {
-            if (cacheKey != null) libraryActivityCache[cacheKey] = it
+        suspend fun fetch(): app.bookdock.android.model.ActivityPage {
+            val url = apiUrl("activity").newBuilder()
+                .addQueryParameter("scope", "library")
+                .addQueryParameter("libraryId", libraryId)
+                .addQueryParameter("type", type.rawValue)
+                .addQueryParameter("limit", limit.toString())
+                .apply {
+                    if (!cursor.isNullOrBlank()) addQueryParameter("cursor", cursor)
+                    if (!groupEventId.isNullOrBlank()) addQueryParameter("groupEventId", groupEventId)
+                }
+                .build()
+            val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+            return app.bookdock.android.model.ActivityPage.fromJson(data)
         }
+        if (cacheKey != null && limit == 20) readKeyedSession(libraryActivityCache, cacheKey, force) { fetch() } else fetch()
     }
 
     suspend fun notifications(
@@ -3349,22 +3404,22 @@ class BookDockServer internal constructor(
         unreadOnly: Boolean = false,
         force: Boolean = false,
     ): app.bookdock.android.model.InteractionPage<app.bookdock.android.model.ReaderNotification> = withContext(Dispatchers.IO) {
-        if (!force && page == 1) notificationInboxCache[unreadOnly]?.let { return@withContext it }
-        val url = apiUrl("notifications").newBuilder()
-            .addQueryParameter("page", page.toString())
-            .addQueryParameter("unread", unreadOnly.toString())
-            .build()
-        val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
-        val entries = data.optJSONArray("entries")?.let { arr ->
-            List(arr.length()) { app.bookdock.android.model.ReaderNotification.fromJson(arr.getJSONObject(it)) }
-        }.orEmpty()
-        app.bookdock.android.model.InteractionPage(
-            entries = entries,
-            page = data.optInt("page", page),
-            hasMore = data.optBoolean("hasMore", false),
-        ).also {
-            if (page == 1) notificationInboxCache[unreadOnly] = it
+        suspend fun fetch(): app.bookdock.android.model.InteractionPage<app.bookdock.android.model.ReaderNotification> {
+            val url = apiUrl("notifications").newBuilder()
+                .addQueryParameter("page", page.toString())
+                .addQueryParameter("unread", unreadOnly.toString())
+                .build()
+            val data = getJson(url).optJSONObject("data") ?: throw ServerException.InvalidResponse()
+            val entries = data.optJSONArray("entries")?.let { arr ->
+                List(arr.length()) { app.bookdock.android.model.ReaderNotification.fromJson(arr.getJSONObject(it)) }
+            }.orEmpty()
+            return app.bookdock.android.model.InteractionPage(
+                entries = entries,
+                page = data.optInt("page", page),
+                hasMore = data.optBoolean("hasMore", false),
+            )
         }
+        if (page == 1) readKeyedSession(notificationInboxCache, unreadOnly, force) { fetch() } else fetch()
     }
 
     suspend fun unreadNotifications(): app.bookdock.android.model.UnreadNotifications = withContext(Dispatchers.IO) {

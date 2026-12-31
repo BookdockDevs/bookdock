@@ -39,33 +39,29 @@ import org.json.JSONObject
  * Server AI assistant endpoints mirroring iOS `BookDockServer+Services.swift`.
  */
 suspend fun BookDockServer.fetchAiConfiguration(force: Boolean = false): InstanceAiConfiguration =
-    aiConfigCache.read(force) {
-        withContext(Dispatchers.IO) {
-            val data = getJson(apiUrl("ai", "config")).optJSONObject("data")
-                ?: throw ServerException.InvalidResponse()
-            InstanceAiConfiguration.fromJson(data)
-        }
+    readMetadata(aiConfigCache, force) {
+        val data = getJson(apiUrl("ai", "config")).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        InstanceAiConfiguration.fromJson(data)
     }
 
 suspend fun BookDockServer.fetchReaderAiStatus(force: Boolean = false): InstanceAiFullStatus =
-    aiStatusCache.read(force) {
-        withContext(Dispatchers.IO) {
-            val data = getJson(apiUrl("ai", "status")).optJSONObject("data")
-                ?: throw ServerException.InvalidResponse()
-            val status = InstanceAiFullStatus.fromJson(data)
-            cachedAIStatus = status.toBasicStatus()
-            status
-        }
+    readMetadata(aiStatusCache, force) {
+        val data = getJson(apiUrl("ai", "status")).optJSONObject("data")
+            ?: throw ServerException.InvalidResponse()
+        val status = InstanceAiFullStatus.fromJson(data)
+        val basic = status.toBasicStatus()
+        cachedAIStatus = basic
+        aiBasicStatusCache.store(basic)
+        status
     }
 
 suspend fun BookDockServer.fetchAiProviders(force: Boolean = false): List<InstanceAiProviderInfo> =
-    aiProvidersCache.read(force) {
-        withContext(Dispatchers.IO) {
-            val arr = getJson(apiUrl("ai", "providers")).optJSONArray("data")
-                ?: throw ServerException.InvalidResponse()
-            (0 until arr.length()).mapNotNull { i ->
-                arr.optJSONObject(i)?.let { runCatching { InstanceAiProviderInfo.fromJson(it) }.getOrNull() }
-            }
+    readMetadata(aiProvidersCache, force) {
+        val arr = getJson(apiUrl("ai", "providers")).optJSONArray("data")
+            ?: throw ServerException.InvalidResponse()
+        (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.let { runCatching { InstanceAiProviderInfo.fromJson(it) }.getOrNull() }
         }
     }
 
@@ -212,49 +208,33 @@ suspend fun BookDockServer.updateAiAssistantModes(
 }
 
 fun BookDockServer.cachedAiThreads(bookId: String): List<InstanceAiThread>? =
-    synchronized(aiThreadsCache) { aiThreadsCache[bookId]?.second }
+    aiThreadsCache.peek(bookId)
 
 fun BookDockServer.cachedAiThreadDetail(threadId: String): InstanceAiThreadDetail? =
-    synchronized(aiThreadDetailCache) { aiThreadDetailCache[threadId]?.second }
+    aiThreadDetailCache.peek(threadId)
 
 suspend fun BookDockServer.fetchAiThreads(
     bookId: String,
     limit: Int = 50,
     force: Boolean = false,
-): List<InstanceAiThread> = withContext(Dispatchers.IO) {
-    val now = System.currentTimeMillis()
-    if (!force) {
-        synchronized(aiThreadsCache) {
-            aiThreadsCache[bookId]?.takeIf { now - it.first < 30_000L }?.let { return@withContext it.second }
-        }
-    }
+): List<InstanceAiThread> = readKeyedSession(aiThreadsCache, bookId, force) {
     val url = apiUrl("ai", "threads").newBuilder()
         .addQueryParameter("bookId", bookId)
         .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
         .build()
     val arr = getJson(url).optJSONArray("data") ?: throw ServerException.InvalidResponse()
-    val list = (0 until arr.length()).mapNotNull { i ->
+    (0 until arr.length()).mapNotNull { i ->
         arr.optJSONObject(i)?.let { runCatching { InstanceAiThread.fromJson(it) }.getOrNull() }
     }
-    synchronized(aiThreadsCache) { aiThreadsCache[bookId] = now to list }
-    list
 }
 
 suspend fun BookDockServer.fetchAiThreadDetail(
     threadId: String,
     force: Boolean = false,
-): InstanceAiThreadDetail = withContext(Dispatchers.IO) {
-    val now = System.currentTimeMillis()
-    if (!force) {
-        synchronized(aiThreadDetailCache) {
-            aiThreadDetailCache[threadId]?.takeIf { now - it.first < 30_000L }?.let { return@withContext it.second }
-        }
-    }
+): InstanceAiThreadDetail = readKeyedSession(aiThreadDetailCache, threadId, force) {
     val data = getJson(apiUrl("ai", "threads", threadId)).optJSONObject("data")
         ?: throw ServerException.InvalidResponse()
-    val detail = InstanceAiThreadDetail.fromJson(data)
-    synchronized(aiThreadDetailCache) { aiThreadDetailCache[threadId] = now to detail }
-    detail
+    InstanceAiThreadDetail.fromJson(data)
 }
 
 suspend fun BookDockServer.updateAiThreadTitle(threadId: String, title: String): InstanceAiThread =

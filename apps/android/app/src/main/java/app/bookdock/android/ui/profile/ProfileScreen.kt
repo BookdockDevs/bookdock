@@ -1,5 +1,6 @@
 package app.bookdock.android.ui.profile
 
+import app.bookdock.android.ui.components.BookdockDelayedLoading
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -213,6 +215,11 @@ fun ProfileScreen(
             refreshing = false
             res.onSuccess { profile = it }
                 .onFailure {
+                    if (it is app.bookdock.android.data.server.ServerException && (it.deniesAccess || it.isPermissionOrMissing)) {
+                        profile = null
+                        activities = emptyList()
+                        activityLoaded = false
+                    }
                     profileError = it.message
                     if (userInitiated && profile != null) it.message?.let(onShowToast)
                 }
@@ -220,7 +227,7 @@ fun ProfileScreen(
         }
     }
 
-    LaunchedEffect(userId, isLocalMode) { reloadAll(force = true) }
+    LaunchedEffect(userId, isLocalMode) { reloadAll(force = false) }
 
     val navTitle = if (!isOwnProfile) {
         profile?.author?.name ?: initialAuthor?.name ?: stringResource(R.string.profile_title)
@@ -567,8 +574,10 @@ fun ProfileScreen(
                                     when {
                                         !activityLoaded && activityLoading -> {
                                             item(key = "activity-loading") {
-                                                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
-                                                    CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(22.dp))
+                                                BookdockDelayedLoading {
+                                                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                                                        CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(22.dp))
+                                                    }
                                                 }
                                             }
                                         }
@@ -629,8 +638,10 @@ fun ProfileScreen(
                         }
                         loadingProfile -> {
                             item(key = "loading") {
-                                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(26.dp))
+                                BookdockDelayedLoading {
+                                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(26.dp))
+                                    }
                                 }
                             }
                         }
@@ -1009,8 +1020,7 @@ internal fun ShowcaseBookCard(
                 coverIdentity = coverIdentity,
                 modifier = Modifier
                     .width(48.dp)
-                    .height(68.dp)
-                    .clip(RoundedCornerShape(6.dp)),
+                    .height(68.dp),
             )
             Column(
                 modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -1060,7 +1070,7 @@ internal fun ShowcaseBookCard(
                         text = "${clamped.roundToInt()}%",
                         fontSize = 11.sp,
                         color = colors.inkSecondary,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                     )
                 }
             }

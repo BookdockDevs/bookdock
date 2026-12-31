@@ -105,8 +105,23 @@ fun UserAvatarCircle(
         contentAlignment = Alignment.Center,
     ) {
         if (bytes != null && bytes.isNotEmpty()) {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val sizePx = with(density) { size.roundToPx() }.coerceAtLeast(1)
+            val cacheKey = if (overrideBytes == null && !avatarKey.isNullOrBlank()) {
+                "avatar:$avatarKey:$sizePx"
+            } else {
+                "avatar-bytes:${bytes.contentHashCode()}:$sizePx"
+            }
+            val request = remember(bytes, cacheKey, sizePx) {
+                coil3.request.ImageRequest.Builder(context)
+                    .data(bytes)
+                    .size(sizePx)
+                    .memoryCacheKey(cacheKey)
+                    .build()
+            }
             AsyncImage(
-                model = bytes,
+                model = request,
                 contentDescription = name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -638,7 +653,7 @@ fun MarkdownBlockView(
                             }
                         }
                         block.rows.forEach { row ->
-                            HorizontalDivider(color = colors.hairline)
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),

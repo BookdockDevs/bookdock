@@ -25,10 +25,7 @@ import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -65,6 +62,9 @@ import app.bookdock.android.reader.ReaderSpeechController
 import app.bookdock.android.ui.components.AIBrandIcon
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockInsetDivider
+import app.bookdock.android.ui.components.BookdockMenuDivider
+import app.bookdock.android.ui.components.BookdockMenuItem
+import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.settings.TtsSettingsScreen
 import app.bookdock.android.ui.theme.BookdockTheme
@@ -637,7 +637,7 @@ fun ReaderSpeechSheet(
                                 )
                             }
                         }
-                        DropdownMenu(expanded = engineMenuOpen, onDismissRequest = { engineMenuOpen = false }) {
+                        BookdockPopupMenu(expanded = engineMenuOpen, onDismissRequest = { engineMenuOpen = false }) {
                             EngineMenuItem(stringResource(R.string.speech_system_voice), engineSelectionKey == "system") {
                                 engineMenuOpen = false; selectEngine("system")
                             }
@@ -645,7 +645,7 @@ fun ReaderSpeechSheet(
                                 engineMenuOpen = false; selectEngine("edge")
                             }
                             if (server?.account != null && serviceOptions.isNotEmpty()) {
-                                HorizontalDivider()
+                                BookdockMenuDivider()
                                 serviceOptions.forEach { svc ->
                                     val key = "service:${svc.id}"
                                     EngineMenuItem(svc.name, engineSelectionKey == key) {
@@ -654,7 +654,7 @@ fun ReaderSpeechSheet(
                                 }
                             }
                             if (deviceServiceOptions.isNotEmpty()) {
-                                HorizontalDivider()
+                                BookdockMenuDivider()
                                 deviceServiceOptions.forEach { svc ->
                                     val key = "device:${svc.id}"
                                     EngineMenuItem(svc.name, engineSelectionKey == key) {
@@ -740,7 +740,7 @@ fun ReaderSpeechSheet(
                                         )
                                     }
                                 }
-                                DropdownMenu(expanded = voiceMenuOpen, onDismissRequest = { voiceMenuOpen = false }) {
+                                BookdockPopupMenu(expanded = voiceMenuOpen, onDismissRequest = { voiceMenuOpen = false }) {
                                     when (preferences.engine) {
                                         SpeechEngineType.SYSTEM -> {
                                             EngineMenuItem(stringResource(R.string.speech_system_default), preferences.voiceId.isNullOrBlank()) {
@@ -892,13 +892,9 @@ private fun EngineMenuItem(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    DropdownMenuItem(
-        text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        trailingIcon = if (selected) {
-            { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-        } else {
-            null
-        },
+    BookdockMenuItem(
+        text = label,
+        selected = selected,
         onClick = onClick,
     )
 }

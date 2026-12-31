@@ -353,7 +353,7 @@ fun BookMetadataLookupSheet(
                         }
                     }
                 }
-                HorizontalDivider(color = colors.hairline)
+                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
 
                 Column(
                     modifier = Modifier
@@ -524,7 +524,7 @@ fun BookMetadataLookupSheet(
                 }
 
                 // Bottom apply bar
-                HorizontalDivider(color = colors.hairline)
+                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -757,7 +757,7 @@ fun BookMetadataLookupSheet(
                         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
                     )
                 }
-                HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(top = 4.dp))
+                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline, modifier = Modifier.padding(top = 4.dp))
 
                 when {
                     searching -> {

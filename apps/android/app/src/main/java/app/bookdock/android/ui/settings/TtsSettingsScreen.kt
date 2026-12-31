@@ -38,8 +38,6 @@ import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -93,6 +91,7 @@ import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
+import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockPrimaryButton
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.components.BookdockSwitch
@@ -146,6 +145,7 @@ fun TtsSettingsScreen(
     val account = server?.account
     val isLoggedIn = account != null && server.account == account
 
+    var serviceLabels by remember(server) { mutableStateOf(server?.settingsPreview?.labels("speech")) }
     var serverServices by remember(server) { mutableStateOf(server?.cachedSpeechServices) }
     var deviceServices by remember { mutableStateOf<List<DeviceTtsService>>(emptyList()) }
     var presets by remember { mutableStateOf(TtsProviderPreset.catalog) }
@@ -164,7 +164,7 @@ fun TtsSettingsScreen(
 
     val resolvedServerServices = serverServices ?: if (isLoggedIn) server?.cachedSpeechServices.orEmpty() else emptyList()
     val hasCloudSnapshot = !isLoggedIn || serverServices != null || server?.cachedSpeechServices != null
-    val isEmptyLoaded = localLoaded && hasCloudSnapshot && cloudLoadError == null &&
+    val isEmptyLoaded = localLoaded && (hasCloudSnapshot || serviceLabels?.isEmpty() == true) && cloudLoadError == null &&
         resolvedServerServices.isEmpty() && deviceServices.isEmpty()
     val canReorder = resolvedServerServices.size > 1 || deviceServices.size > 1
 
@@ -187,7 +187,11 @@ fun TtsSettingsScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (resolvedServerServices.isEmpty()) {
+            if (e is app.bookdock.android.data.server.ServerException && (e.deniesAccess || e.isPermissionOrMissing)) {
+                serverServices = null
+                serviceLabels = null
+            }
+            if (serverServices == null && serviceLabels == null) {
                 cloudLoadError = e.speechMessage(context, R.string.speech_load_services_failed)
             } else if (fromRefresh) {
                 alertMessage = e.speechMessage(context, R.string.speech_failed)
@@ -312,6 +316,9 @@ fun TtsSettingsScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                if (!hasCloudSnapshot && !serviceLabels.isNullOrEmpty()) {
+                    BookdockGroupedCard { SettingsPreviewRows(serviceLabels.orEmpty()) }
+                }
                 val err = cloudLoadError
                 if (err != null && resolvedServerServices.isEmpty() && deviceServices.isEmpty()) {
                     BookdockGroupedCard {
@@ -1055,10 +1062,11 @@ private fun TtsServiceEditorSheet(
                                 Icon(Icons.Outlined.UnfoldMore, contentDescription = null, tint = colors.inkTertiary, modifier = Modifier.size(16.dp))
                             }
                         }
-                        DropdownMenu(expanded = providerMenuOpen, onDismissRequest = { providerMenuOpen = false }) {
+                        BookdockPopupMenu(expanded = providerMenuOpen, onDismissRequest = { providerMenuOpen = false }) {
                             presets.forEach { preset ->
-                                DropdownMenuItem(
-                                    text = { Text(preset.name) },
+                                BookdockMenuItem(
+                                    text = preset.name,
+                                    selected = preset.id == selectedPreset.id,
                                     onClick = {
                                         providerMenuOpen = false
                                         val prevName = selectedPreset.name

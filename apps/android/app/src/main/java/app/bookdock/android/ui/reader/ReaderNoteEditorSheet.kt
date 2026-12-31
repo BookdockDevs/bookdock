@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,6 +35,8 @@ import app.bookdock.android.R
 import app.bookdock.android.model.ReaderContentImage
 import app.bookdock.android.model.ReaderIdeaSharing
 import app.bookdock.android.model.ReaderVisibility
+import app.bookdock.android.ui.components.BookdockMenuItem
+import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.theme.BookdockTheme
 
@@ -131,10 +131,11 @@ internal fun ReaderIdeaEditor(
                     TextButton(onClick = { showVisibilityMenu = true }, enabled = !saving) {
                         Text(stringResource(visibility.labelRes()))
                     }
-                    DropdownMenu(expanded = showVisibilityMenu, onDismissRequest = { showVisibilityMenu = false }) {
+                    BookdockPopupMenu(expanded = showVisibilityMenu, onDismissRequest = { showVisibilityMenu = false }) {
                         for (choice in ReaderVisibility.entries) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(choice.labelRes())) },
+                            BookdockMenuItem(
+                                text = stringResource(choice.labelRes()),
+                                selected = choice == visibility,
                                 enabled = choice == ReaderVisibility.PRIVATE || sharing?.canShare == true ||
                                     initialVisibility == ReaderVisibility.SHARED,
                                 onClick = {

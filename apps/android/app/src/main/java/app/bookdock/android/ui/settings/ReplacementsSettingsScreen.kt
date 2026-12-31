@@ -1,5 +1,6 @@
 package app.bookdock.android.ui.settings
 
+import app.bookdock.android.ui.components.BookdockDelayedLoading
 import android.content.ClipData
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -273,9 +274,9 @@ fun ReplacementsSettingsScreen(
     var orderDraftTick by remember { mutableIntStateOf(0) }
 
     var revision by remember { mutableIntStateOf(0) }
-    var remoteRules by remember(account) {
-        mutableStateOf(account?.let { store.cachedGlobalReplacements(it) }.orEmpty())
-    }
+    val cachedRules = remember(account) { account?.let { store.cachedGlobalReplacements(it) } }
+    var remoteRules by remember(account) { mutableStateOf(cachedRules.orEmpty()) }
+    var resolved by remember(account) { mutableStateOf(account == null || cachedRules != null) }
     var loading by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var isEditing by remember { mutableStateOf(false) }
@@ -317,6 +318,7 @@ fun ReplacementsSettingsScreen(
                     currentAccount,
                     JSONArray().apply { fetched.forEach { put(it.toJson()) } },
                 )
+                resolved = true
                 remoteRules = fetched.filter { it.matchType == "pattern" && it.bookId.isNullOrEmpty() }
             }
         } catch (e: ServerException) {
@@ -698,9 +700,11 @@ fun ReplacementsSettingsScreen(
                     Text(errorMessage ?: "", fontSize = 13.sp, color = colors.destructive, modifier = Modifier.padding(horizontal = 4.dp))
                 }
 
-                if (loading && items.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.inkSecondary)
+                if (loading && !resolved && items.isEmpty()) {
+                    BookdockDelayedLoading {
+                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.inkSecondary)
+                        }
                     }
                 } else if (items.isEmpty()) {
                     BookdockGroupedCard {

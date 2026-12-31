@@ -1,7 +1,12 @@
 package app.bookdock.android.ui
 
+import app.bookdock.android.data.server.cachedMetadataConfiguration
+import app.bookdock.android.data.server.cachedPersonalMetadataSources
 import androidx.compose.foundation.layout.width
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -55,6 +60,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -110,6 +116,11 @@ internal enum class RootTab(val route: String) {
     SETTINGS("settings"),
 }
 
+private fun String?.isRootTab() = RootTab.entries.any { it.route == this }
+
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.isTabSwitch() =
+    initialState.destination.route.isRootTab() && targetState.destination.route.isRootTab()
+
 private const val ROUTE_STORAGE = "storage"
 private const val ROUTE_THIRD_PARTY_SERVICES = "third_party_services"
 private const val ROUTE_TTS = "tts"
@@ -162,7 +173,10 @@ fun RootScreen(
     val currentRoute = navBackStackEntry?.destination?.route ?: RootTab.LIBRARY.route
     val visibleEntries by navController.visibleEntries.collectAsState()
     val libraryActive = currentRoute == RootTab.LIBRARY.route
-    val showLibrary = libraryActive || visibleEntries.any { it.destination.route == RootTab.LIBRARY.route }
+    // Popping to the start destination during a tab switch can briefly expose the library entry.
+    // Only detail transitions need the retained grid behind the current page.
+    val showLibrary = libraryActive || (!currentRoute.isRootTab() &&
+        visibleEntries.any { it.destination.route == RootTab.LIBRARY.route })
     val focusManager = LocalFocusManager.current
     val selectedTab = when (currentRoute) {
         RootTab.ARCHIVE.route, ROUTE_ARCHIVE_STATS, ROUTE_ARCHIVE_BOOKS -> RootTab.ARCHIVE
@@ -366,6 +380,7 @@ fun RootScreen(
                     startDestination = RootTab.LIBRARY.route,
                     modifier = Modifier.fillMaxSize(),
                     enterTransition = {
+                        if (isTabSwitch()) return@NavHost EnterTransition.None
                         val target = targetState.destination.route
                         if (target == ROUTE_STORAGE || target == ROUTE_THIRD_PARTY_SERVICES || target == ROUTE_TTS || target == ROUTE_AI || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
                             target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
@@ -376,6 +391,7 @@ fun RootScreen(
                         }
                     },
                     exitTransition = {
+                        if (isTabSwitch()) return@NavHost ExitTransition.None
                         val target = targetState.destination.route
                         if (target == ROUTE_STORAGE || target == ROUTE_THIRD_PARTY_SERVICES || target == ROUTE_TTS || target == ROUTE_AI || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
                             target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
@@ -386,6 +402,7 @@ fun RootScreen(
                         }
                     },
                     popEnterTransition = {
+                        if (isTabSwitch()) return@NavHost EnterTransition.None
                         val initial = initialState.destination.route
                         if (initial == ROUTE_STORAGE || initial == ROUTE_THIRD_PARTY_SERVICES || initial == ROUTE_TTS || initial == ROUTE_AI || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
                             initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
@@ -396,6 +413,7 @@ fun RootScreen(
                         }
                     },
                     popExitTransition = {
+                        if (isTabSwitch()) return@NavHost ExitTransition.None
                         val initial = initialState.destination.route
                         if (initial == ROUTE_STORAGE || initial == ROUTE_THIRD_PARTY_SERVICES || initial == ROUTE_TTS || initial == ROUTE_AI || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
                             initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
@@ -729,7 +747,7 @@ fun RootScreen(
                             onSetDefaultImportDestination = viewModel::setDefaultImportDestination,
                             onSetNormalizeTitle = viewModel::setNormalizeTitle,
                             onSetTrashAutoCleanDays = viewModel::setTrashAutoCleanDays,
-                            onRefreshStorage = viewModel::refreshStorageSummary,
+                            onRefreshStorage = { viewModel.refreshStorageSummary(force = false) },
                             peekAvatar = { viewModel.peekAvatarBytes(state.connectedAccount, state.accountProfile) },
                             loadAvatar = { viewModel.loadAvatarBytes(state.connectedAccount, state.accountProfile) },
                         )
@@ -897,7 +915,7 @@ fun RootScreen(
                                     runCatching {
                                         val account = state.connectedAccount ?: throw IllegalStateException("Not connected")
                                         val srv = viewModel.currentServer(account) ?: throw IllegalStateException("Not connected")
-                                        val profile = srv.me()
+                                        val profile = srv.editableProfile()
                                         if (viewModel.currentServer(account) !== srv) throw kotlinx.coroutines.CancellationException("Profile session changed")
                                         Triple(profile.username, profile.bio.orEmpty(), profile.avatarKey)
                                     }
@@ -1062,7 +1080,7 @@ fun RootScreen(
                             cachedAccountSources = tpServer?.cachedPersonalSources,
                             deviceSourcesProvider = { viewModel.devicePersonalMetadataStore.list() },
                             deviceSourceIcon = { id -> runCatching { viewModel.devicePersonalMetadataStore.load(id).icon }.getOrNull() },
-                            serverSourceIconCached = { id -> tpServer?.personalSourceIconCache?.get(id) },
+                            serverSourceIconCached = { id -> tpServer?.personalSourceIconCache?.peek(id) },
                             onLoadServerSourceIcon = { id, force -> tpServer?.cachedPersonalSourceIcon(id, force) },
                             hasDeviceKey = viewModel.metadataCredentials::hasKey,
                             deviceMaskedKey = viewModel.metadataCredentials::maskedKey,
@@ -1070,7 +1088,10 @@ fun RootScreen(
                             usesDeviceSource = { sourceId, accountSources ->
                                 viewModel.metadataSourceOwner.usesDeviceSource(sourceId, tpAccount, accountSources)
                             },
-                            onRefreshServer = { force -> viewModel.refreshThirdPartyServices(force) },
+                            previewProviders = tpServer?.settingsPreview?.labels("providers"),
+                            previewSources = tpServer?.settingsPreview?.labels("sources"),
+                            onLoadConfig = { force -> checkNotNull(tpServer).cachedMetadataConfiguration(force) },
+                            onLoadSources = { force -> checkNotNull(tpServer).cachedPersonalMetadataSources(force) },
                             onTestConnection = viewModel::testThirdPartyConnection,
                             onSaveApiKey = viewModel::saveThirdPartyApiKey,
                             onTransferKeyToServer = viewModel::transferThirdPartyKeyToServer,
@@ -1151,7 +1172,7 @@ fun RootScreen(
                             state = state,
                             peekCover = viewModel::peekCoverBytes,
                             loadCover = { item -> viewModel.loadCoverBytes(item) },
-                            onRefresh = viewModel::refreshStorageSummary,
+                            onRefresh = { viewModel.refreshStorageSummary(force = false) },
                             onClearServerCaches = viewModel::clearServerBookCaches,
                             onMoveDeviceBooksToTrash = viewModel::moveDeviceBooksToTrash,
                             onBack = { navController.popBackStack() },
@@ -1986,7 +2007,7 @@ internal fun BookdockBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .height(54.dp)
+                .height(50.dp)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -2020,7 +2041,7 @@ internal fun BookdockBottomBar(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .height(54.dp)
+                        .height(50.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,

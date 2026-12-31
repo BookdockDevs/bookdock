@@ -1,5 +1,6 @@
 package app.bookdock.android.ui.interactions
 
+import app.bookdock.android.ui.components.BookdockDelayedLoading
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -126,6 +127,11 @@ fun NotificationsScreen(
                 }
             }.onFailure {
                 if (filterUnread == unreadOnly) {
+                    if (it is app.bookdock.android.data.server.ServerException && (it.deniesAccess || it.isPermissionOrMissing)) {
+                        entries = emptyList()
+                        hasMore = false
+                        loaded = false
+                    }
                     errorMessage = it.message
                     if (userInitiated && entries.isNotEmpty()) it.message?.let(onShowToast)
                 }
@@ -133,7 +139,7 @@ fun NotificationsScreen(
         }
     }
 
-    LaunchedEffect(Unit) { reload(false, force = true) }
+    LaunchedEffect(Unit) { reload(false, force = false) }
 
     Column(
         modifier = modifier
@@ -223,7 +229,7 @@ fun NotificationsScreen(
                                     loaded = true
                                 }
                             }
-                            reload(next, force = true)
+                            reload(next, force = false)
                         }
                         .semantics { contentDescription = filterDesc },
                     contentAlignment = Alignment.Center,
@@ -245,8 +251,10 @@ fun NotificationsScreen(
         ) {
             when {
                 !loaded && loading -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(26.dp))
+                    BookdockDelayedLoading {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, color = colors.inkSecondary, modifier = Modifier.size(26.dp))
+                        }
                     }
                 }
                 entries.isEmpty() && errorMessage != null -> {
@@ -288,7 +296,7 @@ fun NotificationsScreen(
                         item(key = "card") {
                             BookdockGroupedCard(shape = BookdockShapeTokens.card) {
                                 entries.forEachIndexed { idx, entry ->
-                                    if (idx > 0) HorizontalDivider(Modifier.padding(start = 60.dp), color = colors.hairline)
+                                    if (idx > 0) HorizontalDivider(modifier = Modifier.padding(start = 60.dp), thickness = 0.5.dp, color = colors.hairline)
                                     NotificationRow(
                                         entry = entry,
                                         loadAvatarBytes = loadAvatarBytes,

@@ -1,5 +1,6 @@
 package app.bookdock.android.ui.settings
 
+import app.bookdock.android.ui.components.BookdockDelayedLoading
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -501,17 +502,19 @@ fun DictionariesSettingsScreen(
                 ) {
                     when {
                         !isReady && error == null && loadError == null -> {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 48.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(24.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.inkSecondary,
-                                )
+                            BookdockDelayedLoading {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 48.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(24.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.inkSecondary,
+                                    )
+                                }
                             }
                         }
                         items.isEmpty() && loadError != null -> {

@@ -92,6 +92,8 @@ Future iCloud sync is scoped to the personal library. A book and its reading rec
 
 ### Connection-scoped read caches and SWR
 
+Android may restore account-scoped display labels and configured flags for AI, speech and metadata settings from private cache storage. These previews carry no credentials, endpoints, prompts or edit authority. Revalidate before enabling actions on remote rows. Discard previews on sign-out, connection replacement, writes and access denial. An empty preview is a resolved display state.
+
 Account-backed native screens distinguish an unresolved read, a successful empty result, and a failed refresh. Lightweight account snapshots (such as AI settings, notifications, and catalog/archive views) live in connection-scoped memory or bounded caches. Screens render a previous successful result immediately while revalidating in the background (Stale-While-Revalidate), reserving skeletons for cold misses. Requests for the same resource share in-flight work, and a successful write invalidates or refreshes affected reads. Sign-out, account switches, `401` session loss and `403`/`404` access denials discard affected snapshots. See the [state and failure checks](client-patterns.md#state-lifetime-and-failure-handling) for cache presentation and verification. Cached configuration never changes the destination of an existing conversation or a settings write.
 
 The book-detail screen can warm the current revision's reading progress in the active connection. Reader entry still checks the current publication and compares the progress response with local changes before applying it.

@@ -226,7 +226,7 @@ private fun GoalSettingCard(
         }
         AnimatedVisibility(visible = enabled) {
             Column {
-                HorizontalDivider(color = colors.hairline)
+                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -253,7 +253,7 @@ private fun GoalSettingCard(
                 }
                 AnimatedVisibility(visible = expanded) {
                     Column {
-                        HorizontalDivider(color = colors.hairline)
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

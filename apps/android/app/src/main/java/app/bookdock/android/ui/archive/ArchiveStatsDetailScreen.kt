@@ -8,8 +8,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -294,7 +296,7 @@ fun ArchiveStatsDetailScreen(
                                 text = stringResource(R.string.archive_comparison_toggle),
                                 fontSize = 14.5.sp,
                                 color = colors.ink,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
                             )
                             BookdockSwitch(
                                 checked = state.archiveSummaryComparison,
@@ -542,7 +544,7 @@ fun ArchiveStatsDetailScreen(
             }
             if (!dayUnavailable) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 enabledCards.chunked(2).forEach { rowCards ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         rowCards.forEach { card ->
                             val accent = when (card) {
                                 ArchiveSummaryCard.DURATION, ArchiveSummaryCard.AVERAGE -> chartColor
@@ -559,7 +561,7 @@ fun ArchiveStatsDetailScreen(
                                 unit = content.unit,
                                 comparisonText = comparison,
                                 accent = accent,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
                             )
                         }
                         if (rowCards.size == 1) Spacer(Modifier.weight(1f))
@@ -646,7 +648,7 @@ fun ArchiveStatsDetailScreen(
                         (if (expanded) ranked else ranked.take(10)).forEachIndexed { index, entry ->
                             val match = resolveBook(entry)
                             val metadata = state.archiveBooks.firstOrNull { it.bookId == entry.bookId && it.isDevice == entry.isDevice } ?: entry
-                            if (index > 0) HorizontalDivider(Modifier.padding(start = 50.dp), color = colors.hairline)
+                            if (index > 0) HorizontalDivider(modifier = Modifier.padding(start = 50.dp), thickness = 0.5.dp, color = colors.hairline)
                             Row(Modifier.fillMaxWidth().clickable {
                                 if (match != null) onOpenBookArchive(match) else onOpenArchiveStat(metadata)
                             }.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,

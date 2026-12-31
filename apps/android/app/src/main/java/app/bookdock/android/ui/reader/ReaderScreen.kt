@@ -102,7 +102,7 @@ import app.bookdock.android.data.device.ReadingReplacementStore
 import app.bookdock.android.data.device.ReadingRuleValidationException
 import app.bookdock.android.data.device.ReadingRulesStore
 import app.bookdock.android.data.device.RuleResource
-import app.bookdock.android.data.server.fetchAIStatus
+import app.bookdock.android.data.server.fetchReaderAiStatus
 import app.bookdock.android.data.server.fetchTranslationPreferences
 import app.bookdock.android.ui.settings.ReplacementRuleDraft
 import app.bookdock.android.ui.settings.ReplacementRuleEditorSheet
@@ -3399,7 +3399,7 @@ private fun ReaderLookupOverlays(
 ) {
     LaunchedEffect(connectedAccount, host.translation) {
         val server = host.translation.serverProvider() ?: return@LaunchedEffect
-        launch { runCatching { server.fetchAIStatus(force = false) } }
+        launch { runCatching { server.fetchReaderAiStatus(force = false) } }
         launch { runCatching { server.fetchTranslationPreferences(force = false) } }
     }
     dictionaryTarget?.let { targetText ->

@@ -212,27 +212,17 @@ fun BookDockServer.dictionaryGateway(
 // ---------------------------------------------------------------------------
 
 suspend fun BookDockServer.fetchAIStatus(force: Boolean = false): InstanceAIStatus =
-    withContext(Dispatchers.IO) {
-        if (!force) {
-            cachedAIStatus?.let { return@withContext it }
-        }
+    readSession(aiBasicStatusCache, force) {
         val data = getJson(apiUrl("ai", "status")).optJSONObject("data")
             ?: throw ServerException.InvalidResponse()
-        val status = InstanceAIStatus.fromJson(data)
-        cachedAIStatus = status
-        status
+        InstanceAIStatus.fromJson(data).also { cachedAIStatus = it }
     }
 
 suspend fun BookDockServer.fetchTranslationPreferences(force: Boolean = false): TranslationPreferences =
-    withContext(Dispatchers.IO) {
-        if (!force) {
-            cachedTranslationPreferences?.let { return@withContext it }
-        }
+    readSession(translationPrefsCache, force) {
         val data = getJson(apiUrl("translation", "config")).optJSONObject("data")
             ?: throw ServerException.InvalidResponse()
-        val prefs = TranslationPreferences.fromJson(data)
-        cachedTranslationPreferences = prefs
-        prefs
+        TranslationPreferences.fromJson(data).also { cachedTranslationPreferences = it }
     }
 
 suspend fun BookDockServer.saveTranslationPreferences(
@@ -246,6 +236,7 @@ suspend fun BookDockServer.saveTranslationPreferences(
         if (account != expectedAccount) throw CancellationException("Account changed")
         val saved = TranslationPreferences.fromJson(data)
         cachedTranslationPreferences = saved
+        translationPrefsCache.store(saved)
         saved
     }
 }
@@ -337,6 +328,13 @@ internal class MetadataReadCache<T : Any>(
     private val maxAgeMs: Long,
     private val now: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
+    private var onChange: ((T?) -> Unit)? = null
+
+    @Synchronized
+    fun observe(observer: ((T?) -> Unit)?) {
+        onChange = observer
+    }
+
     @Volatile
     var value: T? = null
         private set
@@ -351,6 +349,7 @@ internal class MetadataReadCache<T : Any>(
         pending = null
         savedAt = null
         if (discard) value = null
+        onChange?.invoke(null)
         old?.cancel()
     }
 
@@ -359,22 +358,31 @@ internal class MetadataReadCache<T : Any>(
         invalidate()
         value = result
         savedAt = now()
+        onChange?.invoke(result)
     }
 
     suspend fun read(force: Boolean, fetch: suspend () -> T): T {
         val expected: Long
         val request = synchronized(this) {
+            if (!force) {
+                val saved = savedAt
+                if (saved != null && now() - saved < maxAgeMs) value?.let { return it }
+            } else if (pending != null) {
+                generation++
+                val old = pending
+                pending = null
+                old?.cancel()
+            }
             expected = generation
-            val saved = savedAt
-            if (!force && saved != null && now() - saved < maxAgeMs) value?.let { return it }
             pending ?: CoroutineScope(Dispatchers.IO).async(start = CoroutineStart.LAZY) {
                 val job = currentCoroutineContext()[kotlinx.coroutines.Job]
                 val result = try {
                     fetch()
                 } catch (error: ServerException.Api) {
                     synchronized(this@MetadataReadCache) {
-                        if (pending === job && error.httpStatus in setOf(401, 403)) {
+                        if (pending === job && error.httpStatus in setOf(401, 403, 404)) {
                             value = null
+                            onChange?.invoke(null)
                             savedAt = null
                         }
                     }
@@ -384,6 +392,7 @@ internal class MetadataReadCache<T : Any>(
                     if (pending !== job) throw CancellationException("invalidated")
                     value = result
                     savedAt = now()
+                    onChange?.invoke(result)
                 }
                 result
             }.also { task ->
@@ -401,13 +410,40 @@ internal class MetadataReadCache<T : Any>(
     }
 }
 
-private suspend fun <T : Any> BookDockServer.readMetadata(
+internal suspend fun <T : Any> BookDockServer.readMetadata(
     cache: MetadataReadCache<T>,
     force: Boolean,
     fetch: suspend () -> T,
 ): T {
     val original = account ?: throw CancellationException("disconnected")
     val result = cache.read(force) {
+        fetch().also { if (account != original) throw CancellationException("account_changed") }
+    }
+    if (account != original) throw CancellationException("account_changed")
+    return result
+}
+
+internal suspend fun <T : Any> BookDockServer.readSession(
+    cache: SessionReadCache<T>,
+    force: Boolean,
+    fetch: suspend () -> T,
+): T {
+    val original = account ?: throw CancellationException("disconnected")
+    val result = cache.read(force) {
+        fetch().also { if (account != original) throw CancellationException("account_changed") }
+    }
+    if (account != original) throw CancellationException("account_changed")
+    return result
+}
+
+internal suspend fun <K : Any, V : Any> BookDockServer.readKeyedSession(
+    cache: KeyedSessionCache<K, V>,
+    key: K,
+    force: Boolean,
+    fetch: suspend () -> V,
+): V {
+    val original = account ?: throw CancellationException("disconnected")
+    val result = cache.read(key, force) {
         fetch().also { if (account != original) throw CancellationException("account_changed") }
     }
     if (account != original) throw CancellationException("account_changed")
@@ -540,32 +576,21 @@ suspend fun BookDockServer.saveMetadataSourceVariables(
     PersonalSourceConfiguration.fromJson(data)
 }
 
-suspend fun BookDockServer.cachedPersonalSourceIcon(sourceId: String, force: Boolean = false): ByteArray? {
-    if (!force) {
-        personalSourceIconCache[sourceId]?.let { return it }
+suspend fun BookDockServer.cachedPersonalSourceIcon(sourceId: String, force: Boolean = false): ByteArray? =
+    try {
+        readKeyedSession(personalSourceIconCache, sourceId, force) {
+            personalSourceIcon(sourceId) ?: throw NoSuchElementException("missing_icon")
+        }
+    } catch (_: NoSuchElementException) {
+        null
     }
-    return personalSourceIcon(sourceId)?.also { personalSourceIconCache[sourceId] = it }
-}
 
 // ---------------------------------------------------------------------------
 // Text-to-Speech (mirrors apps/server/src/modules/tts/tts.routes.ts & iOS BookDockServer+Services.swift)
 // ---------------------------------------------------------------------------
 
-private const val SPEECH_VOICES_TTL_MS = 300_000L
-private const val SPEECH_VOICES_LIMIT = 16
-
-fun BookDockServer.cachedSpeechVoices(serviceId: String): List<InstanceSpeechVoice>? {
-    val now = System.nanoTime() / 1_000_000L
-    return synchronized(speechVoicesCache) {
-        val entry = speechVoicesCache[serviceId] ?: return@synchronized null
-        if (now - entry.first > SPEECH_VOICES_TTL_MS) {
-            speechVoicesCache.remove(serviceId)
-            null
-        } else {
-            entry.second
-        }
-    }
-}
+fun BookDockServer.cachedSpeechVoices(serviceId: String): List<InstanceSpeechVoice>? =
+    speechVoicesCache.peek(serviceId)
 
 suspend fun BookDockServer.speechProviders(): List<InstanceReaderServiceProvider> = withContext(Dispatchers.IO) {
     val array = getJson(apiUrl("tts", "providers")).optJSONArray("data") ?: JSONArray()
@@ -599,23 +624,9 @@ suspend fun BookDockServer.ttsDeviceCredential(serviceId: String): InstanceTtsDe
 suspend fun BookDockServer.speechVoices(
     serviceId: String,
     force: Boolean = false,
-): List<InstanceSpeechVoice> = withContext(Dispatchers.IO) {
-    val expectedAccount = account
-    if (!force) {
-        cachedSpeechVoices(serviceId)?.let { return@withContext it }
-    }
+): List<InstanceSpeechVoice> = readKeyedSession(speechVoicesCache, serviceId, force) {
     val array = getJson(apiUrl("tts", "services", serviceId, "voices")).optJSONArray("data") ?: JSONArray()
-    val voices = InstanceSpeechVoice.listFromJson(array)
-    if (account != expectedAccount) throw CancellationException("Speech account context changed")
-    val now = System.nanoTime() / 1_000_000L
-    synchronized(speechVoicesCache) {
-        speechVoicesCache[serviceId] = now to voices
-        while (speechVoicesCache.size > SPEECH_VOICES_LIMIT) {
-            val eldest = speechVoicesCache.keys.firstOrNull() ?: break
-            speechVoicesCache.remove(eldest)
-        }
-    }
-    voices
+    InstanceSpeechVoice.listFromJson(array)
 }
 
 suspend fun BookDockServer.createSpeechService(

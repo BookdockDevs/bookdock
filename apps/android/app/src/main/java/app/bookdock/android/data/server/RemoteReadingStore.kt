@@ -181,6 +181,43 @@ class RemoteReadingStore internal constructor(
 
     // In-memory shared opening grants for the current session: key = "scope:bookId:revisionId" -> timestampMs.
     private val sharedGrants = ConcurrentHashMap<String, Long>()
+    private var entryMemoryBytes = 0L
+    private val entryMemoryCache = LinkedHashMap<String, PublicationEntryBytes>(32, 0.75f, true)
+
+    private fun entryMemoryKey(account: ServerAccount, bookId: String, revisionId: String, path: String): String =
+        "${account.scopeKey}:${sha256Hex(bookId).take(16)}:$revisionId:${cacheGeneration(account, bookId)}:$path"
+
+    private fun getCachedEntryMemory(key: String): PublicationEntryBytes? = synchronized(entryMemoryCache) {
+        entryMemoryCache[key]
+    }
+
+    private fun putCachedEntryMemory(key: String, entry: PublicationEntryBytes) {
+        if (entry.bytes.size > MAX_AUTO_CACHE_ENTRY_BYTES) return
+        synchronized(entryMemoryCache) {
+            entryMemoryCache.put(key, entry)?.let { prev -> entryMemoryBytes -= prev.bytes.size }
+            entryMemoryBytes += entry.bytes.size
+            val iter = entryMemoryCache.entries.iterator()
+            while (iter.hasNext() && (entryMemoryBytes > MAX_ENTRY_MEMORY_BYTES || entryMemoryCache.size > MAX_ENTRY_MEMORY_ITEMS)) {
+                val eldest = iter.next()
+                entryMemoryBytes -= eldest.value.bytes.size
+                iter.remove()
+            }
+        }
+    }
+
+    private fun clearEntryMemoryForBook(account: ServerAccount, bookId: String) {
+        val prefix = "${account.scopeKey}:${sha256Hex(bookId).take(16)}:"
+        synchronized(entryMemoryCache) {
+            val iter = entryMemoryCache.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (entry.key.startsWith(prefix)) {
+                    entryMemoryBytes -= entry.value.bytes.size
+                    iter.remove()
+                }
+            }
+        }
+    }
     private val ownProgressVersions = ConcurrentHashMap<String, Long>()
 
     fun imageDirectory(bookKey: String) = File(File(readingRoot.parentFile, "ReadingImages"), sha256Hex(bookKey))
@@ -222,6 +259,52 @@ class RemoteReadingStore internal constructor(
         val dl = state.download ?: return false
         val file = File(accountReadingDir(account), dl.fileName)
         return file.exists() && file.length() > 0L
+    }
+
+    private fun syncCounts(state: ServerBookReadingState): SyncStatusSummary {
+        var pending = 0
+        var rejected = 0
+        for (op in state.pendingOps) {
+            when (op.failureKind) {
+                null, ReadingSyncFailureKind.TRANSIENT -> pending++
+                ReadingSyncFailureKind.PROGRESS_CONFLICT -> Unit // Excluded from rejected badge count
+                else -> rejected++
+            }
+        }
+        for (op in state.pendingAnnotations) {
+            when (op.failureKind) {
+                null, ReadingSyncFailureKind.TRANSIENT -> pending++
+                ReadingSyncFailureKind.PROGRESS_CONFLICT -> Unit
+                else -> rejected++
+            }
+        }
+        return SyncStatusSummary(pendingCount = pending, rejectedCount = rejected)
+    }
+
+    internal data class CatalogState(
+        val downloaded: Set<String>,
+        val sync: SyncStatusSummary,
+        val progress: Map<String, LocalCatalogProgress>,
+    )
+
+    internal fun catalogState(account: ServerAccount): CatalogState {
+        val dir = accountReadingDir(account)
+        val downloaded = mutableSetOf<String>()
+        val progress = mutableMapOf<String, LocalCatalogProgress>()
+        var pending = 0
+        var rejected = 0
+        dir.listFiles()?.forEach { file ->
+            if (!file.name.endsWith(".state.json")) return@forEach
+            val state = parseStateFile(file) ?: return@forEach
+            state.download?.let { download ->
+                if (File(dir, download.fileName).length() > 0L) downloaded.add(state.bookId)
+            }
+            val counts = syncCounts(state)
+            pending += counts.pendingCount
+            rejected += counts.rejectedCount
+            computeLocalCatalogProgress(state)?.let { progress[state.bookId] = it }
+        }
+        return CatalogState(downloaded, SyncStatusSummary(pendingCount = pending, rejectedCount = rejected), progress)
     }
 
     fun downloadedBookIds(account: ServerAccount): Set<String> {
@@ -285,20 +368,9 @@ class RemoteReadingStore internal constructor(
         dir.listFiles()?.forEach { file ->
             if (file.name.endsWith(".state.json")) {
                 val state = parseStateFile(file) ?: return@forEach
-                for (op in state.pendingOps) {
-                    when (op.failureKind) {
-                        null, ReadingSyncFailureKind.TRANSIENT -> pending++
-                        ReadingSyncFailureKind.PROGRESS_CONFLICT -> Unit // Excluded from rejected badge count
-                        else -> rejected++
-                    }
-                }
-                for (op in state.pendingAnnotations) {
-                    when (op.failureKind) {
-                        null, ReadingSyncFailureKind.TRANSIENT -> pending++
-                        ReadingSyncFailureKind.PROGRESS_CONFLICT -> Unit
-                        else -> rejected++
-                    }
-                }
+                val counts = syncCounts(state)
+                pending += counts.pendingCount
+                rejected += counts.rejectedCount
             }
         }
         return SyncStatusSummary(pendingCount = pending, rejectedCount = rejected)
@@ -1583,7 +1655,7 @@ class RemoteReadingStore internal constructor(
     }
 
     private fun recordSharedGrant(account: ServerAccount, bookId: String, revisionId: String) {
-        sharedGrants["${account.scopeKey}:$bookId:$revisionId"] = System.currentTimeMillis()
+        sharedGrants["${account.scopeKey}:$bookId:$revisionId"] = System.nanoTime() / 1_000_000L
     }
 
     private fun clearSharedGrant(account: ServerAccount, bookId: String) {
@@ -1593,7 +1665,7 @@ class RemoteReadingStore internal constructor(
 
     private fun hasFreshSharedGrant(account: ServerAccount, bookId: String, revisionId: String): Boolean {
         val ts = sharedGrants["${account.scopeKey}:$bookId:$revisionId"] ?: return false
-        return System.currentTimeMillis() - ts < SHARED_GRANT_TTL_MS
+        return (System.nanoTime() / 1_000_000L) - ts < SHARED_GRANT_TTL_MS
     }
 
     private suspend fun markPendingFailed(
@@ -1668,6 +1740,7 @@ class RemoteReadingStore internal constructor(
     }
 
     private fun clearAutoCacheForBook(account: ServerAccount, bookId: String) {
+        clearEntryMemoryForBook(account, bookId)
         synchronized(autoCacheLock) {
             removeCachedDirectory(autoCacheBookRootDir(account, bookId))
         }
@@ -1676,6 +1749,21 @@ class RemoteReadingStore internal constructor(
     private fun removeCachedDirectory(directory: File) {
         cacheGenerations[directory] = (cacheGenerations[directory] ?: 0L) + 1
         directory.deleteRecursively()
+        val bookId = directory.name
+        val scopeKey = directory.parentFile?.name
+        if (scopeKey != null) {
+            val prefix = "$scopeKey:$bookId:"
+            synchronized(entryMemoryCache) {
+                val iter = entryMemoryCache.entries.iterator()
+                while (iter.hasNext()) {
+                    val entry = iter.next()
+                    if (entry.key.startsWith(prefix)) {
+                        entryMemoryBytes -= entry.value.bytes.size
+                        iter.remove()
+                    }
+                }
+            }
+        }
     }
 
     private fun readCachedManifest(account: ServerAccount, bookId: String, revisionId: String): String? = synchronized(autoCacheLock) {
@@ -1716,17 +1804,21 @@ class RemoteReadingStore internal constructor(
         bookId: String,
         revisionId: String,
         path: String,
-    ): PublicationEntryBytes? = synchronized(autoCacheLock) {
-        val bookRoot = autoCacheBookRootDir(account, bookId)
-        val file = File(autoCacheBookDir(account, bookId, revisionId), "${sha256Hex(path).take(24)}.entry")
-        if (!file.exists()) return null
-        val all = file.readBytes()
-        val nl = all.indexOf('\n'.code.toByte())
-        if (nl <= 0 || nl >= 256) return null
-        val mime = String(all, 0, nl, Charsets.UTF_8)
-        val body = all.copyOfRange(nl + 1, all.size)
-        bookRoot.setLastModified(System.currentTimeMillis())
-        return PublicationEntryBytes(mime = mime, bytes = body)
+    ): PublicationEntryBytes? {
+        val memKey = entryMemoryKey(account, bookId, revisionId, path)
+        getCachedEntryMemory(memKey)?.let { return it }
+        return synchronized(autoCacheLock) {
+            val bookRoot = autoCacheBookRootDir(account, bookId)
+            val file = File(autoCacheBookDir(account, bookId, revisionId), "${sha256Hex(path).take(24)}.entry")
+            if (!file.exists()) return@synchronized null
+            val all = file.readBytes()
+            val nl = all.indexOf('\n'.code.toByte())
+            if (nl <= 0 || nl >= 256) return@synchronized null
+            val mime = String(all, 0, nl, Charsets.UTF_8)
+            val body = all.copyOfRange(nl + 1, all.size)
+            bookRoot.setLastModified(System.currentTimeMillis())
+            PublicationEntryBytes(mime = mime, bytes = body).also { putCachedEntryMemory(memKey, it) }
+        }
     }
 
     private fun writeCachedEntry(
@@ -1753,6 +1845,7 @@ class RemoteReadingStore internal constructor(
         System.arraycopy(header, 0, combined, 0, header.size)
         System.arraycopy(bytes, 0, combined, header.size, bytes.size)
         writeAtomically(file, combined)
+        putCachedEntryMemory("${account.scopeKey}:${sha256Hex(bookId).take(16)}:$revisionId:$generation:$path", PublicationEntryBytes(mime, bytes))
         bookRoot.setLastModified(System.currentTimeMillis())
     }
 
@@ -1838,7 +1931,9 @@ class RemoteReadingStore internal constructor(
     companion object {
         private const val MIN_FREE_SPACE_BYTES = 64L * 1024L * 1024L
         private const val MAX_AUTO_CACHE_ENTRY_BYTES = 4 * 1024 * 1024
-        private const val SHARED_GRANT_TTL_MS = 30L * 60L * 1000L
+        private const val MAX_ENTRY_MEMORY_BYTES = 32L * 1024L * 1024L
+        private const val MAX_ENTRY_MEMORY_ITEMS = 256
+        private const val SHARED_GRANT_TTL_MS = 5L * 60L * 1000L
 
         /**
          * Matches `packages/shared/src/reading-sync-failures.json`.

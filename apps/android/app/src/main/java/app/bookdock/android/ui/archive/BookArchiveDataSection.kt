@@ -504,7 +504,7 @@ internal fun BookReadingTimelineSection(
                 }
                 BookdockGroupedCard {
                     days.forEachIndexed { index, (date, entries) ->
-                        if (index > 0) HorizontalDivider(Modifier.padding(start = 14.dp), color = colors.hairline)
+                        if (index > 0) HorizontalDivider(modifier = Modifier.padding(start = 14.dp), thickness = 0.5.dp, color = colors.hairline)
                         Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 runCatching { LocalDate.parse(date).format(dayFormat) }.getOrDefault(date),

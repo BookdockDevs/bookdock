@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -68,13 +69,16 @@ internal fun ArchiveMetricTile(
             Icon(metricIcon(key), null, Modifier.size(26.dp).background(accent.copy(alpha = .13f), CircleShape)
                 .padding(6.dp), tint = accent)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(value, Modifier.alignByBaseline().weight(1f, fill = false), color = colors.ink,
-                fontWeight = FontWeight.Bold, fontSize = if (key == "started") 16.sp else 22.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!unit.isNullOrEmpty()) Text(unit, Modifier.alignByBaseline(), fontSize = 12.sp, color = colors.inkSecondary)
+        val tnumStyle = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(value, Modifier.alignByBaseline().weight(1f, fill = false), color = colors.ink,
+                    fontWeight = FontWeight.Bold, fontSize = if (key == "started") 16.sp else 22.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = tnumStyle)
+                if (!unit.isNullOrEmpty()) Text(unit, Modifier.alignByBaseline(), fontSize = 12.sp, color = colors.inkSecondary)
+            }
+            if (comparisonText != null) Text(comparisonText, fontSize = 11.sp, color = colors.inkSecondary, maxLines = 1, style = tnumStyle)
         }
-        if (comparisonText != null) Text(comparisonText, fontSize = 11.sp, color = colors.inkSecondary, maxLines = 1)
     }
 }
 

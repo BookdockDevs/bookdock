@@ -173,7 +173,7 @@ fun ArchiveDataExportSheet(
                                 },
                             )
                             if (idx < scopeOptions.lastIndex) {
-                                HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(start = 16.dp))
+                                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline, modifier = Modifier.padding(start = 16.dp))
                             }
                         }
                     }
@@ -196,7 +196,7 @@ fun ArchiveDataExportSheet(
                                 onClick = { format = opt },
                             )
                             if (idx < availableFormats.lastIndex) {
-                                HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(start = 16.dp))
+                                HorizontalDivider(thickness = 0.5.dp, color = colors.hairline, modifier = Modifier.padding(start = 16.dp))
                             }
                         }
                     }

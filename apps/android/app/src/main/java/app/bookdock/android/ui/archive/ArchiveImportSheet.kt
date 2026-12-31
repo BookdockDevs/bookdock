@@ -492,7 +492,7 @@ private fun ArchiveImportConfigPage(
                         clipIcon = true,
                         onClick = { onSelectSource(ReadingImportSource.WEREAD) },
                     )
-                    HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(start = 52.dp))
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.hairline, modifier = Modifier.padding(start = 52.dp))
                     SourceOptionRow(
                         iconRes = R.drawable.import_legado,
                         label = stringResource(R.string.archive_import_legado),
@@ -1286,7 +1286,7 @@ private fun ArchiveImportPreviewPage(
         }
 
         Spacer(Modifier.height(6.dp))
-        HorizontalDivider(color = colors.hairline)
+        HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (isServerMode) {
@@ -1351,7 +1351,7 @@ private fun ArchiveImportPreviewPage(
                                     Text(stringResource(actionLabel), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.ink)
                                 }
                             }
-                            HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(start = 84.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline, modifier = Modifier.padding(start = 84.dp))
                         }
                     }
                 }
@@ -1405,14 +1405,14 @@ private fun ArchiveImportPreviewPage(
                                     }
                                 }
                             }
-                            HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(start = 50.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline, modifier = Modifier.padding(start = 50.dp))
                         }
                     }
                 }
             }
         }
 
-        HorizontalDivider(color = colors.hairline)
+        HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
         Row(
             modifier = Modifier
                 .fillMaxWidth()

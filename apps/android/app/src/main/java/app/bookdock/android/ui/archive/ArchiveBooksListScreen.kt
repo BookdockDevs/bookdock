@@ -319,7 +319,7 @@ fun ArchiveBooksListScreen(
                             },
                         )
                         if (idx < state.archiveListBooks.lastIndex) {
-                            HorizontalDivider(color = colors.hairline, modifier = Modifier.padding(start = 62.dp))
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline, modifier = Modifier.padding(start = 62.dp))
                         }
                     }
                 }

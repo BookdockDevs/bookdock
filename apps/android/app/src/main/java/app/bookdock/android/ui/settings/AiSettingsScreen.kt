@@ -1,5 +1,6 @@
 package app.bookdock.android.ui.settings
 
+import app.bookdock.android.ui.components.BookdockDelayedLoading
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -199,6 +200,8 @@ private fun AiSettingsContent(
     var deviceConnections by remember { mutableStateOf<List<DeviceAiConnection>>(emptyList()) }
     var deviceModels by remember { mutableStateOf<List<DeviceAiModel>>(emptyList()) }
     var deviceCommands by remember { mutableStateOf<List<ReaderAiCommand>>(emptyList()) }
+    var connectionLabels by remember(server) { mutableStateOf(server?.settingsPreview?.labels("connections")) }
+    var commandLabels by remember(server) { mutableStateOf(server?.settingsPreview?.labels("commands")) }
     var cloudConfig by remember(server) { mutableStateOf(server?.cachedAiConfiguration) }
     var presets by remember { mutableStateOf(AiProviderPreset.catalog) }
     var localLoaded by remember { mutableStateOf(false) }
@@ -266,7 +269,9 @@ private fun AiSettingsContent(
                     throw e
                 } catch (e: Exception) {
                     if (reloadSeq != seq || server.account != account) return
-                    if (e is ServerException.Api && (e.httpStatus == 401 || e.httpStatus == 403)) {
+                    if (e is ServerException && (e.deniesAccess || e.isPermissionOrMissing)) {
+                        connectionLabels = null
+                        commandLabels = null
                         cloudConfig = null
                     }
                     cloudError = formatAiError(context, e)
@@ -420,7 +425,8 @@ private fun AiSettingsContent(
                     )
                     BookdockGroupedCard(shape = BookdockShapeTokens.card) {
                         val noConnections = serverConnections.isEmpty() && visibleDeviceConnections.isEmpty()
-                        if (noConnections && localLoaded && (!isLoggedIn || cloudConfig != null) && localError == null && cloudError == null) {
+                        if (cloudConfig == null) SettingsPreviewRows(connectionLabels.orEmpty())
+                        if (noConnections && localLoaded && (!isLoggedIn || cloudConfig != null || connectionLabels?.isEmpty() == true) && localError == null && cloudError == null) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -572,20 +578,22 @@ private fun AiSettingsContent(
                                 )
                             }
                             BookdockInsetDivider(startIndent = 14.dp)
-                        } else if (!localLoaded || (isLoggedIn && cloudConfig == null && cloudError == null)) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.inkSecondary,
-                                )
+                        } else if (connectionLabels == null && (!localLoaded || (isLoggedIn && cloudConfig == null && cloudError == null))) {
+                            BookdockDelayedLoading {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.inkSecondary,
+                                    )
+                                }
+                                BookdockInsetDivider(startIndent = 14.dp)
                             }
-                            BookdockInsetDivider(startIndent = 14.dp)
                         }
 
                         Row(
@@ -765,21 +773,25 @@ private fun AiSettingsContent(
                     }
 
                     BookdockGroupedCard(shape = BookdockShapeTokens.card) {
-                        if (!commandsLoaded && (if (isLoggedIn) cloudError else localError) == null) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = colors.inkSecondary,
-                                )
+                        if (!commandsLoaded && !commandLabels.isNullOrEmpty()) {
+                            SettingsPreviewRows(commandLabels.orEmpty())
+                        } else if (!commandsLoaded && commandLabels == null && (if (isLoggedIn) cloudError else localError) == null) {
+                            BookdockDelayedLoading {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = colors.inkSecondary,
+                                    )
+                                }
+                                BookdockInsetDivider(startIndent = 14.dp)
                             }
-                            BookdockInsetDivider(startIndent = 14.dp)
-                        } else if (commandsLoaded && activeCommands.isEmpty()) {
+                        } else if ((commandsLoaded || commandLabels != null) && activeCommands.isEmpty()) {
                             Text(
                                 text = stringResource(R.string.ai_no_commands),
                                 fontSize = 14.sp,

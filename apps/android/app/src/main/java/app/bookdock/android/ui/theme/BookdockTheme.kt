@@ -5,6 +5,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -14,7 +15,11 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import app.bookdock.android.model.ThemeMode
 
@@ -152,6 +157,33 @@ private val BookdockShapes = Shapes(
     extraLarge = RoundedCornerShape(20.dp),
 )
 
+// Override Material 3's default bodyLarge (24.sp lineHeight, +0.5.sp letterSpacing)
+// so compact SwiftUI-calibrated text renders with natural font metrics and tracking.
+private fun compactStyle(size: Float, weight: FontWeight = FontWeight.Normal) = TextStyle(
+    fontSize = size.sp,
+    fontWeight = weight,
+    lineHeight = TextUnit.Unspecified,
+    letterSpacing = 0.sp,
+)
+
+private val BookdockTypography = Typography(
+    displayLarge = compactStyle(34f, FontWeight.Bold),
+    displayMedium = compactStyle(28f, FontWeight.Bold),
+    displaySmall = compactStyle(24f, FontWeight.Bold),
+    headlineLarge = compactStyle(26f, FontWeight.Bold),
+    headlineMedium = compactStyle(22f, FontWeight.Bold),
+    headlineSmall = compactStyle(20f, FontWeight.SemiBold),
+    titleLarge = compactStyle(20f, FontWeight.SemiBold),
+    titleMedium = compactStyle(17f, FontWeight.SemiBold),
+    titleSmall = compactStyle(15f, FontWeight.Medium),
+    bodyLarge = compactStyle(15f),
+    bodyMedium = compactStyle(14f),
+    bodySmall = compactStyle(12f),
+    labelLarge = compactStyle(15f, FontWeight.Medium),
+    labelMedium = compactStyle(13f, FontWeight.Medium),
+    labelSmall = compactStyle(11f, FontWeight.Medium),
+)
+
 @Composable
 fun BookdockTheme(
     themeMode: ThemeMode,
@@ -173,6 +205,7 @@ fun BookdockTheme(
         MaterialTheme(
             colorScheme = if (dark) BookdockDarkColorScheme else BookdockLightColorScheme,
             shapes = BookdockShapes,
+            typography = BookdockTypography,
             content = content,
         )
     }

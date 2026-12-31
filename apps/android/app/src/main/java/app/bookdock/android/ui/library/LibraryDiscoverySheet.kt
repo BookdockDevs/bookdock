@@ -1,5 +1,6 @@
 package app.bookdock.android.ui.library
 
+import app.bookdock.android.ui.components.BookdockDelayedLoading
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,6 +68,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryDiscoverySheet(
+    initialLibraries: List<ServerLibrary>,
     instanceUrl: String?,
     onDismiss: () -> Unit,
     onLoadDiscoverable: suspend () -> Result<List<ServerLibrary>>,
@@ -80,7 +82,8 @@ fun LibraryDiscoverySheet(
     val scrollState = rememberScrollState()
 
     var search by remember { mutableStateOf("") }
-    var libraries by remember { mutableStateOf<List<ServerLibrary>>(emptyList()) }
+    var libraries by remember { mutableStateOf(initialLibraries) }
+    var refreshing by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var joiningId by remember { mutableStateOf<String?>(null) }
@@ -121,6 +124,7 @@ fun LibraryDiscoverySheet(
             .onSuccess { libraries = it }
             .onFailure { loadError = errorText(it) }
         loading = false
+        refreshing = false
     }
 
     fun lookupInvite() {
@@ -204,8 +208,8 @@ fun LibraryDiscoverySheet(
             }
 
             PullToRefreshBox(
-                isRefreshing = loading && libraries.isNotEmpty(),
-                onRefresh = { scope.launch { reload() } },
+                isRefreshing = refreshing,
+                onRefresh = { refreshing = true; scope.launch { reload() } },
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 540.dp),
@@ -381,23 +385,25 @@ fun LibraryDiscoverySheet(
                     )
                     BookdockGroupedCard {
                         when {
-                            loading -> {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    Text(
-                                        text = stringResource(R.string.loading),
-                                        fontSize = 14.sp,
-                                        color = colors.inkSecondary,
-                                    )
+                            loading && libraries.isEmpty() -> {
+                                BookdockDelayedLoading {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Text(
+                                            text = stringResource(R.string.loading),
+                                            fontSize = 14.sp,
+                                            color = colors.inkSecondary,
+                                        )
+                                    }
                                 }
                             }
-                            loadError != null -> {
+                            loadError != null && libraries.isEmpty() -> {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
