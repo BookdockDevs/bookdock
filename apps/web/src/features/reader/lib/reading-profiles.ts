@@ -14,7 +14,7 @@
 const READING_THEME_KEYS = ['readingThemeMode', 'readingThemeId', 'lightReadingThemeId', 'darkReadingThemeId'] as const
 // Appearance layers are global-only too: presets never capture them, so
 // switching presets keeps the current appearance (theme/palette/CSS/highlights).
-const READING_APPEARANCE_KEYS = ['lightPaletteId', 'darkPaletteId', 'appearanceCssMode', 'appearanceCssId', 'highlightAdds', 'highlightRemoves'] as const
+const READING_APPEARANCE_KEYS = ['lightPaletteId', 'darkPaletteId', 'lightCss', 'darkCss', 'lightHighlights', 'darkHighlights', 'appearanceCssMode', 'appearanceCssId', 'highlightAdds', 'highlightRemoves'] as const
 
 export const READING_PROFILE_DEFAULTS = {
   cleanReading: false,
@@ -24,6 +24,10 @@ export const READING_PROFILE_DEFAULTS = {
   darkReadingThemeId: 'night',
   lightPaletteId: null,
   darkPaletteId: null,
+  lightCss: null,
+  darkCss: null,
+  lightHighlights: null,
+  darkHighlights: null,
   appearanceCssMode: 'follow',
   appearanceCssId: null,
   highlightAdds: [],

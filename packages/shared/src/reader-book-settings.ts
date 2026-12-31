@@ -24,8 +24,8 @@ export function mergeReaderBookGroups(current: ReaderBookSettings, patch: Reader
   }
   if (patch.theme === null) delete next.theme
   else if (patch.theme !== undefined) {
-    const { selections, css, highlights } = patch.theme
-    const theme = { ...current.theme }
+    const { selections, css, highlights, ...slots } = patch.theme
+    const theme = { ...current.theme, ...slots }
     if (selections !== undefined) theme.selections = { ...theme.selections, ...selections }
     if (css === null) {
       delete theme.css

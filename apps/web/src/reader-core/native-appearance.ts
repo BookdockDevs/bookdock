@@ -4,7 +4,7 @@ import type { InstanceThemeLibraryRes, ReaderBookDisplaySettings } from '@bookdo
 import { READING_PROFILE_DEFAULTS, parseReadingConfig, pickReadingPresetSnapshot } from '@/features/reader/lib/reading-profiles'
 import { mergeBookSettings } from '@/features/reader/lib/view-settings'
 import { FONT_OPTIONS, isRetiredLatinFont } from '@/features/reader/types'
-import { resolveAppearance, themeApplication, toggleAppearanceHighlight, type GlobalAppearanceState } from '@/features/reading-theme/appearance'
+import { appearanceLayers, readSlotOverrides, resolveAppearance, slotPatch, themeSlotPatch, toggleAppearanceHighlight, type GlobalAppearanceState } from '@/features/reading-theme/appearance'
 import { INITIAL_THEME_LIBRARY, findThemeCombination, materializeTheme, mergeInstanceThemeLibrary, readThemeLibrary, type ThemeDefinitionCards } from '@/features/reading-theme/theme-library'
 import { readingThemeSlot } from '@/lib/reading-theme'
 
@@ -61,7 +61,7 @@ export function resolveNativeReadingTheme(
   }))
   const cssCards = library.css.map(({ id, name }) => ({ id, name }))
   const highlightCards = library.highlights.map(({ id, name }) => ({ id, name }))
-  const cssMode = book?.theme?.css?.mode ?? appearance.cssMode
+  const cssMode = appearanceLayers(appearance, book?.theme, slot).css.mode
   const themePatch = pickTheme
     ? buildNativeAppearancePatch(library, appearance, book, resolved, slot, { kind: 'theme', id: pickTheme }, forBook)
     : undefined
@@ -118,23 +118,16 @@ function buildNativeAppearancePatch(
     const selection = findThemeCombination(library, action.id)
     if (!selection) return undefined
     if (forBook) {
-      const cssMode = book?.theme?.css?.mode ?? appearance.cssMode
-      const changes = themeApplication(selection, resolved, cssMode === 'follow',
-        book?.theme?.highlights ?? { adds: [], removes: [] }, appearance.highlightRemoves)
       const updated = mergeReaderBookGroups(book ?? {}, { theme: {
         selections: { [slot]: { themeId: selection.id, paletteId: selection.cards.paletteId ? null : resolved.effectivePaletteId } },
-        ...changes,
+        ...themeSlotPatch(selection, resolved, appearance, book?.theme ?? {}, slot),
       } })
       return { ...updated.theme }
     }
-    const changes = themeApplication(selection, resolved, appearance.cssMode === 'follow', {
-      adds: appearance.highlightAdds, removes: appearance.highlightRemoves,
-    })
     return {
       [slot === 'dark' ? 'darkReadingThemeId' : 'lightReadingThemeId']: selection.id,
       [slot === 'dark' ? 'darkPaletteId' : 'lightPaletteId']: selection.cards.paletteId ? null : resolved.effectivePaletteId,
-      highlightAdds: changes.highlights?.adds ?? [], highlightRemoves: changes.highlights?.removes ?? [],
-      ...(changes.css ? { appearanceCssMode: changes.css.mode, appearanceCssId: changes.css.cssId ?? null } : {}),
+      ...themeSlotPatch(selection, resolved, appearance, undefined, slot),
     }
   }
   if (action.kind === 'palette') {
@@ -142,7 +135,7 @@ function buildNativeAppearancePatch(
     if (forBook) {
       const existingSlot = book?.theme?.selections?.[slot]
       const updated = mergeReaderBookGroups(book ?? {}, {
-        theme: { selections: { [slot]: { themeId: existingSlot?.themeId ?? null, paletteId: action.id } } },
+        theme: { selections: { [slot]: { themeId: null, ...existingSlot, paletteId: action.id } } },
       })
       return { ...updated.theme }
     }
@@ -153,19 +146,19 @@ function buildNativeAppearancePatch(
     if (action.mode === 'card' && (!cssId || !library.css.some(card => card.id === cssId))) return undefined
     if (forBook) {
       const css = action.mode === 'card' ? { mode: 'card' as const, cssId } : { mode: action.mode }
-      const updated = mergeReaderBookGroups(book ?? {}, { theme: { css } })
+      const updated = mergeReaderBookGroups(book ?? {}, { theme: slotPatch(slot, { css }) })
       return { ...updated.theme }
     }
-    return { appearanceCssMode: action.mode, appearanceCssId: cssId }
+    return slotPatch(slot, { css: action.mode === 'card' ? { mode: action.mode, cssId } : { mode: action.mode } })
   }
   if (!library.highlights.some(rule => rule.id === action.id)) return undefined
   const highlights = toggleAppearanceHighlight(library, appearance, forBook ? (book?.theme ?? {}) : undefined, slot, action.id)
   if (!highlights) return undefined
   if (forBook) {
-    const updated = mergeReaderBookGroups(book ?? {}, { theme: { highlights } })
+    const updated = mergeReaderBookGroups(book ?? {}, { theme: slotPatch(slot, { highlights }) })
     return { ...updated.theme }
   }
-  return { highlightAdds: highlights.adds, highlightRemoves: highlights.removes }
+  return slotPatch(slot, { highlights })
 }
 
 interface ParsedNativeThemeInput {
@@ -287,6 +280,7 @@ function getParsedNativeThemeInput(input: NativeReadingThemeInput | undefined): 
     darkReadingThemeId: stringOrNull(global.darkReadingThemeId) ?? 'night',
     lightPaletteId: stringOrNull(global.lightPaletteId),
     darkPaletteId: stringOrNull(global.darkPaletteId),
+    ...readSlotOverrides(global),
     cssMode: global.appearanceCssMode === 'off' || global.appearanceCssMode === 'card' ? global.appearanceCssMode : 'follow',
     cssId: stringOrNull(global.appearanceCssId),
     highlightAdds: strings(global.highlightAdds),

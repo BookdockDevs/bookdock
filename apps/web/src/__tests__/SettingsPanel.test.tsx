@@ -339,6 +339,17 @@ describe('SettingsPanel', () => {
     const card = (name: string) => screen.getByRole('button', { name, exact: true })
     const palettes = within(screen.getByRole('region', { name: '配色' }))
 
+    act(() => useUiStore.setState({ readingThemeMode: 'system', systemTheme: 'light' }))
+    fireEvent.click(card('章标题'))
+    fireEvent.click(card('括号'))
+    act(() => useUiStore.setState({ systemTheme: 'dark' }))
+    for (const name of ['章标题', '括号']) expect(card(name)).toHaveAttribute('aria-pressed', 'false')
+    act(() => useUiStore.setState({ systemTheme: 'light' }))
+    for (const name of ['章标题', '括号']) {
+      expect(card(name)).toHaveAttribute('aria-pressed', 'true')
+      fireEvent.click(card(name))
+    }
+
     // A matching theme is highlighted without writing a different global theme.
     const savedThemeId = useUiStore.getState().lightReadingThemeId
     fireEvent.click(palettes.getByRole('button', { name: '米黄' }))
@@ -350,17 +361,17 @@ describe('SettingsPanel', () => {
     fireEvent.click(card('古籍'))
     expect(useUiStore.getState().lightReadingThemeId).toBe('t1')
     expect(useUiStore.getState().lightPaletteId).toBeNull()
-    expect(useUiStore.getState().appearanceCssMode).toBe('follow')
+    expect(useUiStore.getState().lightCss?.mode).toBe('follow')
     for (const name of ['古籍', '纸色', '章标题', '对白', '书名']) expect(card(name)).toHaveAttribute('aria-pressed', 'true')
 
     // A CSS-less theme retains the effective stylesheet. Clicking its CSS
     // card again turns it off.
     fireEvent.click(card('古籍无 CSS'))
-    expect(useUiStore.getState()).toMatchObject({ appearanceCssMode: 'card', appearanceCssId: 'c1' })
+    expect(useUiStore.getState()).toMatchObject({ lightCss: { mode: 'card', cssId: 'c1' } })
     expect(card('古籍无 CSS')).toHaveAttribute('aria-pressed', 'true')
     expect(card('章标题')).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(card('章标题'))
-    expect(useUiStore.getState().appearanceCssMode).toBe('off')
+    expect(useUiStore.getState().lightCss?.mode).toBe('off')
     expect(card('古籍无 CSS')).toHaveAttribute('aria-pressed', 'true')
 
     // Extra highlight rules keep the theme selected; disabling a theme rule
@@ -371,10 +382,10 @@ describe('SettingsPanel', () => {
     fireEvent.click(card('对白'))
     expect(card('古籍无 CSS')).toHaveAttribute('aria-pressed', 'false')
     expect(card('书名')).toHaveAttribute('aria-pressed', 'true')
-    expect(useUiStore.getState().highlightRemoves).toEqual(['r1'])
+    expect(useUiStore.getState().lightHighlights?.removes).toEqual(['r1'])
     fireEvent.click(card('对白'))
     expect(card('古籍无 CSS')).toHaveAttribute('aria-pressed', 'true')
-    expect(useUiStore.getState().highlightRemoves).toEqual([])
+    expect(useUiStore.getState().lightHighlights?.removes).toEqual([])
 
     // A highlight-only theme applies its rules while palette and CSS continue
     // (7 themes exceed the collapsed row: expand first)
@@ -388,7 +399,9 @@ describe('SettingsPanel', () => {
     const after = parseReadingConfig(useUiStore.getState().readingConfig)
     expect(after?.global.lightReadingThemeId).toBe('rulesOnly')
     expect(after?.global.lightPaletteId).toBe('ink')
-    expect(after?.global.highlightAdds).toEqual(['r3', 'r1'])
+    expect(after?.global.lightHighlights).toMatchObject({ adds: ['r3', 'r1'] })
+    expect(after?.global.darkHighlights).toBeNull()
+    expect(after?.global.darkCss).toBeNull()
     expect(after?.presets).toHaveLength(0)
   })
 
@@ -465,6 +478,7 @@ describe('SettingsPanel', () => {
       darkReadingThemeId: 'night',
       lightPaletteId: null,
       darkPaletteId: null,
+      lightCss: null, darkCss: null, lightHighlights: null, darkHighlights: null,
       appearanceCssMode: 'follow',
       appearanceCssId: null,
       highlightAdds: [],

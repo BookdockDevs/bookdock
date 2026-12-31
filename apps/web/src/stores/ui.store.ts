@@ -19,7 +19,7 @@ import {
   type ReadingTone,
   type SystemTheme,
 } from '../lib/reading-theme'
-import { paletteColorsOf, resolveAppearance, themeApplication, type GlobalAppearanceState } from '../features/reading-theme/appearance'
+import { paletteColorsOf, readSlotOverrides, resolveAppearance, slotPatch, themeSlotPatch, type GlobalAppearanceState } from '../features/reading-theme/appearance'
 import { isDark } from '../lib/color'
 import {
   CONFIG_STORAGE_KEY,
@@ -121,6 +121,10 @@ interface UiState {
   /** Global appearance layers; per-slot palette null = follow the theme's own. */
   lightPaletteId: string | null
   darkPaletteId: string | null
+  lightCss: GlobalAppearanceState['lightCss'] | null
+  darkCss: GlobalAppearanceState['darkCss'] | null
+  lightHighlights: GlobalAppearanceState['lightHighlights'] | null
+  darkHighlights: GlobalAppearanceState['darkHighlights'] | null
   appearanceCssMode: 'follow' | 'off' | 'card'
   appearanceCssId: string | null
   highlightAdds: string[]
@@ -461,6 +465,7 @@ export function selectGlobalAppearanceState(state: UiState): GlobalAppearanceSta
     darkReadingThemeId: state.darkReadingThemeId,
     lightPaletteId: state.lightPaletteId,
     darkPaletteId: state.darkPaletteId,
+    ...readSlotOverrides(state),
     cssMode: state.appearanceCssMode,
     cssId: state.appearanceCssId,
     highlightAdds: state.highlightAdds,
@@ -680,6 +685,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   darkReadingThemeId: READING_PROFILE_DEFAULTS.darkReadingThemeId,
   lightPaletteId: READING_PROFILE_DEFAULTS.lightPaletteId,
   darkPaletteId: READING_PROFILE_DEFAULTS.darkPaletteId,
+  lightCss: null, darkCss: null, lightHighlights: null, darkHighlights: null,
   appearanceCssMode: READING_PROFILE_DEFAULTS.appearanceCssMode,
   appearanceCssId: READING_PROFILE_DEFAULTS.appearanceCssId,
   highlightAdds: [],
@@ -1113,30 +1119,22 @@ export const useUiStore = create<UiState>((set, get) => ({
     const theme = findThemeCombination(state.themeLibrary, themeId)
     if (!theme) return
     const slot = slotOverride ?? readingThemeSlot(state.readingThemeMode, state.systemTheme)
-    const resolved = resolveAppearance(state.themeLibrary, selectGlobalAppearanceState(state), undefined, slot)
-    const changes = themeApplication(theme, resolved, state.appearanceCssMode === 'follow', {
-      adds: state.highlightAdds, removes: state.highlightRemoves,
-    })
+    const global = selectGlobalAppearanceState(state)
+    const resolved = resolveAppearance(state.themeLibrary, global, undefined, slot)
     state.setReadingThemeId(themeId, slot)
-    const patch: Partial<UiState> = {
+    set({
       [slot === 'dark' ? 'darkPaletteId' : 'lightPaletteId']: theme.cards.paletteId ? null : resolved.effectivePaletteId,
-      highlightAdds: changes.highlights?.adds ?? [],
-      highlightRemoves: changes.highlights?.removes ?? [],
-    }
-    if (changes.css) {
-      patch.appearanceCssMode = changes.css.mode
-      patch.appearanceCssId = changes.css.cssId ?? null
-    }
-    set(patch)
+      ...themeSlotPatch(theme, resolved, global, undefined, slot),
+    })
   },
   setGlobalSlotPalette: (slot, paletteId) => {
     set(slot === 'dark' ? { darkPaletteId: paletteId } : { lightPaletteId: paletteId })
   },
   setGlobalAppearanceCss: (mode, cssId = null) => {
-    set({ appearanceCssMode: mode, appearanceCssId: mode === 'card' ? cssId : null })
+    set(slotPatch(selectReadingThemeSlot(get()), { css: mode === 'card' ? { mode, cssId } : { mode } }))
   },
   setGlobalHighlightLayers: (layers) => {
-    set({ highlightAdds: layers.adds, highlightRemoves: layers.removes })
+    set(slotPatch(selectReadingThemeSlot(get()), { highlights: layers }))
   },
   deleteCustomTheme: (id) => {
     const library = get().themeLibrary
@@ -1451,6 +1449,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       fontOrder: [],
       lightPaletteId: null,
       darkPaletteId: null,
+      lightCss: null, darkCss: null, lightHighlights: null, darkHighlights: null,
       appearanceCssMode: 'follow',
       appearanceCssId: null,
       highlightAdds: [],

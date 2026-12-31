@@ -4,6 +4,13 @@ import { applyReaderBookSettingsPatch, mergeReaderBookGroups, migrateLegacyReade
 import type { ReaderBookSettings } from './contract'
 import { readerBookSettingsPatchSchema } from './schema'
 
+it('merges slot edits without overwriting shared defaults or the opposite slot', () => {
+  const theme = { css: { mode: 'off' as const }, darkHighlights: { adds: ['night'], removes: [] } }
+  const changes = { lightCss: { mode: 'follow' }, lightHighlights: { adds: [], removes: ['day'] } }
+  const patch = readerBookSettingsPatchSchema.parse({ theme: changes })
+  expect(applyReaderBookSettingsPatch({ theme }, patch)).toEqual({ theme: { ...theme, ...changes } })
+})
+
 describe('migrateLegacyReaderBookSettings', () => {
   it('folds the legacy 13-key viewSettings diff into the three visible groups', () => {
     const legacy: ReaderBookSettings = {

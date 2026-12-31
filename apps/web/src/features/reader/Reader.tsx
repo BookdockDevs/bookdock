@@ -88,7 +88,7 @@ import { ImageViewer } from './components/ImageViewer'
 import { BOOKMARK_CONTEXT_MAX_LENGTH, mergeReaderBookGroups, migrateLegacyReaderBookSettings, readerBookThemeSettingsSchema, resolveClientPresetBinding, type ReaderBookGroupsPatch } from '@bookdock/shared'
 import { readingThemeSelectionStateSchema } from '@bookdock/shared'
 import { findThemeCombination, materializeTheme } from '@/features/reading-theme/theme-library'
-import { resolveAppearance, themeApplication, toggleAppearanceHighlight } from '@/features/reading-theme/appearance'
+import { resolveAppearance, slotPatch, themeSlotPatch, toggleAppearanceHighlight } from '@/features/reading-theme/appearance'
 import type { ReaderBookSettings, ReaderBookThemeSettings } from '@bookdock/shared'
 import type { BookDetailRes, ClientLibraryBookView, ClientLibraryDetailView, ClientLibraryListView, ClientPreferenceOwner, HighlightRuleDef, ReadingProgressRes, ReadingProgressUpdateReq } from '@bookdock/shared'
 
@@ -826,12 +826,9 @@ export default function Reader() {
     const theme = findThemeCombination(themeLibrary, themeId)
     if (!theme) return
     if (activeGroups.current.theme) {
-      const cssMode = bookThemeGroup?.css?.mode ?? globalAppearanceState.cssMode
-      const changes = themeApplication(theme, appearance, cssMode === 'follow' || bookThemeGroup?.selections?.[slot]?.legacyCards?.cssId !== undefined,
-        bookThemeGroup?.highlights ?? { adds: [], removes: [] }, globalAppearanceState.highlightRemoves)
       patchBookTheme({
         selections: { [slot]: { themeId, paletteId: theme.cards.paletteId ? null : appearance.effectivePaletteId } },
-        ...changes,
+        ...themeSlotPatch(theme, appearance, globalAppearanceState, bookThemeGroup ?? {}, slot),
       })
     } else {
       useUiStore.getState().setGlobalReadingTheme(themeId, slot)
@@ -849,17 +846,17 @@ export default function Reader() {
 
   const setCssOverride = useCallback((mode: 'off' | 'card', cssId?: string | null) => {
     if (activeGroups.current.theme) {
-      patchBookTheme({ css: mode === 'card' ? { mode, cssId: cssId ?? null } : { mode } })
+      patchBookTheme(slotPatch(themeSlot, { css: mode === 'card' ? { mode, cssId: cssId ?? null } : { mode } }))
     } else {
       useUiStore.getState().setGlobalAppearanceCss(mode, cssId)
     }
-  }, [patchBookTheme])
+  }, [patchBookTheme, themeSlot])
 
   const toggleHighlight = useCallback((ruleId: string) => {
     const bookTheme = activeGroups.current.theme
     const layers = toggleAppearanceHighlight(themeLibrary, globalAppearanceState, bookTheme, themeSlot, ruleId)
     if (!layers) return
-    if (bookTheme) patchBookTheme({ highlights: layers })
+    if (bookTheme) patchBookTheme(slotPatch(themeSlot, { highlights: layers }))
     else useUiStore.getState().setGlobalHighlightLayers(layers)
   }, [themeLibrary, globalAppearanceState, themeSlot, patchBookTheme])
 

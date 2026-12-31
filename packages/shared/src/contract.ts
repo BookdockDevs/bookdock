@@ -1628,12 +1628,12 @@ export interface ReaderBookSlotTheme {
   legacyCards?: { cssId?: string | null; highlightIds: string[] }
 }
 
-/**
- * Per-book appearance layer. `selections` are slot-scoped (theme chip +
- * palette); `css` and `highlights` are shared across day/night. Absent parts
- * inherit the global appearance.
- */
+/** Slot fields override their legacy shared defaults independently. */
 export interface ReaderBookThemeSettings {
+  lightCss?: ReaderBookThemeSettings['css']
+  darkCss?: ReaderBookThemeSettings['css']
+  lightHighlights?: ReaderBookThemeSettings['highlights']
+  darkHighlights?: ReaderBookThemeSettings['highlights']
   selections?: {
     light?: ReaderBookSlotTheme
     dark?: ReaderBookSlotTheme

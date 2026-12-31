@@ -243,10 +243,10 @@ describe('native appearance', () => {
   it('applies themes to the current slot while preserving the local mode and independent book slots', () => {
     const source = { readingConfig, customThemes: personal, instanceThemes: instance }
     expect(resolveNativeReadingTheme(source, true, 'evening').themePatch).toEqual(expect.objectContaining({
-      darkReadingThemeId: 'evening', darkPaletteId: null, appearanceCssMode: 'follow',
+      darkReadingThemeId: 'evening', darkPaletteId: null, darkCss: { mode: 'follow' },
     }))
     expect(resolveNativeReadingTheme(source, false, 'evening', true).themePatch).toEqual(expect.objectContaining({
-      selections: { light: { themeId: 'evening', paletteId: null } }, css: { mode: 'follow' },
+      selections: { light: { themeId: 'evening', paletteId: null } }, lightCss: { mode: 'follow' },
     }))
     const forced = resolveNativeReadingTheme({ ...source, deviceConfig: JSON.stringify({
       global: { readingThemeMode: 'light', lightReadingThemeId: 'day' },
@@ -274,17 +274,36 @@ describe('native appearance', () => {
       selections: { dark: { themeId: null, paletteId: 'instance' } },
     })
     expect(resolveNativeAppearancePatch(source, false, { kind: 'css', mode: 'card', id: 'ink' })).toEqual({
-      appearanceCssMode: 'card', appearanceCssId: 'ink',
+      lightCss: { mode: 'card', cssId: 'ink' },
     })
     expect(resolveNativeAppearancePatch(source, false, { kind: 'css', mode: 'off' }, true)).toEqual({
-      css: { mode: 'off' },
+      lightCss: { mode: 'off' },
     })
     expect(resolveNativeAppearancePatch(source, false, { kind: 'highlight', id: 'match' })).toEqual({
-      highlightAdds: ['match'], highlightRemoves: [],
+      lightHighlights: { adds: ['match'], removes: [] },
     })
     expect(resolveNativeAppearancePatch(source, false, { kind: 'highlight', id: 'match' }, true)).toEqual({
-      highlights: { adds: ['match'], removes: [] },
+      lightHighlights: { adds: ['match'], removes: [] },
     })
+  })
+
+  it.each([false, true])('isolates edits across automatic switches with legacy defaults (book=%s)', (forBook) => {
+    const source = { instanceThemes: instance, deviceConfig: '{}', bookSettings: '{}' }
+    const global = forBook ? {} : { appearanceCssMode: 'card', appearanceCssId: 'ink', highlightAdds: ['match'] }
+    const theme = forBook ? { css: { mode: 'card', cssId: 'ink' }, highlights: { adds: ['match'], removes: [] } } : undefined
+    source.deviceConfig = JSON.stringify({ global })
+    source.bookSettings = JSON.stringify({ theme })
+    const enabled = { effectiveCssId: 'ink', effectiveHighlightIds: ['match'] }
+    const disabled = { effectiveCssId: null, effectiveHighlightIds: [] }
+    expect(resolveNativeReadingTheme(source, true)).toMatchObject(enabled)
+    for (const action of [{ kind: 'css', mode: 'off' }, { kind: 'highlight', id: 'match' }] as const) {
+      const patch = resolveNativeAppearancePatch(source, true, action, forBook)
+      if (forBook) source.bookSettings = JSON.stringify({ theme: patch })
+      else source.deviceConfig = JSON.stringify({ global: { ...JSON.parse(source.deviceConfig).global, ...patch } })
+    }
+    expect(resolveNativeReadingTheme(source, true)).toMatchObject(disabled)
+    expect(resolveNativeReadingTheme(source, false)).toMatchObject(enabled)
+    expect(resolveNativeReadingTheme(source, true)).toMatchObject(disabled)
   })
 
   it('reuses cached parsed input across systemDark flips and invalidates when input changes', () => {

@@ -29,11 +29,11 @@ function configWith(preset: ReadingPreset): ReadingConfig {
 
 describe('reading profiles', () => {
   it('covers every reading-menu setting', () => {
-    expect(READING_PROFILE_KEYS).toHaveLength(55)
+    expect(READING_PROFILE_KEYS).toHaveLength(59)
     expect(READING_PROFILE_KEYS).toContain('cleanReading')
     expect(READING_PROFILE_KEYS).toContain('readingThemeMode')
     // Appearance layers are global-only keys: presets never capture them
-    for (const key of ['lightPaletteId', 'darkPaletteId', 'appearanceCssMode', 'appearanceCssId', 'highlightAdds', 'highlightRemoves']) {
+    for (const key of ['lightPaletteId', 'darkPaletteId', 'lightCss', 'darkCss', 'lightHighlights', 'darkHighlights', 'appearanceCssMode', 'appearanceCssId', 'highlightAdds', 'highlightRemoves']) {
       expect(READING_PROFILE_KEYS).toContain(key)
       expect(pickReadingPresetSnapshot(snapshot({ [key]: 'x' } as never))).not.toHaveProperty(key)
     }

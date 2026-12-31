@@ -1162,25 +1162,26 @@ export const readerBookSlotThemeSchema = z.object({
   legacyCards: readingThemeCardsSchema.pick({ cssId: true, highlightIds: true }).partial({ cssId: true }).optional(),
 })
 
-/**
- * Per-book appearance layer. `selections` are slot-scoped (theme chip + palette);
- * `css` and `highlights` are shared across day/night. css absent = inherit the
- * global mode; highlights absent = inherit the global list untouched.
- */
+const appearanceCssSchema = z.object({
+  mode: z.enum(['follow', 'off', 'card']),
+  cssId: z.string().max(100).nullable().optional(),
+})
+const appearanceHighlightsSchema = z.object({
+  adds: z.array(z.string().max(100)),
+  removes: z.array(z.string().max(100)),
+})
+
 export const readerBookThemeSettingsSchema = z.object({
   selections: z.object({
     light: readerBookSlotThemeSchema.optional(),
     dark: readerBookSlotThemeSchema.optional(),
   }).optional(),
-  css: z.object({
-    mode: z.enum(['follow', 'off', 'card']),
-    cssId: z.string().max(100).nullable().optional(),
-  }).optional(),
-  highlights: z.object({
-    // Saved choices span both tones and are uncapped, like every rule list.
-    adds: z.array(z.string().max(100)),
-    removes: z.array(z.string().max(100)),
-  }).optional(),
+  lightCss: appearanceCssSchema.optional(),
+  darkCss: appearanceCssSchema.optional(),
+  lightHighlights: appearanceHighlightsSchema.optional(),
+  darkHighlights: appearanceHighlightsSchema.optional(),
+  css: appearanceCssSchema.optional(),
+  highlights: appearanceHighlightsSchema.optional(),
 })
 
 export const readerBookSettingsSchema = z.object({

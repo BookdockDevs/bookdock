@@ -1,13 +1,42 @@
 import type { ReaderBookGroupsPatch, ReaderBookThemeSettings } from '@bookdock/shared'
-import { mergeReaderBookGroups } from '@bookdock/shared'
+import { mergeReaderBookGroups, readerBookThemeSettingsSchema } from '@bookdock/shared'
 
 import type { BaseThemeColors, ReadingThemeSlot } from '@/lib/reading-theme'
 import { PRESET_READING_THEMES } from '@/lib/reading-theme'
 
 import { findThemeCombination, resolveDefaultThemeChoice, upsertThemeCard, type ReadingThemeLibrary, type SavedReadingTheme } from './theme-library'
 
+type SlotOverrides = Pick<ReaderBookThemeSettings, 'lightCss' | 'darkCss' | 'lightHighlights' | 'darkHighlights'>
+type Layers = Pick<ReaderBookThemeSettings, 'css' | 'highlights'>
+
+export function readSlotOverrides(raw: Partial<Record<keyof SlotOverrides, unknown>>): SlotOverrides {
+  const shape = readerBookThemeSettingsSchema.shape
+  return {
+    lightCss: shape.lightCss.safeParse(raw.lightCss ?? undefined).data,
+    darkCss: shape.darkCss.safeParse(raw.darkCss ?? undefined).data,
+    lightHighlights: shape.lightHighlights.safeParse(raw.lightHighlights ?? undefined).data,
+    darkHighlights: shape.darkHighlights.safeParse(raw.darkHighlights ?? undefined).data,
+  }
+}
+
+export function slotPatch(slot: ReadingThemeSlot, { css, highlights }: Layers): SlotOverrides {
+  const patch: SlotOverrides = {}
+  if (css) patch[`${slot}Css`] = css
+  if (highlights) patch[`${slot}Highlights`] = highlights
+  return patch
+}
+
+export function appearanceLayers(global: GlobalAppearanceState, book: ReaderBookThemeSettings | undefined, slot: ReadingThemeSlot) {
+  const bookCss = book?.[`${slot}Css`] ?? book?.css
+  const css = bookCss ?? global[`${slot}Css`] ?? { mode: global.cssMode, cssId: global.cssId }
+  const highlights = global[`${slot}Highlights`] ?? { adds: global.highlightAdds, removes: global.highlightRemoves }
+  const bookHighlights = book?.[`${slot}Highlights`] ?? book?.highlights
+  const legacyCss = bookCss ? undefined : book?.selections?.[slot]?.legacyCards?.cssId
+  return { css, legacyCss, highlights, bookHighlights }
+}
+
 /** Global appearance layers (readingConfig.global; independent of presets). */
-export interface GlobalAppearanceState {
+export interface GlobalAppearanceState extends SlotOverrides {
   lightReadingThemeId: string
   darkReadingThemeId: string
   lightPaletteId: string | null
@@ -89,8 +118,8 @@ export function toggleAppearanceHighlight(
   id: string,
 ): NonNullable<ReaderBookThemeSettings['highlights']> | null {
   const current = resolveAppearance(library, global, book, slot)
-  const adds = book ? book.highlights?.adds ?? [] : global.highlightAdds
-  const removes = book ? book.highlights?.removes ?? [] : global.highlightRemoves
+  const { highlights, bookHighlights } = appearanceLayers(global, book, slot)
+  const { adds, removes } = book ? bookHighlights ?? { adds: [], removes: [] } : highlights
   if (current.highlightIds.includes(id)) {
     return { adds: adds.filter((rule) => rule !== id), removes: [...new Set([...removes, id])] }
   }
@@ -116,6 +145,19 @@ export function themeApplication(
       removes: ownHighlights.removes.filter((id) => !required.has(id)),
     },
   }
+}
+
+export function themeSlotPatch(
+  theme: SavedReadingTheme,
+  current: ResolvedAppearance,
+  global: GlobalAppearanceState,
+  book: ReaderBookThemeSettings | undefined,
+  slot: ReadingThemeSlot,
+): SlotOverrides {
+  const { css, legacyCss, highlights, bookHighlights } = appearanceLayers(global, book, slot)
+  const own = book ? bookHighlights ?? { adds: [], removes: [] } : highlights
+  return slotPatch(slot, themeApplication(theme, current, css.mode === 'follow' || legacyCss !== undefined,
+    own, book ? highlights.removes : []))
 }
 
 /** Whether `candidate` is shown as selected for the resolved state. */
@@ -159,26 +201,20 @@ export function trialAppearanceAfterTheme(
   const trialLibrary = { ...library, themes: upsertThemeCard(library.themes, theme) }
   if (book) {
     const resolved = resolveAppearance(trialLibrary, global, book, slot)
-    const cssMode = book.css?.mode ?? global.cssMode
-    const followsThemeCss = cssMode === 'follow' || book.selections?.[slot]?.legacyCards?.cssId !== undefined
-    const changes = themeApplication(theme, resolved, followsThemeCss, book.highlights ?? { adds: [], removes: [] }, global.highlightRemoves)
     const patch: ReaderBookGroupsPatch['theme'] = {
       selections: { [slot]: { themeId: theme.id, paletteId: theme.cards.paletteId ? null : resolved.effectivePaletteId } },
-      ...changes,
+      ...themeSlotPatch(theme, resolved, global, book, slot),
     }
     const nextBook = mergeReaderBookGroups({ theme: book }, { theme: patch }).theme
     return resolveAppearance(trialLibrary, global, nextBook, slot)
   }
   const resolved = resolveAppearance(trialLibrary, global, undefined, slot)
-  const changes = themeApplication(theme, resolved, global.cssMode === 'follow', { adds: global.highlightAdds, removes: global.highlightRemoves })
   const nextGlobal: GlobalAppearanceState = {
     ...global,
     ...(slot === 'dark'
       ? { darkReadingThemeId: theme.id, darkPaletteId: theme.cards.paletteId ? null : resolved.effectivePaletteId }
       : { lightReadingThemeId: theme.id, lightPaletteId: theme.cards.paletteId ? null : resolved.effectivePaletteId }),
-    ...(changes.css ? { cssMode: changes.css.mode, cssId: changes.css.cssId ?? null } : {}),
-    highlightAdds: changes.highlights?.adds ?? [],
-    highlightRemoves: changes.highlights?.removes ?? [],
+    ...themeSlotPatch(theme, resolved, global, undefined, slot),
   }
   return resolveAppearance(trialLibrary, nextGlobal, undefined, slot)
 }
@@ -218,20 +254,18 @@ export function resolveAppearance(
   const effectivePaletteId = paletteId ?? slotFallbackPaletteId(slot)
 
   const themeCssId = candidate?.cards.cssId ?? null
-  const css = book?.css
-  const cssChoice = css
-    ? (css.mode === 'card' ? css.cssId ?? null : css.mode === 'follow' ? themeCssId : null)
-    : bookSlot?.legacyCards?.cssId !== undefined ? bookSlot.legacyCards.cssId
-      : (global.cssMode === 'card' ? global.cssId : global.cssMode === 'follow' ? themeCssId : null)
+  const { css, legacyCss, highlights, bookHighlights } = appearanceLayers(global, book, slot)
+  const cssChoice = legacyCss !== undefined ? legacyCss
+    : css.mode === 'card' ? css.cssId : css.mode === 'follow' ? themeCssId : null
 
   const cssId = cssChoice && library.css.some((item) => item.id === cssChoice) ? cssChoice : null
   const base = bookSlot?.legacyCards?.highlightIds ?? candidate?.cards.highlightIds ?? []
   const rules = new Set(library.highlights.map((rule) => rule.id))
   const highlightIds = applyHighlightLayers(
     base.filter((id) => rules.has(id)),
-    global.highlightRemoves,
-    global.highlightAdds.filter((id) => rules.has(id)),
-    book?.highlights && { ...book.highlights, adds: book.highlights.adds.filter((id) => rules.has(id)) },
+    highlights.removes,
+    highlights.adds.filter((id) => rules.has(id)),
+    bookHighlights && { ...bookHighlights, adds: bookHighlights.adds.filter((id) => rules.has(id)) },
   )
 
   let selectedThemeId: string | null = candidateThemeId
