@@ -14,6 +14,7 @@
 - The reader keeps your view steady when synced progress points to text already on screen or arrives after you have continued reading.
 - Full-text search no longer repeats the keyboard search prompt in the header when there are no results yet.
 - Selecting a full-text search match now checks the target location before moving the page, reports a failure without jumping to the start of the chapter when it cannot be matched, and handles fixed-layout EPUB pages without false errors.
+- Fixed continuous scroll keeping disconnected chapters after jumping to another chapter, which could scroll into a previously loaded chapter or skip intermediate chapters, and ensured preloading resumes for the new chapter.
 
 ### 中文
 
@@ -27,6 +28,7 @@
 - 同步多端阅读进度时，如果目标正文已在屏幕内，或你已继续滚动或翻页，阅读器会保留当前位置。
 - 全书搜索尚无结果时，不再在顶栏和空态区域重复显示「按键盘搜索键开始搜索」。
 - 点击全书搜索结果时，流式书籍会先校验目标位置再跳转，无法匹配时保留当前位置并提示失败；固定版式 EPUB 也会按页正常跳转而不再误报失败。
+- 修复滚动模式下跳转章节后仍保留不连续旧章节的问题，避免继续滚动时误入先前加载的章节或跳过中间章节，并确保新章节正常触发预加载。
 
 ## [1.0.0]
 

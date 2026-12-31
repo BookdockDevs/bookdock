@@ -7,6 +7,7 @@ All notable changes to Bookdock are documented here.
 ### Fixed
 
 - The Web reader keeps your view steady when synced progress points to text already on screen or arrives after you have continued reading.
+- Fixed continuous scroll keeping disconnected chapters after jumping to another chapter, which could scroll into a previously loaded chapter or skip intermediate chapters, and ensured preloading resumes for the new chapter.
 
 ## [0.8.20] - 2026-12-27
 
@@ -1771,6 +1772,7 @@ All notable changes to Bookdock are documented here.
 #### 修复
 
 - Web 阅读器同步多端进度时，如果目标正文已在屏幕内，或你已继续滚动或翻页，会保留当前阅读位置。
+- 修复 Web 阅读器连卷模式下跳转章节后仍保留不连续旧章节的问题，避免继续滚动时误入先前加载的章节或跳过中间章节，并确保新章节正常触发预加载。
 
 ### [0.8.20] - 2026-12-27
 

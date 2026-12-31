@@ -1779,6 +1779,7 @@ export class Paginator extends HTMLElement {
     // forcing a fresh style+layout read every frame; null when not animating.
     #bgAnimContext = null
     #filling = false // true while #fillVisibleArea is running
+    #fillGeneration = 0
     #fillPromise = null // tracks in-progress #fillVisibleArea for awaiting
     #einkPreloadTimer = null
     #einkPreload = null
@@ -2232,9 +2233,11 @@ export class Paginator extends HTMLElement {
                     if (lastIndex != null) {
                         const nextIdx = this.#adjacentIndex(1, lastIndex)
                         if (nextIdx != null && !this.#views.has(nextIdx) && this.#isSameDirection(nextIdx)) {
+                            const fillId = ++this.#fillGeneration
                             this.#filling = true
                             this.#fillPromise = this.#loadAdjacentSection(nextIdx)
                                 .finally(() => {
+                                    if (this.#fillGeneration !== fillId) return
                                     this.#filling = false
                                     this.dispatchEvent(new Event('stabilized'))
                                 })
@@ -2554,6 +2557,21 @@ export class Paginator extends HTMLElement {
         for (const [index] of this.#views) {
             if (!keepIndices.has(index)) this.#destroyView(index)
         }
+    }
+    // Keep only the linear chain of loaded views contiguous with centerIndex
+    // so continuous scrolling and edge-based preloading can never skip gaps.
+    #pruneToContiguousViews(centerIndex) {
+        const keep = new Set([centerIndex])
+        for (const dir of [-1, 1]) {
+            let current = centerIndex
+            while (true) {
+                const adjacent = this.#adjacentIndex(dir, current)
+                if (adjacent == null || !this.#views.has(adjacent)) break
+                keep.add(adjacent)
+                current = adjacent
+            }
+        }
+        this.#clearViewsExcept(keep)
     }
     // Check if a section has the same writing direction as current primary.
     // Returns true if same or unknown (not yet cached).
@@ -4196,11 +4214,12 @@ export class Paginator extends HTMLElement {
             if (document.hidden || this.noPreload || this.#filling || this.#views.size >= 2
                 || this.#adjacentIndex(1, this.#primaryIndex) !== next || !this.size
                 || Math.floor((this.#renderedViewSize - this.#renderedEnd) / this.size) >= 1) return
+            const fillId = ++this.#fillGeneration
             this.#filling = true
             const preload = { index: next }
             this.#einkPreload = preload
             this.#fillPromise = this.#loadAdjacentSection(next).finally(() => {
-                if (this.#einkPreload !== preload) return
+                if (this.#fillGeneration !== fillId || this.#einkPreload !== preload) return
                 this.#einkPreload = null
                 this.#filling = false
                 this.dispatchEvent(new Event('stabilized'))
@@ -4210,6 +4229,7 @@ export class Paginator extends HTMLElement {
     }
     async #preloadNext() {
         if (this.noPreload || this.noContinuousScroll || this.#filling) return
+        const fillId = ++this.#fillGeneration
         this.#filling = true
         try {
             const { size } = this
@@ -4219,6 +4239,7 @@ export class Paginator extends HTMLElement {
             // Load forward sections until we have enough pages ahead
             let iterations = 0
             while (this.#views.size < maxSections && iterations < maxSections) {
+                if (this.#fillGeneration !== fillId) return
                 iterations++
                 const pagesAhead = size > 0
                     ? Math.floor((this.#renderedViewSize - this.#renderedEnd) / size)
@@ -4233,6 +4254,7 @@ export class Paginator extends HTMLElement {
                 // Stop preloading at writing-mode boundaries
                 if (!this.#isSameDirection(nextIdx)) break
                 await this.#loadAdjacentSection(nextIdx)
+                if (this.#fillGeneration !== fillId) return
                 if (!this.#views.has(nextIdx)) break
             }
             // Wait a frame so ResizeObserver callbacks fire while
@@ -4240,8 +4262,10 @@ export class Paginator extends HTMLElement {
             // re-scrolling to a stale anchor position.
             await new Promise(r => requestAnimationFrame(r))
         } finally {
-            this.#filling = false
-            this.dispatchEvent(new Event('stabilized'))
+            if (this.#fillGeneration === fillId) {
+                this.#filling = false
+                this.dispatchEvent(new Event('stabilized'))
+            }
         }
     }
     #afterScroll(reason) {
@@ -4367,9 +4391,11 @@ export class Paginator extends HTMLElement {
             const prevIndex = this.#adjacentIndex(-1, firstIndex)
             if (prevIndex == null || this.#views.has(prevIndex)
                 || !this.#isSameDirection(prevIndex)) return
+            const fillId = ++this.#fillGeneration
             this.#filling = true
             try {
                 await this.#loadAdjacentSection(prevIndex)
+                if (this.#fillGeneration !== fillId) return
                 const wheelIntent = this.#backwardWheelIntent
                 this.#backwardWheelIntent = 0
                 if (this.#continuous && this.#views.has(prevIndex)
@@ -4387,8 +4413,10 @@ export class Paginator extends HTMLElement {
                 }
                 this.#lastScrollPosition = this.#renderedStart
             } finally {
-                this.#filling = false
-                this.dispatchEvent(new Event('stabilized'))
+                if (this.#fillGeneration === fillId) {
+                    this.#filling = false
+                    this.dispatchEvent(new Event('stabilized'))
+                }
             }
         }, 180)
     }
@@ -4574,21 +4602,17 @@ export class Paginator extends HTMLElement {
                     const dir = getDirection(view.document)
                     this.#directionCache.set(index, dir.vertical)
                 }
-                // A jump must open on the target's own spread: drop kept views
-                // around it, or a section-start anchor (absolute 0, which is
-                // what a fragment-less chapter jump resolves to) lands on the
-                // book start and pairs a stale section with the target, while a
-                // stale trailing view fools the forward page count and blocks
-                // contiguous preloading. Scrolled mode offsets anchors to the
-                // primary view, so only paginated mode needs this. The
-                // container is still faded and the load already succeeded, so
-                // neither flashing nor the failure path below is affected.
-                // Fractional anchors (page turns, progress restores) stay
-                // target-relative; the fill below rebuilds exactly the
-                // neighbors a short primary needs.
-                if (!this.scrolled && !this.#usesPageBuffer) {
-                    for (const [i] of this.#views) {
-                        if (i !== index) this.#destroyView(i)
+                // A jump must open on the target's own spread in paginated mode,
+                // dropping kept neighbors so a section-start anchor lands on the
+                // target. Scrolled mode keeps only the contiguous linear chain
+                // around index so old fallback or stale preloaded views can never
+                // create a gap when scrolling or preloading continues.
+                if (!this.#usesPageBuffer) {
+                    if (this.scrolled) this.#pruneToContiguousViews(index)
+                    else {
+                        for (const [i] of this.#views) {
+                            if (i !== index) this.#destroyView(i)
+                        }
                     }
                 }
                 if (this.#usesPageBuffer) this.#trimPageBuffer()
@@ -4824,6 +4848,7 @@ export class Paginator extends HTMLElement {
             this.#scheduleEinkPreload()
             return
         }
+        const fillId = ++this.#fillGeneration
         this.#filling = true
         try {
             const { size } = this
@@ -4847,6 +4872,7 @@ export class Paginator extends HTMLElement {
                     const prevIdx = this.#adjacentIndex(-1, firstIndex)
                     if (prevIdx != null && this.#isSameDirection(prevIdx)) {
                         await this.#loadAdjacentSection(prevIdx)
+                        if (this.#fillGeneration !== fillId) return
                     }
                 }
             }
@@ -4854,6 +4880,7 @@ export class Paginator extends HTMLElement {
             // Load forward sections until we have enough pages ahead
             let iterations = 0
             while (this.#views.size < maxSections && iterations < maxSections) {
+                if (this.#fillGeneration !== fillId) return
                 iterations++
                 const pagesAhead = Math.floor(
                     (this.#renderedViewSize - this.#renderedEnd) / size)
@@ -4867,15 +4894,18 @@ export class Paginator extends HTMLElement {
                 // Stop at writing-mode boundaries
                 if (!this.#isSameDirection(nextIdx)) break
                 await this.#loadAdjacentSection(nextIdx)
+                if (this.#fillGeneration !== fillId) return
                 if (!this.#views.has(nextIdx)) break
             }
             if (reanchor && !(this.pageSurfaceBackgrounds && this.#touchScrolled))
                 this.#scrollToAnchor(this.#anchor)
         } finally {
-            this.#filling = false
-            // Emit stabilized so post-layout processing (e.g. warichu)
-            // runs for newly loaded adjacent sections.
-            this.dispatchEvent(new Event('stabilized'))
+            if (this.#fillGeneration === fillId) {
+                this.#filling = false
+                // Emit stabilized so post-layout processing (e.g. warichu)
+                // runs for newly loaded adjacent sections.
+                this.dispatchEvent(new Event('stabilized'))
+            }
         }
     }
     // Trim views whose content is entirely more than 10 pages away
@@ -5011,6 +5041,9 @@ export class Paginator extends HTMLElement {
         this.#navigationController?.abort(new DOMException('Reader navigation was replaced', 'AbortError'))
         const navigationController = new AbortController()
         this.#navigationController = navigationController
+        this.#fillGeneration++
+        this.#filling = false
+        this.#fillPromise = null
         this.#clearContinuousBufferTimer()
         this.#backwardEdgePending = false
         this.#backwardWheelIntent = 0
@@ -5047,15 +5080,15 @@ export class Paginator extends HTMLElement {
                 this.#syncA11y()
                 if (this.#usesPageBuffer) this.#trimPageBuffer()
                 else if (!this.scrolled) this.#trimDistantViews()
-                // Same stale-view fix as #display below: the target may
-                // already be loaded while older or newer views surround it,
-                // and a section-start anchor (absolute 0) would then land on
-                // the book start or skip chapters instead of the target. The
-                // following prev-fill rebuilds exactly what a short primary
-                // needs, and fractional anchors stay target-relative.
-                if (!this.scrolled && !this.#usesPageBuffer) {
-                    for (const [i] of this.#views) {
-                        if (i !== index) this.#destroyView(i)
+                // Same stale-view fix as #display: paginated mode keeps only
+                // the target spread, while scrolled mode keeps only the
+                // contiguous linear chain around index.
+                if (!this.#usesPageBuffer) {
+                    if (this.scrolled) this.#pruneToContiguousViews(index)
+                    else {
+                        for (const [i] of this.#views) {
+                            if (i !== index) this.#destroyView(i)
+                        }
                     }
                 }
                 // In noContinuousScroll mode, destroy all non-primary views
@@ -5368,6 +5401,7 @@ export class Paginator extends HTMLElement {
                     this.#einkPreload = null
                     this.#navigationController?.abort(new DOMException('Background preload was replaced', 'AbortError'))
                     this.#destroyView(index)
+                    this.#fillGeneration++
                     this.#filling = false
                     this.#fillPromise = null
                 }
@@ -5514,6 +5548,9 @@ export class Paginator extends HTMLElement {
         this.#einkPreloadTimer = null
         this.#navigationController?.abort(new DOMException('Reader view was destroyed', 'AbortError'))
         this.#navigationController = null
+        this.#fillGeneration++
+        this.#filling = false
+        this.#fillPromise = null
         this.#displayGeneration++
         this.#positioningSection = false
         this.#selectionDrag.destroy()

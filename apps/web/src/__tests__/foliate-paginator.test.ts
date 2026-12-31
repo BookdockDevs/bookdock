@@ -435,6 +435,125 @@ describe('foliate paginator renderer contract', () => {
     )).toEqual([])
   })
 
+  it('prunes continuous-scroll views to the contiguous linear chain around the target section', () => {
+    const pruneBody = paginatorSource.split('    #pruneToContiguousViews(centerIndex) {')[1].split('    // Check if a section')[0]
+    const adjacentBody = paginatorSource.split('    #adjacentIndex(dir, fromIndex) {')[1].split('    get nativePageKey()')[0]
+    const prune = new Function(
+      'return function (centerIndex) {' + pruneBody.slice(0, pruneBody.lastIndexOf('}')).replaceAll('this.#', 'this.') + '}',
+    )() as (centerIndex: number) => void
+    const adjacentIndex = new Function(
+      'return function (dir, fromIndex) {' + adjacentBody.slice(0, adjacentBody.lastIndexOf('}')).replaceAll('this.#', 'this.') + '}',
+    )() as (dir: number, fromIndex?: number) => number | undefined
+
+    const createState = (sections: Array<{ linear?: string }>, loaded: number[], center: number) => {
+      const views = new Map(loaded.map(i => [i, {}]))
+      const state = {
+        sections,
+        views,
+        primaryIndex: center,
+        canGoToIndex(index: number) { return index >= 0 && index <= sections.length - 1 },
+        adjacentIndex,
+        destroyView(index: number) { views.delete(index) },
+        clearViewsExcept(keep: Set<number>) {
+          for (const [index] of views) {
+            if (!keep.has(index)) views.delete(index)
+          }
+        },
+      }
+      prune.call(state, center)
+      return [...views.keys()].sort((a, b) => a - b)
+    }
+
+    const linearSections = Array.from({ length: 7 }, () => ({}))
+    // Backward jump from ch. 4 to ch. 1 drops stale fallback ch. 4
+    expect(createState(linearSections, [1, 4], 1)).toEqual([1])
+    // Forward jump from ch. 1 (with 2, 3 loaded) to ch. 5 drops disconnected 1 and 3
+    expect(createState(linearSections, [1, 3, 5], 5)).toEqual([5])
+    // Cached jump to ch. 3 with stale surrounding gaps drops both disconnected views
+    expect(createState(linearSections, [1, 3, 5], 3)).toEqual([3])
+    // Adjacent jump from ch. 1 (with 2, 3 loaded) to ch. 4 keeps the contiguous chain
+    expect(createState(linearSections, [1, 2, 3, 4], 4)).toEqual([1, 2, 3, 4])
+
+    // Non-linear spine items are skipped by #adjacentIndex without creating a false break
+    const withNonLinear = [{}, {}, { linear: 'no' }, {}, {}]
+    expect(createState(withNonLinear, [1, 3, 4], 1)).toEqual([1, 3, 4])
+    expect(createState(withNonLinear, [1, 4], 1)).toEqual([1])
+
+    // Both commit paths (#display and cached #goTo) prune in scrolled mode
+    expect(paginatorSource).toMatch(/if \(!this\.#usesPageBuffer\) \{\s*if \(this\.scrolled\) this\.#pruneToContiguousViews\(index\)/)
+    expect(paginatorSource.match(/this\.#pruneToContiguousViews\(index\)/g)).toHaveLength(2)
+  })
+
+  it('releases #filling ownership by generation when a superseded fill settles', async () => {
+    const fillBody = paginatorSource.split('    async #fillVisibleArea({ reanchor = true } = {}) {')[1].split('    // Trim views whose content')[0]
+    const fillVisibleArea = new Function(
+      'return async function ({ reanchor = true } = {}) {' + fillBody.slice(0, fillBody.lastIndexOf('}')).replaceAll('this.#', 'this.') + '}',
+    )() as (opts?: { reanchor?: boolean }) => Promise<void>
+
+    let resolveFirst!: () => void
+    let resolveSecond!: () => void
+    const firstLoad = new Promise<void>(resolve => { resolveFirst = resolve })
+    const secondLoad = new Promise<void>(resolve => { resolveSecond = resolve })
+    const loaded: number[] = []
+    const stabilized = vi.fn()
+    const state = {
+      usesPageBuffer: false,
+      noPreload: false,
+      noContinuousScroll: false,
+      filling: false,
+      fillGeneration: 0,
+      fillDeferred: false,
+      size: 500,
+      columnCount: 1,
+      primaryIndex: 0,
+      primaryView: { contentPages: 1 },
+      views: new Map([[0, {}]]),
+      renderedViewSize: 500,
+      renderedEnd: 500,
+      get sortedViews() { return [...this.views.entries()].sort(([a], [b]) => a - b) },
+      hasAttribute: () => false,
+      adjacentIndex: (dir: number, from: number) => (dir === 1 && from < 5 ? from + 1 : undefined),
+      isSameDirection: () => true,
+      dispatchEvent: stabilized,
+      async loadAdjacentSection(index: number) {
+        loaded.push(index)
+        if (loaded.length === 1) {
+          await firstLoad
+          return
+        }
+        await secondLoad
+        this.views.set(index, {})
+        this.renderedViewSize += 500
+      },
+      scrollToAnchor: vi.fn(),
+    }
+
+    const first = fillVisibleArea.call(state, { reanchor: false })
+    expect(state.filling).toBe(true)
+
+    // Simulate #goTo aborting the previous fill and starting a fresh one for the new chapter
+    state.fillGeneration++
+    state.filling = false
+    state.views = new Map([[4, {}]])
+    state.primaryIndex = 4
+    const second = fillVisibleArea.call(state, { reanchor: false })
+    expect(loaded).toEqual([1, 5])
+
+    // Old aborted fill settles while the new fill is still running: it must not
+    // clear #filling, emit stabilized, or re-anchor the superseded navigation.
+    resolveFirst()
+    await first
+    expect(state.filling).toBe(true)
+    expect(stabilized).not.toHaveBeenCalled()
+    expect(state.scrollToAnchor).not.toHaveBeenCalled()
+
+    resolveSecond()
+    await second
+    expect(state.filling).toBe(false)
+    expect(stabilized).toHaveBeenCalledTimes(1)
+    expect(paginatorSource).toMatch(/#navigationController\?\.abort\([\s\S]*?#fillGeneration\+\+[\s\S]*?#filling = false[\s\S]*?#fillPromise = null/)
+  })
+
   it('extends only the trailing scrolled section to fill the viewport when mounted content is short', () => {
     // Single short chapter (e.g. volume title page in single-chapter scroll)
     expect(scrolledViewportFloor([320], 900)).toEqual([900])
