@@ -151,6 +151,11 @@
     <string name="reader_media_retry">重试播放</string>
     <string name="reader_media_loading">正在加载视频…</string>
     <string name="reader_media_play_failed">无法播放此音频或视频</string>
+    <string name="reader_media_overlay_label">随书音频</string>
+    <string name="reader_media_overlay_loading">正在加载音频…</string>
+    <string name="reader_media_overlay_play">播放</string>
+    <string name="reader_media_overlay_pause">暂停</string>
+    <string name="reader_media_overlay_stop">停止</string>
 
     <!-- TOC -->
     <string name="toc_empty">暂无目录</string>
@@ -677,10 +682,6 @@
     <string name="metadata_cover_read_failed">无法读取所选图片。</string>
     <string name="metadata_cover_download_failed_notice">封面下载失败，其他所选字段已填充到草稿。</string>
     <string name="metadata_save_failed">保存书籍信息失败。</string>
-    <string name="metadata_discard_title">放弃未保存的更改？</string>
-    <string name="metadata_discard_message">当前编辑尚未保存，返回后将丢失修改内容。</string>
-    <string name="metadata_keep_editing">继续编辑</string>
-    <string name="metadata_discard_action">放弃更改</string>
     <string name="metadata_direct">手机直连</string>
     <string name="metadata_gateway">通过服务器查询</string>
     <string name="metadata_lookup_title">在线刮削</string>
@@ -1188,6 +1189,27 @@
     <string name="reader_highlight_issue_trial">请检查匹配表达式及捕获组编号。</string>
     <string name="reader_highlight_issue_save">请检查名称、匹配表达式及捕获组编号。</string>
     <string name="reader_ok">好</string>
+    <!-- End of book card -->
+    <string name="reader_eob_end_title">全书完</string>
+    <string name="reader_eob_finished_title">已读完</string>
+    <string name="reader_eob_achievement_label">阅读成就</string>
+    <string name="reader_eob_rank_prefix">读完的第</string>
+    <string name="reader_eob_rank_text_fmt">%1$d 本</string>
+    <string name="reader_eob_duration_label">累计时长</string>
+    <string name="reader_eob_days_label">阅读天数</string>
+    <string name="reader_eob_notes_label">想法笔记</string>
+    <string name="reader_eob_hours_unit">小时</string>
+    <string name="reader_eob_minutes_unit">分钟</string>
+    <string name="reader_eob_days_unit">天</string>
+    <string name="reader_eob_notes_unit">条</string>
+    <string name="reader_eob_started_fmt">%1$s 开始阅读</string>
+    <string name="reader_eob_date_fmt">%1$d月%2$d日</string>
+    <string name="reader_eob_finish_label">标记为已读完</string>
+    <string name="reader_eob_busy_label">正在标记…</string>
+    <string name="reader_eob_close_label">返回书库</string>
+    <string name="reader_eob_write_review">写书评</string>
+    <string name="reader_eob_my_review">我的书评</string>
+    <string name="reader_eob_finish_failed">无法标记为已读完，请重试。</string>
     <!-- Phase 1: ReaderDataSheet -->
     <string name="reader_data_title">阅读数据</string>
     <string name="reader_data_tab">数据</string>

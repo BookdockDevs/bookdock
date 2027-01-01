@@ -205,7 +205,10 @@ data class ReadingCompletion(
     val bookId: String,
     val completedAt: Long,
     val createdAt: Long = System.currentTimeMillis(),
-)
+) {
+    fun isSameDay(timestamp: Long, zone: ZoneId = ZoneId.systemDefault()): Boolean =
+        epochMillisToIsoDate(completedAt, zone) == epochMillisToIsoDate(timestamp, zone)
+}
 
 /**
  * Canonical ReadingGoalsConfig shared with the server `readingGoals` settings object and iOS.

@@ -3587,7 +3587,7 @@ class BookDockServer internal constructor(
             } else {
                 null
             },
-            earliestDate = daily.firstOrNull()?.date,
+            earliestDate = ledger.stringOrNull("earliestDate") ?: daily.firstOrNull()?.date,
             dataVersion = data.getLong("dataVersion"),
             nextSessionCursor = nextCursor,
             sessionsHasMore = nextCursor != null,

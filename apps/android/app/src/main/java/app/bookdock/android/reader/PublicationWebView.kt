@@ -153,6 +153,27 @@ data class AutoReadingPreferences(
     val showProgressBar: Boolean = true,
 )
 
+data class MediaOverlayState(
+    val available: Boolean = false,
+    val playing: Boolean = false,
+    val loading: Boolean = false,
+    val paused: Boolean = false,
+    val label: String = "",
+) {
+    companion object {
+        fun fromJson(obj: JSONObject?): MediaOverlayState? {
+            if (obj == null) return null
+            return MediaOverlayState(
+                available = obj.optBoolean("available"),
+                playing = obj.optBoolean("playing"),
+                loading = obj.optBoolean("loading"),
+                paused = obj.optBoolean("paused"),
+                label = if (obj.isNull("label")) "" else obj.optString("label").trim(),
+            )
+        }
+    }
+}
+
 data class ReaderAnnotationHit(
     val id: String,
     val cfi: String,
@@ -183,11 +204,14 @@ sealed interface ReaderBridgeEvent {
         val activity: String, // "initial" | "continuous" | "jump" | "sync" | "passive"
         val atBookEnd: Boolean = false,
         val atBookStart: Boolean = false,
+        val inLastSection: Boolean = false,
         val curlPage: String? = null,
         val curlVisit: Int = 0,
     ) : ReaderBridgeEvent
 
+    data class EndOfBookAction(val action: String) : ReaderBridgeEvent
     data class AutoReadingStateChanged(val state: AutoReadingState) : ReaderBridgeEvent
+    data class MediaOverlayStateChanged(val state: MediaOverlayState) : ReaderBridgeEvent
     data object SpeechInterrupted : ReaderBridgeEvent
     data class CurlAutoTurn(val requestId: Long, val direction: String) : ReaderBridgeEvent
 
@@ -554,14 +578,22 @@ class PublicationWebView(
                                     activity = data.optString("activity", "continuous"),
                                     atBookStart = data.optBoolean("atBookStart"),
                                     atBookEnd = data.optBoolean("atBookEnd", false),
+                                    inLastSection = data.optBoolean("inLastSection", false),
                                     curlPage = if (data.has("curlPage") && !data.isNull("curlPage")) data.optString("curlPage").takeIf { it.isNotBlank() } else null,
                                     curlVisit = data.optInt("curlVisit", 0),
                                 )
                             )
                         }
                     }
+                    "end-of-book-action" -> {
+                        val action = data.optString("action", "")
+                        if (action.isNotBlank()) emit(ReaderBridgeEvent.EndOfBookAction(action))
+                    }
                     "auto-reading-state" -> AutoReadingState.fromJson(data)?.let {
                         emit(ReaderBridgeEvent.AutoReadingStateChanged(it))
+                    }
+                    "media-overlay-state" -> MediaOverlayState.fromJson(data)?.let {
+                        emit(ReaderBridgeEvent.MediaOverlayStateChanged(it))
                     }
                     "curl-result" -> {
                         val requestId = data.optLong("requestId", -1L)
@@ -904,6 +936,8 @@ class PublicationWebView(
         put("searchHistory", JSONArray(initialSearchHistory))
         put("chapterRemainingTimeTemplate", context.getString(R.string.chapter_remaining_time_template))
         put("nativeInlineMedia", true)
+        put("mediaOverlay", true)
+        put("endOfBook", true)
         put("touchAnnotationHitArea", true)
         put("deferInitialPosition", true)
         put("trackReadingActivity", true)
@@ -1086,6 +1120,7 @@ class PublicationWebView(
         entryRequests.values.forEach { it.cancel() }
         entryRequests.clear()
         eventListener = null
+        stopMediaOverlay()
         evaluateJavascript("window.bookdockReader?.park?.()", null)
         onPause()
     }
@@ -1309,6 +1344,18 @@ class PublicationWebView(
         evaluateJavascript("window.bookdockReader?.autoReading({ action: 'stop' })", null)
     }
 
+    fun toggleMediaOverlay() {
+        evaluateJavascript("window.bookdockReader?.mediaOverlay('toggle')", null)
+    }
+
+    fun pauseMediaOverlay() {
+        evaluateJavascript("window.bookdockReader?.mediaOverlay('pause')", null)
+    }
+
+    fun stopMediaOverlay() {
+        evaluateJavascript("window.bookdockReader?.mediaOverlay('stop')", null)
+    }
+
     private var nextSpeechRequest = 0L
     private val speechRequests = ConcurrentHashMap<Long, CompletableDeferred<Any?>>()
 
@@ -1513,6 +1560,14 @@ class PublicationWebView(
 
     fun setWordsPerMinute(value: Double?) {
         evaluateJavascript("window.bookdockReader?.setWordsPerMinute(${value ?: "null"})", null)
+    }
+
+    fun setEndOfBookState(state: JSONObject) {
+        // Parse a quoted JSON literal in JS so locale text cannot break the evaluateJavascript call.
+        evaluateJavascript(
+            "window.bookdockReader?.setEndOfBookState(JSON.parse(${JSONObject.quote(state.toString())}))",
+            null,
+        )
     }
 
     fun requestBookmarkAction(requestId: Long, defaultLabel: String, expected: BookmarkState? = null) {

@@ -52,6 +52,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.FormatListNumbered
@@ -74,6 +75,7 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -1324,7 +1326,26 @@ fun BookDetailScreen(
                                     },
                                 )
                             }
-                            if (hasShareLinkAction) BookdockMenuDivider()
+                            if (canWriteReview && onComposeReview != null) {
+                                BookdockMenuItem(
+                                    text = stringResource(if (hasOwnReview) R.string.review_edit else R.string.review_write),
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (hasOwnReview) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                            contentDescription = null,
+                                            tint = colors.ink,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onComposeReview()
+                                    },
+                                )
+                            }
+                            if (hasShareLinkAction || (canWriteReview && onComposeReview != null)) {
+                                BookdockMenuDivider()
+                            }
                             if (hasEditAction) {
                                 BookdockMenuItem(
                                     text = stringResource(R.string.book_edit_metadata),
@@ -1343,6 +1364,7 @@ fun BookDetailScreen(
                                     },
                                 )
                             }
+                            if (canOrganize && shelfMenu != null) ShelfMenuEntry { shelves = true }
                             if (hasRebuildTocAction) {
                                 BookdockMenuItem(
                                     text = stringResource(R.string.toc_rebuild_action),
@@ -1361,25 +1383,6 @@ fun BookDetailScreen(
                                     },
                                 )
                             }
-                            if (canWriteReview && onComposeReview != null) {
-                                BookdockMenuItem(
-                                    text = stringResource(if (hasOwnReview) R.string.review_edit else R.string.review_write),
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Outlined.Edit,
-                                            contentDescription = null,
-                                            tint = colors.ink,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    },
-                                    onClick = {
-                                        menuExpanded = false
-                                        onComposeReview()
-                                    },
-                                )
-                                BookdockMenuDivider()
-                            }
-                            if (canOrganize && shelfMenu != null) ShelfMenuEntry { shelves = true }
                             if (hasEditAction && (hasServerDownloadAction || hasUploadAction || hasExportAction)) {
                                 BookdockMenuDivider()
                             }

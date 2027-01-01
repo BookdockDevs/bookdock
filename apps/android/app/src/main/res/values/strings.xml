@@ -153,6 +153,11 @@
     <string name="reader_media_retry">Retry playback</string>
     <string name="reader_media_loading">Loading video…</string>
     <string name="reader_media_play_failed">Unable to play this audio or video.</string>
+    <string name="reader_media_overlay_label">Media Overlay</string>
+    <string name="reader_media_overlay_loading">Loading audio…</string>
+    <string name="reader_media_overlay_play">Play</string>
+    <string name="reader_media_overlay_pause">Pause</string>
+    <string name="reader_media_overlay_stop">Stop</string>
 
     <!-- TOC -->
     <string name="toc_empty">No contents</string>
@@ -679,10 +684,6 @@
     <string name="metadata_cover_read_failed">Unable to read the selected image.</string>
     <string name="metadata_cover_download_failed_notice">Cover download failed; other selected fields were filled into the draft.</string>
     <string name="metadata_save_failed">Failed to save book info.</string>
-    <string name="metadata_discard_title">Discard unsaved changes?</string>
-    <string name="metadata_discard_message">Your edits have not been saved yet. Going back will discard them.</string>
-    <string name="metadata_keep_editing">Keep Editing</string>
-    <string name="metadata_discard_action">Discard</string>
     <string name="metadata_direct">Direct from Android</string>
     <string name="metadata_gateway">Via server</string>
     <string name="metadata_lookup_title">Online Metadata Lookup</string>
@@ -1195,6 +1196,27 @@
     <string name="reader_highlight_issue_trial">Check the pattern and capture group indices.</string>
     <string name="reader_highlight_issue_save">Check the name, pattern, and capture group indices.</string>
     <string name="reader_ok">OK</string>
+    <!-- End of book card -->
+    <string name="reader_eob_end_title">End of Book</string>
+    <string name="reader_eob_finished_title">Finished</string>
+    <string name="reader_eob_achievement_label">Reading Achievement</string>
+    <string name="reader_eob_rank_prefix">Book #</string>
+    <string name="reader_eob_rank_text_fmt">%1$d</string>
+    <string name="reader_eob_duration_label">Total Time</string>
+    <string name="reader_eob_days_label">Reading Days</string>
+    <string name="reader_eob_notes_label">Notes &amp; Ideas</string>
+    <string name="reader_eob_hours_unit">h</string>
+    <string name="reader_eob_minutes_unit">m</string>
+    <string name="reader_eob_days_unit">d</string>
+    <string name="reader_eob_notes_unit">notes</string>
+    <string name="reader_eob_started_fmt">Started %1$s</string>
+    <string name="reader_eob_date_fmt">%1$d/%2$d</string>
+    <string name="reader_eob_finish_label">Mark as Finished</string>
+    <string name="reader_eob_busy_label">Marking…</string>
+    <string name="reader_eob_close_label">Back to Library</string>
+    <string name="reader_eob_write_review">Write Review</string>
+    <string name="reader_eob_my_review">My Review</string>
+    <string name="reader_eob_finish_failed">Couldn’t mark this book as finished. Try again.</string>
     <!-- Phase 1: ReaderDataSheet -->
     <string name="reader_data_title">Reading data</string>
     <string name="reader_data_tab">Data</string>

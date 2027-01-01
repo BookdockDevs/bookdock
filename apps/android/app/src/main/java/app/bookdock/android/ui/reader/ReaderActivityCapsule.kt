@@ -45,6 +45,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
@@ -67,6 +68,8 @@ fun ReaderCapsuleIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     tint: Color = BookdockTheme.colors.ink,
+    size: Dp = 40.dp,
+    iconSize: Dp = 18.dp,
 ) {
     BookdockGlassSurface(
         shape = CircleShape,
@@ -74,7 +77,7 @@ fun ReaderCapsuleIconButton(
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(size)
                 .clip(CircleShape)
                 .clickable(
                     enabled = enabled,
@@ -89,7 +92,7 @@ fun ReaderCapsuleIconButton(
                 imageVector = icon,
                 contentDescription = null,
                 tint = tint,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(iconSize),
             )
         }
     }

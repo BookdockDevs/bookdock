@@ -55,7 +55,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +65,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,10 +97,7 @@ import app.bookdock.android.model.MetadataSearchCandidate
 import app.bookdock.android.model.MetadataSearchResult
 import app.bookdock.android.model.MorandiPalette
 import app.bookdock.android.model.ServerBook
-import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockGroupedCard
-import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockSheet
@@ -225,7 +225,6 @@ fun BookMetadataEditSheet(
     var saving by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var noticeMessage by remember { mutableStateOf<String?>(null) }
-    var confirmingDiscard by remember { mutableStateOf(false) }
 
     val hasExistingCover = existingCoverBytes != null && existingCoverBytes.isNotEmpty()
     val isCoverRemoved = coverChange is BookCoverChange.Remove
@@ -241,22 +240,6 @@ fun BookMetadataEditSheet(
     val categoryPathChanged = categoryPath != initialCategoryPath
     val tagsChanged = tags != initialTags
     val taxonomyChanged = categoryPathChanged || tagsChanged
-
-    val isDirty = title != item.title ||
-        authorsText != initialAuthorsText ||
-        descriptionText != initialMetadata.description.orEmpty() ||
-        taxonomyChanged ||
-        publisher != initialMetadata.publisher.orEmpty() ||
-        published != initialMetadata.published.orEmpty() ||
-        language != initialMetadata.language.orEmpty() ||
-        isbn != initialMetadata.isbn.orEmpty() ||
-        series != initialMetadata.series.orEmpty() ||
-        seriesIndexText != initialSeriesIndexText ||
-        subjectsText != initialSubjectsText ||
-        versionName != initialVersionName ||
-        makeDefaultVersion ||
-        hasCoverChange ||
-        paletteChanged
 
     LaunchedEffect(item.stableId, sharedVersion?.libraryVersionLinkId) {
         metadataSource = onLoadSource()
@@ -337,8 +320,7 @@ fun BookMetadataEditSheet(
     }
 
     fun requestDismiss() {
-        if (saving) return
-        if (isDirty) confirmingDiscard = true else onDismiss()
+        if (!saving) onDismiss()
     }
 
     BackHandler(enabled = true) {
@@ -472,8 +454,15 @@ fun BookMetadataEditSheet(
 
     val canRestoreAll = metadataSource?.hasAnyRestorableField(allowedSourceFields, ::draftValue) == true
 
+    val currentSaving = rememberUpdatedState(saving)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { value -> value != SheetValue.Hidden || !currentSaving.value },
+    )
+
     BookdockSheet(
         onDismissRequest = ::requestDismiss,
+        sheetState = sheetState,
     ) {
         val focus = androidx.compose.ui.platform.LocalFocusManager.current
         fun openLookup(provider: String) {
@@ -539,7 +528,7 @@ fun BookMetadataEditSheet(
                                 trailingEnabled = !isTitleEmpty && !isDescriptionOversized && !saving,
                                 onTrailingClick = ::save,
                                 extraAction = if (isCollectedShared && connectedToServer) {
-                                    { LookupSourceMenu(providers, icons, initialLookupProvider, !saving, compact = true) { openLookup(it) } }
+                                    { LookupSourceMenu(providers, icons, !saving, compact = true) { openLookup(it) } }
                                 } else null,
                             )
 
@@ -756,7 +745,7 @@ fun BookMetadataEditSheet(
                                 }
                             }
 
-                            LookupSourceMenu(providers, icons, initialLookupProvider, !saving, compact = false) { openLookup(it) }
+                            LookupSourceMenu(providers, icons, !saving, compact = false) { openLookup(it) }
                         }
 
                         if (showPalettePicker && !hasActiveImageCover && !isSharedWork) {
@@ -1092,28 +1081,6 @@ fun BookMetadataEditSheet(
             onDismiss = { lookupProvider = null },
         )
     }
-
-    if (confirmingDiscard) {
-        BookdockDialog(
-            onDismissRequest = { confirmingDiscard = false },
-            title = stringResource(R.string.metadata_discard_title),
-            message = stringResource(R.string.metadata_discard_message),
-        ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.metadata_discard_action),
-                destructive = true,
-                onClick = {
-                    confirmingDiscard = false
-                    onDismiss()
-                },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.metadata_keep_editing),
-                onClick = { confirmingDiscard = false },
-            )
-        }
-    }
 }
 
 @Composable
@@ -1209,7 +1176,6 @@ private fun ClassificationRow(label: String, value: String, select: () -> Unit) 
 private fun LookupSourceMenu(
     providers: List<MetadataLookupProvider>,
     icons: Map<String, ByteArray>,
-    previous: String?,
     enabled: Boolean,
     compact: Boolean,
     select: (String) -> Unit,
@@ -1238,7 +1204,7 @@ private fun LookupSourceMenu(
                 }
             }
             providers.forEach { option ->
-                BookdockMenuItem(text = option.label, selected = previous == option.id,
+                BookdockMenuItem(text = option.label,
                     leadingIcon = { ProviderIcon(option.id, icons[option.id], Modifier.size(18.dp)) },
                     onClick = { expanded = false; select(option.id) })
             }

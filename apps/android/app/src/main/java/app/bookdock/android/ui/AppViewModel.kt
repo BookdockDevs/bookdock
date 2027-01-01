@@ -106,6 +106,8 @@ import app.bookdock.android.model.sortDirectoryCategories
 import app.bookdock.android.model.sortDirectoryShelves
 import app.bookdock.android.model.sortDirectoryTags
 import app.bookdock.android.reader.PublicationSource
+import app.bookdock.android.reader.ReaderEndOfBookContext
+import app.bookdock.android.reader.ReaderEndOfBookState
 import app.bookdock.android.reader.ReaderWebViewWarmup
 import app.bookdock.android.reader.ResidentReaderSlot
 import kotlinx.coroutines.CancellationException
@@ -132,6 +134,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.time.format.DateTimeFormatter
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.atomic.AtomicLong
 
@@ -2698,6 +2701,125 @@ class AppViewModel(context: Context) {
                 }
             }
         }
+    }
+
+    /**
+     * Mirrors iOS `markReadingFinished`: device books persist status and a completion record,
+     * server books update their own read status through the connected instance. Offline or
+     * unauthenticated server writes fail explicitly instead of pretending to have succeeded.
+     */
+    suspend fun finishReaderBook(content: ReadingContent, offline: Boolean): Result<Unit> = try {
+        if (content is ReadingContent.Server && offline) throw IOException("Offline")
+        timerSettlement.withLock {
+            if (readingTimerContent?.bookKey == content.bookKey) {
+                parkCurrentTimerDraft(android.os.SystemClock.elapsedRealtime() / 1000.0)
+            }
+            runTimerTick(forceSettleKeys = setOf(content.bookKey))
+            // Failed writes stay in the draft store for retry.
+            check(loadStoredTimerDrafts().values.none { it.key == content.bookKey })
+        }
+        when (content) {
+            is ReadingContent.Device -> {
+                withContext(Dispatchers.IO) { vault.finishReading(content.bookId) }
+                reloadDeviceBooks()
+                refreshArchive()
+            }
+            is ReadingContent.Server -> {
+                val server = currentServer(content.account)
+                    ?: throw IllegalStateException("Server unavailable")
+                timerUploads.withLock {
+                    fun hasPendingTime() = app.bookdock.android.reader.decodePendingServerSessions(
+                        prefs.loadPendingSessionUploadsJson(),
+                    ).any { it.belongsTo(content.account) && it.session.bookId == content.bookId }
+                    if (hasPendingTime()) {
+                        check(currentServer(content.account) === server)
+                        flushPendingServerSessionUploads(content.bookId)
+                        check(!hasPendingTime())
+                    }
+                }
+                check(currentServer(content.account) === server)
+                val updated = server.updateReadStatus(content.bookId, "finished")
+                check(currentServer(content.account) === server)
+                replaceServerBook(updated)
+                refreshArchive()
+            }
+            ReadingContent.BundledSample -> Unit
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /** Mirrors iOS `loadCompletionContext` for the shared end-of-book card. */
+    suspend fun loadEndOfBookContext(content: ReadingContent, offline: Boolean): ReaderEndOfBookContext = try {
+        when (content) {
+            is ReadingContent.Server -> {
+                val server = currentServer(content.account)
+                val cachedStatus = _state.value.serverBooks.firstOrNull { it.id == content.bookId }?.readStatus
+                val versionId = content.versionId
+                val showHidden = _state.value.showsHiddenBooks
+                if (server == null || offline) {
+                    ReaderEndOfBookContext(
+                        readStatus = cachedStatus,
+                        statsLoaded = false,
+                    )
+                } else {
+                    coroutineScope {
+                        // A range-less summary returns the all-time finished book count, matching iOS.
+                        val overviewDeferred = async {
+                            runCatching { server.readingBookOverview(content.bookId, limit = 1, showHidden = showHidden) }.getOrNull()
+                        }
+                        val summaryDeferred = async {
+                            runCatching {
+                                server.readingSummary(today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE), showHidden = showHidden)
+                            }.getOrNull()
+                        }
+                        val reviewDeferred = async {
+                            if (versionId.isNullOrBlank()) null else runCatching { server.reviewContext(versionId) }.getOrNull()
+                        }
+                        val overview = overviewDeferred.await()
+                        val summary = summaryDeferred.await()
+                        val review = reviewDeferred.await()
+                        ReaderEndOfBookContext(
+                            readStatus = overview?.readStatus ?: cachedStatus,
+                            durationSeconds = overview?.totalSeconds,
+                            readingDays = overview?.readingDays,
+                            earliestDate = overview?.earliestDate,
+                            statsLoaded = overview != null,
+                            finishedBooksCount = summary?.scopeFinishedBooks ?: summary?.finishedBooks,
+                            serverReviewContext = review,
+                        )
+                    }
+                }
+            }
+            is ReadingContent.Device -> withContext(Dispatchers.IO) {
+                val book = vault.getBook(content.bookId)
+                val stats = ReaderEndOfBookState.deviceCompletionStats(vault.listReadingSessions(content.bookId))
+                val finishedCount = (vault.listBooks(includeHidden = true) + vault.listTrashedBooks())
+                    .filterNot { it.removeReadingData }
+                    .count { it.readStatus == "finished" }
+                ReaderEndOfBookContext(
+                    readStatus = book?.readStatus,
+                    durationSeconds = stats.totalSeconds,
+                    readingDays = stats.readingDays,
+                    earliestDate = stats.earliestDate,
+                    statsLoaded = true,
+                    finishedBooksCount = finishedCount,
+                    deviceReview = vault.getBookReview(content.bookId),
+                )
+            }
+            ReadingContent.BundledSample -> ReaderEndOfBookContext(
+                readStatus = "finished",
+                statsLoaded = true,
+                finishedBooksCount = 0,
+            )
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        ReaderEndOfBookContext(statsLoaded = false)
     }
 
     fun collectSharedVersion(selected: ServerBook) {
@@ -6075,7 +6197,7 @@ class AppViewModel(context: Context) {
         }
     }
 
-    private suspend fun flushPendingServerSessionUploads() {
+    private suspend fun flushPendingServerSessionUploads(bookId: String? = null) {
         val server = activeServer ?: return
         val account = _state.value.connectedAccount ?: return
         if (System.currentTimeMillis() < nextUploadRetryAtMs) return
@@ -6083,7 +6205,10 @@ class AppViewModel(context: Context) {
             prefs.loadPendingSessionUploadsJson(),
         )
         val now = System.currentTimeMillis()
-        val matching = pending.filter { it.belongsTo(account) && (deferredUploads[it.identity] ?: 0L) <= now }.take(20)
+        val matching = pending.filter {
+            it.belongsTo(account) && (bookId == null || it.session.bookId == bookId) &&
+                (deferredUploads[it.identity] ?: 0L) <= now
+        }.take(20)
         if (matching.isEmpty()) return
         for ((index, item) in matching.withIndex()) {
             if (activeServer !== server || _state.value.connectedAccount != account) return

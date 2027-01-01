@@ -309,6 +309,24 @@ class DeviceVaultDatabase private constructor(
             updated
         }
 
+    fun finishReading(bookId: String) = synchronized(lock) {
+        val book = checkNotNull(getBook(bookId))
+        if (book.readStatus == "finished") return@synchronized
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            val now = System.currentTimeMillis()
+            check(updateBook(book.copy(readStatus = "finished")) == 1)
+            if (listReadingCompletions(bookId).none { it.isSameDay(now) }) {
+                val completion = ReadingCompletion(java.util.UUID.randomUUID().toString(), bookId, now)
+                check(saveReadingCompletion(completion) != -1L)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun editBookMetadata(
         bookId: String,
         title: String,

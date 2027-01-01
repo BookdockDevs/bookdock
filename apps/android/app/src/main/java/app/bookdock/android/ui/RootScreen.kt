@@ -2167,6 +2167,30 @@ fun RootScreen(
                     onReloadReplacements = viewModel::reloadReaderReplacements,
                     onRetryOpen = viewModel::retryOpenReader,
                     onClose = viewModel::closeReader,
+                    endOfBookHost = app.bookdock.android.ui.reader.ReaderEndOfBookHost(
+                        loadContext = { content, offline ->
+                            viewModel.loadEndOfBookContext(content, offline)
+                        },
+                        finishReading = { content, offline ->
+                            viewModel.finishReaderBook(content, offline)
+                        },
+                        saveReview = { mode, draft ->
+                            when (mode) {
+                                is app.bookdock.android.ui.interactions.ReviewEditorMode.Device -> {
+                                    val bookId = (activeReader.content as? app.bookdock.android.model.ReadingContent.Device)?.bookId
+                                        ?: return@ReaderEndOfBookHost Result.failure(IllegalStateException("Device book not found"))
+                                    viewModel.saveDeviceReview(bookId, draft, mode.existing).map { }
+                                }
+                                is app.bookdock.android.ui.interactions.ReviewEditorMode.Server ->
+                                    viewModel.saveServerReview(mode.bookVersionId, mode.existing, draft).map { }
+                            }
+                        },
+                        uploadReviewImage = { bookVersionId, draftId, targetId, file, fileName, mimeType ->
+                            viewModel.uploadReviewImage(bookVersionId, draftId, targetId, file, fileName, mimeType)
+                        },
+                        cancelReviewImageDraft = viewModel::cancelReviewImageDraft,
+                        loadContentImage = viewModel::loadContentImageBytes,
+                    ),
                 )
             }
 

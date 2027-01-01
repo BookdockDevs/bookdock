@@ -56,11 +56,15 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -142,6 +146,7 @@ import app.bookdock.android.model.ReaderRect
 import app.bookdock.android.model.ReaderSearchMatch
 import app.bookdock.android.model.ReaderSelectionEvent
 import app.bookdock.android.model.ReaderThemeSource
+import app.bookdock.android.model.ReviewDraft
 import app.bookdock.android.model.ArchiveTheme
 import app.bookdock.android.model.ReadingContent
 import app.bookdock.android.model.ReadingSession
@@ -154,6 +159,7 @@ import app.bookdock.android.reader.AutoReadingStatus
 import app.bookdock.android.reader.ManualReadingTimerState
 import app.bookdock.android.reader.ManualTimerAnchor
 import app.bookdock.android.reader.ManualTimerDraft
+import app.bookdock.android.reader.MediaOverlayState
 import app.bookdock.android.reader.ReadingTimerNotification
 import app.bookdock.android.reader.PageCurlHostController
 import app.bookdock.android.reader.PageDirection
@@ -161,8 +167,14 @@ import app.bookdock.android.reader.PublicationWebView
 import app.bookdock.android.reader.ResidentReaderSlot
 import app.bookdock.android.reader.ReaderAnnotationHit
 import app.bookdock.android.reader.ReaderBridgeEvent
+import app.bookdock.android.reader.ReaderEndOfBookContext
+import app.bookdock.android.reader.ReaderEndOfBookSnapshot
+import app.bookdock.android.reader.ReaderEndOfBookState
+import app.bookdock.android.reader.ReaderEndOfBookStrings
 import app.bookdock.android.reader.ReaderIdeaHitEvent
 import app.bookdock.android.reader.TapZone
+import app.bookdock.android.ui.interactions.BookReviewEditorSheet
+import app.bookdock.android.ui.interactions.ReviewEditorMode
 import app.bookdock.android.ui.ActiveReaderSession
 import app.bookdock.android.ui.archive.ArchiveTimeFormMode
 import app.bookdock.android.ui.archive.ArchiveTimeFormSheet
@@ -287,6 +299,7 @@ fun ReaderScreen(
     onDeleteReaderDataSession: suspend (String) -> Result<Unit> = { Result.success(Unit) },
     onUpdateReaderDataCompletion: suspend (app.bookdock.android.model.ReadingCompletion, Long) -> Result<Unit> = { _, _ -> Result.success(Unit) },
     onDeleteReaderDataCompletion: suspend (String) -> Result<Unit> = { Result.success(Unit) },
+    endOfBookHost: ReaderEndOfBookHost,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -341,7 +354,38 @@ fun ReaderScreen(
     var topMenuExpanded by remember(session.generation) { mutableStateOf(false) }
     var autoReadingPrefs by remember { mutableStateOf(loadAutoReadingPreferences()) }
     var autoReadingState by remember(mountKey) { mutableStateOf<AutoReadingState?>(null) }
+    var mediaOverlayState by remember(mountKey) { mutableStateOf(MediaOverlayState()) }
+    var mediaOverlayMenuExpanded by remember(mountKey) { mutableStateOf(false) }
     var atBookEnd by remember(mountKey) { mutableStateOf(false) }
+    var inLastSection by remember(mountKey) { mutableStateOf(false) }
+    val nearBookEnd = atBookEnd || inLastSection
+    var endOfBookContext by remember(session.generation) { mutableStateOf(ReaderEndOfBookContext()) }
+    var endOfBookReloadSeq by remember(session.generation) { mutableIntStateOf(0) }
+    var endOfBookBusy by remember(session.generation) { mutableStateOf(false) }
+    var endOfBookReviewMode by remember(session.generation) { mutableStateOf<ReviewEditorMode?>(null) }
+    var endOfBookFinishAfterSave by remember(session.generation) { mutableStateOf(false) }
+    val endOfBookFinishFailedText = stringResource(R.string.reader_eob_finish_failed)
+    val endOfBookStrings = ReaderEndOfBookStrings(
+        endTitle = stringResource(R.string.reader_eob_end_title),
+        finishedTitle = stringResource(R.string.reader_eob_finished_title),
+        achievementLabel = stringResource(R.string.reader_eob_achievement_label),
+        rankPrefix = stringResource(R.string.reader_eob_rank_prefix),
+        rankTextFormat = stringResource(R.string.reader_eob_rank_text_fmt),
+        durationLabel = stringResource(R.string.reader_eob_duration_label),
+        daysLabel = stringResource(R.string.reader_eob_days_label),
+        notesLabel = stringResource(R.string.reader_eob_notes_label),
+        hoursUnit = stringResource(R.string.reader_eob_hours_unit),
+        minutesUnit = stringResource(R.string.reader_eob_minutes_unit),
+        daysUnit = stringResource(R.string.reader_eob_days_unit),
+        notesUnit = stringResource(R.string.reader_eob_notes_unit),
+        finishLabel = stringResource(R.string.reader_eob_finish_label),
+        busyLabel = stringResource(R.string.reader_eob_busy_label),
+        closeLabel = stringResource(R.string.reader_eob_close_label),
+        writeReviewLabel = stringResource(R.string.reader_eob_write_review),
+        myReviewLabel = stringResource(R.string.reader_eob_my_review),
+        startedDateFormat = stringResource(R.string.reader_eob_started_fmt),
+        dateFormat = stringResource(R.string.reader_eob_date_fmt),
+    )
     var resolvedScrolling by remember(session.generation) { mutableStateOf(false) }
     var showAutoReadingSheet by remember(session.generation) { mutableStateOf(false) }
     var chromeVisible by remember(session.generation) { mutableStateOf(false) }
@@ -367,6 +411,12 @@ fun ReaderScreen(
     )
     val idleSpeechFlow = remember { kotlinx.coroutines.flow.MutableStateFlow(app.bookdock.android.model.ReaderSpeechState.IDLE) }
     val speechState by (speechSession?.controller?.state ?: idleSpeechFlow).collectAsState()
+    var speechWasSpeaking by remember(mountKey) { mutableStateOf(false) }
+    LaunchedEffect(speechState) {
+        val speaking = speechState.isSpeaking
+        if (speaking && !speechWasSpeaking) webViewRef?.pauseMediaOverlay()
+        speechWasSpeaking = speaking
+    }
     var selectionReplacementTarget by remember(session.generation) { mutableStateOf<ReaderSelectionEvent?>(null) }
     var dictionaryTarget by remember(session.generation, connectedAccount) { mutableStateOf<String?>(null) }
     var translationTarget by remember(session.generation, connectedAccount) { mutableStateOf<String?>(null) }
@@ -1477,6 +1527,7 @@ fun ReaderScreen(
                 ReaderBridgeEvent.Relocate(
                     cfi, currentFraction, currentChapterTitle.orEmpty(), currentChapterHref.orEmpty(), "initial", atBookEnd,
                     atBookStart = curlHostRef?.atStart == true,
+                    inLastSection = nearBookEnd,
                     curlPage = curlHostRef?.page,
                     curlVisit = curlHostRef?.visit ?: 0,
                 ),
@@ -1523,6 +1574,117 @@ fun ReaderScreen(
         }
     }
 
+    // Completion context mirrors iOS `loadCompletionContext`: gathered only near the book end,
+    // and stale responses are discarded after a position change or reader remount.
+    var endOfBookRequestSeq by remember(session.generation) { mutableIntStateOf(0) }
+    LaunchedEffect(nearBookEnd, session.generation, session.offlineMode, endOfBookReloadSeq, endOfBookHost) {
+        if (!nearBookEnd) return@LaunchedEffect
+        val request = endOfBookRequestSeq + 1
+        endOfBookRequestSeq = request
+        val loaded = runCatching {
+            endOfBookHost.loadContext(session.content, session.offlineMode)
+        }.getOrNull()
+        if (request == endOfBookRequestSeq && nearBookEnd) {
+            endOfBookContext = loaded ?: endOfBookContext
+        }
+    }
+
+    val endOfBookState = ReaderEndOfBookState.from(
+        ReaderEndOfBookSnapshot(
+            title = session.title,
+            isRemote = session.content is ReadingContent.Server,
+            isSample = session.content is ReadingContent.BundledSample,
+            serverAvailable = !session.offlineMode && (session.content as? ReadingContent.Server)?.let {
+                connectedAccount == it.account && serverForSession(it.account) != null
+            } == true,
+            context = endOfBookContext,
+            annotationCount = marks.size,
+            busy = endOfBookBusy,
+        ),
+        endOfBookStrings,
+    )
+    val latestEndOfBookState by rememberUpdatedState(endOfBookState)
+    val endOfBookStateKey = listOf(
+        if (ready) "ready" else "loading",
+        if (nearBookEnd) "end" else "body",
+        session.title,
+        endOfBookState.finished,
+        marks.size,
+        endOfBookContext.readStatus,
+        endOfBookContext.durationSeconds,
+        endOfBookContext.readingDays,
+        endOfBookContext.earliestDate,
+        endOfBookContext.finishedBooksCount,
+        endOfBookContext.serverReviewContext?.own?.id.orEmpty(),
+        endOfBookContext.serverReviewContext?.own?.updatedAt,
+        endOfBookContext.deviceReview?.updatedAt,
+        endOfBookContext.deviceReview?.ratingHalves,
+        endOfBookState.canReview,
+        endOfBookBusy,
+    ).joinToString("|")
+    LaunchedEffect(ready, nearBookEnd, mountKey, webViewRef, endOfBookStateKey, endOfBookHost) {
+        if (ready && nearBookEnd) {
+            webViewRef?.setEndOfBookState(latestEndOfBookState.toJson())
+        }
+    }
+
+    fun performFinishReading() {
+        if (!nearBookEnd || endOfBookBusy || endOfBookContext.readStatus == "finished" ||
+            session.content is ReadingContent.BundledSample
+        ) return
+        endOfBookBusy = true
+        coroutineScope.launch {
+            val result = runCatching {
+                endOfBookHost.finishReading(session.content, session.offlineMode)
+            }.getOrElse { Result.failure(it) }
+            if (result.isSuccess) {
+                endOfBookReloadSeq++
+            } else {
+                toastMessage = endOfBookFinishFailedText
+            }
+            endOfBookBusy = false
+        }
+    }
+
+    fun handleEndOfBookAction(action: String) {
+        when (action) {
+            "finish" -> {
+                webViewRef?.stopAutoReading()
+                if (manualTimer != null) stopManualTimer()
+                if (pendingManualTime != null) {
+                    endOfBookFinishAfterSave = true
+                } else {
+                    performFinishReading()
+                }
+            }
+            "notes" -> {
+                chromeVisible = false
+                showNotesSheet = true
+            }
+            "stats" -> {
+                chromeVisible = false
+                showDataSheet = true
+            }
+            "review" -> {
+                chromeVisible = false
+                endOfBookReviewMode = when (val c = session.content) {
+                    is ReadingContent.Server -> {
+                        val context = endOfBookContext.serverReviewContext
+                        val versionId = context?.composer?.bookVersionId
+                        if (!session.offlineMode && !versionId.isNullOrBlank() && serverForSession(c.account) != null) {
+                            ReviewEditorMode.Server(versionId, context.composer, context.own)
+                        } else null
+                    }
+                    is ReadingContent.Device -> ReviewEditorMode.Device(
+                        endOfBookContext.deviceReview ?: deviceVault.getBookReview(c.bookId),
+                    )
+                    ReadingContent.BundledSample -> null
+                }
+            }
+            "close" -> requestExit()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1557,6 +1719,7 @@ fun ReaderScreen(
                             currentChapterTitle = nextChapter
                             currentChapterHref = event.chapterHref.takeIf { it.isNotBlank() }
                             atBookEnd = event.atBookEnd
+                            inLastSection = event.inLastSection
                             navRetryAvailable = false
                             curlHostRef?.positionDidChange(
                                 page = event.curlPage,
@@ -1584,6 +1747,7 @@ fun ReaderScreen(
                                 event.activity,
                             )
                         }
+                        is ReaderBridgeEvent.EndOfBookAction -> handleEndOfBookAction(event.action)
                         is ReaderBridgeEvent.SpeechInterrupted -> {
                             speechSession?.controller?.stop(clearReader = false)
                         }
@@ -1611,6 +1775,12 @@ fun ReaderScreen(
                                 } else {
                                     event.state.error
                                 }
+                            }
+                        }
+                        is ReaderBridgeEvent.MediaOverlayStateChanged -> {
+                            mediaOverlayState = event.state
+                            if (event.state.loading || (!event.state.available && !event.state.playing && !event.state.paused)) {
+                                mediaOverlayMenuExpanded = false
                             }
                         }
                         is ReaderBridgeEvent.ReplacementCountsResult -> {
@@ -1716,6 +1886,7 @@ fun ReaderScreen(
                             if (mediaRequest != null) {
                                 speechSession?.controller?.stop(clearReader = true)
                                 webViewRef?.pauseAutoReading()
+                                webViewRef?.pauseMediaOverlay()
                                 activeMediaRequest = mediaRequest
                             } else {
                                 toastMessage = mediaPlayFailedText
@@ -2549,6 +2720,92 @@ fun ReaderScreen(
                 }
             }
         }
+
+        // Floating book media overlay button (mirrors iOS ReadingScreen media overlay menu).
+        val showMediaOverlayButton = failureMessage == null && ready &&
+            !speechState.isSpeaking &&
+            (mediaOverlayState.available || (chromeVisible && (mediaOverlayState.playing || mediaOverlayState.paused)))
+        if (showMediaOverlayButton) {
+            val mediaOverlayBottomOffset = stableBottomDp + bottomLiftExtra + when {
+                chromeVisible -> 118.dp
+                searchNavigatorVisible -> 70.dp
+                else -> 12.dp
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = stableRightDp + 16.dp, bottom = mediaOverlayBottomOffset),
+            ) {
+                if (mediaOverlayState.loading) {
+                    val loadingLabel = stringResource(R.string.reader_media_overlay_loading)
+                    BookdockGlassSurface(shape = CircleShape) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .semantics { contentDescription = loadingLabel },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(19.dp),
+                                color = colors.ink,
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                    }
+                } else {
+                    val mediaOverlayLabel = mediaOverlayState.label.ifEmpty {
+                        stringResource(R.string.reader_media_overlay_label)
+                    }
+                    val playing = mediaOverlayState.playing
+                    ReaderCapsuleIconButton(
+                        icon = if (playing) Icons.Outlined.GraphicEq else Icons.Outlined.MusicNote,
+                        contentDescription = mediaOverlayLabel,
+                        onClick = { mediaOverlayMenuExpanded = true },
+                        size = 44.dp,
+                        iconSize = 20.dp,
+                    )
+                    BookdockPopupMenu(
+                        expanded = mediaOverlayMenuExpanded,
+                        onDismissRequest = { mediaOverlayMenuExpanded = false },
+                    ) {
+                        BookdockMenuItem(
+                            text = stringResource(
+                                if (playing) R.string.reader_media_overlay_pause else R.string.reader_media_overlay_play,
+                            ),
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = colors.ink,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            onClick = {
+                                mediaOverlayMenuExpanded = false
+                                webViewRef?.toggleMediaOverlay()
+                            },
+                        )
+                        if (playing || mediaOverlayState.paused) {
+                            BookdockMenuItem(
+                                text = stringResource(R.string.reader_media_overlay_stop),
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Stop,
+                                        contentDescription = null,
+                                        tint = colors.ink,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                onClick = {
+                                    mediaOverlayMenuExpanded = false
+                                    webViewRef?.stopMediaOverlay()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
         val currentIdeaHit = activeIdeaHit
         if (currentIdeaHit != null && failureMessage == null && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet && !showAiSheet) {
             val ownNotesById = remember(marks) {
@@ -3090,16 +3347,22 @@ fun ReaderScreen(
                     onCommitManualReadingTime(session.content, adjusted, pendingSession).onSuccess {
                         timerPrefs.removeManualDraft(pendingSession.id)
                         manualTimer = null
+                        if (endOfBookFinishAfterSave) {
+                            endOfBookFinishAfterSave = false
+                            performFinishReading()
+                        }
                     }
                 },
                 onDiscard = {
                     timerPrefs.removeManualDraft(pendingSession.id)
                     manualTimer = null
                     pendingManualTime = null
+                    endOfBookFinishAfterSave = false
                 },
             ),
             onDismiss = {
                 pendingManualTime = null
+                endOfBookFinishAfterSave = false
             },
         )
     }
@@ -3211,6 +3474,28 @@ fun ReaderScreen(
             webViewRef?.retryNavigation()
         },
     )
+
+    val endOfBookReviewUploader = endOfBookHost.uploadReviewImage
+    endOfBookReviewMode?.let { mode ->
+        BookReviewEditorSheet(
+            mode = mode,
+            onSave = { draft ->
+                endOfBookHost.saveReview(mode, draft).onSuccess {
+                    endOfBookReviewMode = null
+                    endOfBookReloadSeq++
+                    if (showDataSheet) onLoadReaderData(true)
+                }
+            },
+            onUploadImage = if (mode is ReviewEditorMode.Server && endOfBookReviewUploader != null) {
+                { draftId, targetId, file, fileName, mimeType ->
+                    endOfBookReviewUploader(mode.bookVersionId, draftId, targetId, file, fileName, mimeType)
+                }
+            } else null,
+            onCancelDraft = endOfBookHost.cancelReviewImageDraft,
+            loadContentImage = endOfBookHost.loadContentImage,
+            onDismiss = { endOfBookReviewMode = null },
+        )
+    }
 
     viewingIdeaDetail?.let { item ->
         ReaderIdeaDetailSheet(
