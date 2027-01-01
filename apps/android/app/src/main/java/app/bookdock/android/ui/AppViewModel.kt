@@ -656,6 +656,13 @@ data class AppUiState(
 
     fun makeHiddenServerLookup(): HiddenServerLookup {
         val targetLibraryId = activeLibrary?.id ?: personalLibrary?.id
+        return hiddenServerLookupFor(targetLibraryId)
+    }
+
+    fun makePrivateHiddenServerLookup(): HiddenServerLookup =
+        hiddenServerLookupFor(personalLibrary?.id)
+
+    private fun hiddenServerLookupFor(targetLibraryId: String?): HiddenServerLookup {
         val current = catalogVisibility?.takeIf { targetLibraryId == visibilityLoadedLibraryId }
         val rules = current?.fillingMissingFrom(cachedCatalogVisibility) ?: cachedCatalogVisibility
         return HiddenServerLookup(
@@ -666,6 +673,16 @@ data class AppUiState(
             shelvesKnown = rules?.shelvesKnown == true,
             classificationsKnown = rules?.classificationsKnown == true,
         )
+    }
+
+    fun hiddenServerArchiveBookIds(): Set<String> {
+        if (showsHiddenBooks) return emptySet()
+        val lookup = makePrivateHiddenServerLookup()
+        return buildSet {
+            serverBooks.forEach { if (it.sharedLibraryId == null && lookup.isHidden(it)) add(it.id) }
+            trashedServerBooks.forEach { if (it.sharedLibraryId == null && lookup.isHidden(it)) add(it.id) }
+            serverBookDetails.values.forEach { if (it.sharedLibraryId == null && lookup.isHidden(it)) add(it.id) }
+        }
     }
 
     fun isBookEffectivelyHidden(item: LibraryBookItem): Boolean = when (item) {
@@ -2212,6 +2229,8 @@ class AppViewModel(context: Context) {
                 catalogSync.saveVisibility(account, targetLibraryId, visibility, canPublish)
                 catalogSync.saveDirectorySnapshot(account, targetLibraryId, shelves, categories, tags, canPublish)
             }
+            val prevState = _state.value
+            val visibilityChanged = firstError == null && prevState.catalogVisibility != visibility
             _state.update {
                 it.copy(
                     directoryShelves = shelves,
@@ -2223,6 +2242,10 @@ class AppViewModel(context: Context) {
                     cachedCatalogVisibility = if (firstError == null) visibility else it.cachedCatalogVisibility,
                     visibilityLoadedLibraryId = if (firstError == null) targetLibraryId else it.visibilityLoadedLibraryId,
                 ).let { next -> if (firstError == null) next.reconcileDirectory() else next }
+            }
+            if (visibilityChanged) {
+                invalidateArchiveReads(discard = true)
+                scheduleWidgetSnapshotSync()
             }
         }
         return firstError
@@ -2238,9 +2261,18 @@ class AppViewModel(context: Context) {
 
     private suspend fun reloadOrganization() {
         val snapshot = withContext(Dispatchers.IO) { deviceCatalog.load() }
+        val prevSnapshot = _state.value.deviceCatalogSnapshot
+        val changed = snapshot.version >= prevSnapshot.version &&
+            (snapshot.shelves != prevSnapshot.shelves ||
+                snapshot.valueStates != prevSnapshot.valueStates ||
+                snapshot.membership != prevSnapshot.membership)
         _state.update {
             if (snapshot.version < it.deviceCatalogSnapshot.version) it
             else it.copy(deviceCatalogSnapshot = snapshot, deviceCatalogUnavailable = false).reconcileDirectory()
+        }
+        if (changed) {
+            invalidateArchiveReads(discard = true)
+            scheduleWidgetSnapshotSync()
         }
     }
 
@@ -6239,7 +6271,8 @@ class AppViewModel(context: Context) {
                     if (lastDeviceArchiveAllBooks.isNotEmpty()) {
                         lastDeviceArchiveAllBooks
                     } else {
-                        val books = _state.value.deviceBooks.filter { showHidden || !it.hidden }
+                        val snapshotState = _state.value
+                        val books = snapshotState.deviceBooks.filter { showHidden || !snapshotState.deviceHidden(it) }
                         val sessions = vault.listReadingSessions()
                         val completions = vault.listReadingCompletions()
                         app.bookdock.android.data.device.DeviceReadingStatistics.compute(
@@ -6260,9 +6293,10 @@ class AppViewModel(context: Context) {
             }
             val deviceTags = _state.value.deviceCatalogSnapshot.membership.mapValues { it.value.tags }
             val local = app.bookdock.android.model.filterLocalArchiveBooks(deviceAll, query, deviceTags)
+            val hiddenServerIds = _state.value.hiddenServerArchiveBookIds()
             val remote = if (server != null && account != null) {
                 try {
-                    fetchAllArchiveBooks(server, showHidden, query)
+                    fetchAllArchiveBooks(server, showHidden, query).filterNot { it.bookId in hiddenServerIds }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -6332,7 +6366,7 @@ class AppViewModel(context: Context) {
                 coroutineScope {
                     val local = async(Dispatchers.IO) {
                         DeviceReadingStatistics.compute(
-                            books = state.deviceBooks.filter { !it.hidden || key.hidden },
+                            books = state.deviceBooks.filter { key.hidden || !state.deviceHidden(it) },
                             memberships = state.deviceCatalogSnapshot.membership,
                             sessions = vault.listReadingSessions(),
                             completions = vault.listReadingCompletions(),
@@ -6487,7 +6521,7 @@ class AppViewModel(context: Context) {
                     "device", "server" -> snapshot.resolveBookByStableId("${link.source}:${link.id}")
                     else -> null
                 }
-                if (item != null) {
+                if (item != null && (snapshot.showsHiddenBooks || !snapshot.isBookEffectivelyHidden(item))) {
                     openBook(item)
                 } else {
                     showToast(localizedContext.getString(R.string.widget_book_unavailable))
@@ -6544,12 +6578,15 @@ class AppViewModel(context: Context) {
             longestStreak = summary.longestStreak,
         )
 
+        val hiddenLookup = current.makePrivateHiddenServerLookup()
         val recentItem: LibraryBookItem? = buildList<LibraryBookItem> {
             current.deviceBooks.forEach { dev ->
-                if (!dev.hidden && dev.deletedAtMs == null) add(LibraryBookItem.Device(dev))
+                if (!current.deviceHidden(dev) && dev.deletedAtMs == null) add(LibraryBookItem.Device(dev))
             }
             current.serverBooks.forEach { srv ->
-                if (!srv.hidden && srv.deletedAtMs == null) add(LibraryBookItem.Server(current.applyLocalProgress(srv)))
+                if (!srv.hidden && !hiddenLookup.isHidden(srv) && srv.deletedAtMs == null) {
+                    add(LibraryBookItem.Server(current.applyLocalProgress(srv)))
+                }
             }
         }.maxByOrNull { it.lastReadAtMs ?: 0L }?.takeIf { (it.lastReadAtMs ?: 0L) > 0L }
 
@@ -6650,7 +6687,7 @@ class AppViewModel(context: Context) {
                     return@launch
                 }
                 val (deviceSnap, deviceAllBooks) = withContext(Dispatchers.IO) {
-                    val visibleDeviceBooks = if (showHidden) st.deviceBooks else st.deviceBooks.filter { !it.hidden }
+                    val visibleDeviceBooks = if (showHidden) st.deviceBooks else st.deviceBooks.filter { !st.deviceHidden(it) }
                     val sessions = vault.listReadingSessions()
                     val completions = vault.listReadingCompletions()
                     val markCounts = vault.listAllMarkCounts()
@@ -6691,7 +6728,8 @@ class AppViewModel(context: Context) {
                         range, offset, deviceSnap, remote.summary, ArchiveSummary(scopeFinishedBooks = remote.yearFinished),
                         remote.daily, emptyList(), emptyList(), emptyList(), emptyList(), emptyList(),
                     ) else deviceSnap
-                    val books = (deviceAllBooks + remote?.books.orEmpty())
+                    val hiddenServerIds = _state.value.hiddenServerArchiveBookIds()
+                    val books = (deviceAllBooks + remote?.books.orEmpty().filterNot { it.bookId in hiddenServerIds })
                         .distinctBy { it.isDevice to it.bookId }
                         .sortedWith(ArchiveBookQuery().sortComparator())
                     val snapshot = merged.copy(
@@ -7207,9 +7245,13 @@ class AppViewModel(context: Context) {
         }
     }
 
-    fun editArchiveBookMark(mark: app.bookdock.android.model.ReaderMark, target: app.bookdock.android.model.BookArchiveTarget) {
+    fun editArchiveBookMark(
+        mark: app.bookdock.android.model.ReaderMark,
+        target: app.bookdock.android.model.BookArchiveTarget,
+        onCommitted: (() -> Unit)? = null,
+    ) {
         if (_state.value.archiveBookMarks.none { it.id == mark.id }) return
-        mutateArchiveNotes(target) { server ->
+        mutateArchiveNotes(target, onCommitted) { server ->
             if (target.isDevice) {
                 withContext(Dispatchers.IO) {
                     app.bookdock.android.data.device.DeviceReadingRecords(vault, target.bookId).edit(mark)

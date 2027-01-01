@@ -140,13 +140,22 @@ fun ArchiveScreen(
     var showModuleSheet by remember { mutableStateOf(false) }
 
     // Mirrors iOS `recentBooks`: reading-status books with progress, ordered by lastReadAt, capped at 8.
-    val recentBooks = remember(state.deviceBooks, state.serverBooks, state.showsHiddenBooks) {
+    val recentBooks = remember(
+        state.deviceBooks,
+        state.serverBooks,
+        state.showsHiddenBooks,
+        state.deviceCatalogSnapshot,
+        state.deviceCatalogUnavailable,
+        state.catalogVisibility,
+        state.cachedCatalogVisibility,
+    ) {
+        val hiddenLookup = if (!state.showsHiddenBooks) state.makePrivateHiddenServerLookup() else null
         val device = state.deviceBooks.asSequence()
-            .filter { state.showsHiddenBooks || !it.hidden }
+            .filter { state.showsHiddenBooks || !state.deviceHidden(it) }
             .filter { it.readStatus != "finished" && (it.lastReadAtMs != null || it.progressPercent > 0) }
             .map { LibraryBookItem.Device(it) }
         val server = state.serverBooks.asSequence()
-            .filter { state.showsHiddenBooks || (it.effectiveHidden != true && !it.hidden) }
+            .filter { hiddenLookup == null || (!it.hidden && !hiddenLookup.isHidden(it)) }
             .filter { it.deletedAtMs == null && it.readStatus != "finished" && (it.lastReadAtMs != null || it.progressPercent > 0) }
             .map { LibraryBookItem.Server(it, isDownloaded = it.id in state.downloadedBookIds) }
         (device + server)

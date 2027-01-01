@@ -102,6 +102,7 @@ import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.components.ContinuousRoundedCornerShape
+import app.bookdock.android.ui.interactions.StarRatingView
 import app.bookdock.android.ui.theme.BookdockTheme
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -135,6 +136,7 @@ internal fun ReaderNotesSheet(
     onSortChange: (BookNoteSort) -> Unit,
     onJump: (String) -> Unit,
     onJumpUnavailable: () -> Unit,
+    onOpenIdeaDetail: ((ReaderMark) -> Unit)? = null,
     onEditMark: (ReaderMark) -> Unit,
     onDeleteMark: (ReaderMark) -> Unit,
     onBatchDelete: (List<ReaderMark>, () -> Unit) -> Unit,
@@ -615,6 +617,9 @@ internal fun ReaderNotesSheet(
                     }
                 }
             },
+            onOpenIdeaDetail = if (!selecting && mark.type == ReaderMarkType.NOTE && onOpenIdeaDetail != null) {
+                { onOpenIdeaDetail(mark) }
+            } else null,
             isLifted = notesContextMenu.activeRequest?.anchorKey == mark.id,
             onLongClickBounds = { bounds ->
                 openNoteContextMenu(mark, bounds, showTimeMeta = showTimeMeta)
@@ -1227,6 +1232,7 @@ private fun NoteCardRow(
     isLifted: Boolean = false,
     onLongClickBounds: ((Rect) -> Unit)? = null,
     onClick: () -> Unit,
+    onOpenIdeaDetail: (() -> Unit)? = null,
     onLongClick: () -> Unit,
     onDismissMenu: () -> Unit,
     onJump: () -> Unit,
@@ -1310,12 +1316,47 @@ private fun NoteCardRow(
                     }
                     ReaderMarkType.NOTE -> {
                         val noteBody = mark.note?.trim().orEmpty()
-                        if (noteBody.isNotEmpty()) {
-                            ExpandableNoteText(noteBody, bodyLineLimit ?: Int.MAX_VALUE, colors.ink, 15.0, 22, FontWeight.Medium)
-                        }
-                        IdeaStrip(imageStore, mark.images, 52)
                         val quote = mark.text.trim()
-                        if (quote.isNotEmpty()) ExcerptQuote(quote)
+                        val bodyContent: @Composable () -> Unit = {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (noteBody.isNotEmpty()) {
+                                    ExpandableNoteText(noteBody, bodyLineLimit ?: Int.MAX_VALUE, colors.ink, 15.0, 22, FontWeight.Medium)
+                                }
+                                IdeaStrip(imageStore, mark.images, 52)
+                            }
+                        }
+                        if (onOpenIdeaDetail != null && !selecting) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(
+                                        role = Role.Button,
+                                        onClickLabel = stringResource(R.string.idea_title),
+                                        onClick = onOpenIdeaDetail,
+                                    ),
+                            ) {
+                                bodyContent()
+                            }
+                            if (quote.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(
+                                            role = Role.Button,
+                                            onClickLabel = stringResource(R.string.notes_jump_to_text),
+                                            onClick = onJump,
+                                        ),
+                                ) {
+                                    ExcerptQuote(quote)
+                                }
+                            }
+                        } else {
+                            bodyContent()
+                            if (quote.isNotEmpty()) ExcerptQuote(quote)
+                        }
                     }
                     ReaderMarkType.HIGHLIGHT -> {
                         val quote = mark.text.trim().ifEmpty { mark.chapter.orEmpty() }
@@ -1393,60 +1434,65 @@ private fun ReviewNoteRow(
     onDelete: (() -> Unit)?,
 ) {
     val colors = BookdockTheme.colors
-    Row(
+    val reviewLabel = stringResource(R.string.archive_kind_review)
+    val heading = review.title?.trim().takeUnless { it.isNullOrEmpty() } ?: reviewLabel
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(ContinuousRoundedCornerShape(14.dp))
             .background(colors.surface)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top,
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .clip(BookdockShapeTokens.control)
-                .background(colors.ink.copy(alpha = 0.08f))
-                .padding(horizontal = 7.dp, vertical = 3.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = stringResource(R.string.archive_kind_review),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                color = colors.inkSecondary,
+                text = heading,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            val rating = review.rating
-            if (!review.title.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(colors.groupedCanvas)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            ) {
                 Text(
-                    text = review.title.orEmpty(),
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.ink,
+                    text = reviewLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.inkSecondary,
                 )
             }
-            if (review.body.isNotBlank()) {
-                ExpandableNoteText(review.body.trim(), 6, colors.ink, 15.0, 21)
-            }
-            val meta = buildList {
-                if (rating != null) add(stringResource(R.string.archive_review_rating_fmt, rating))
-                if (review.createdAt > 0L) add(formatMarkDate(review.createdAt))
-            }
-            if (meta.isNotEmpty()) {
-                Text(text = meta.joinToString(" · "), fontSize = 11.sp, color = colors.inkTertiary)
+            if (onDelete != null) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = stringResource(R.string.action_delete),
+                    tint = colors.inkTertiary,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clickable(role = Role.Button, onClick = onDelete),
+                )
             }
         }
-        if (onDelete != null) {
-            Icon(
-                imageVector = Icons.Outlined.Delete,
-                contentDescription = stringResource(R.string.action_delete),
-                tint = colors.inkTertiary,
-                modifier = Modifier
-                    .size(18.dp)
-                    .clickable(role = Role.Button, onClick = onDelete),
+        review.rating?.let { rating ->
+            StarRatingView(rating = rating, starSize = 14.dp)
+        }
+        if (review.body.isNotBlank()) {
+            ExpandableNoteText(review.body.trim(), 6, colors.ink, 15.0, 21)
+        }
+        if (review.createdAt > 0L) {
+            Text(
+                text = formatMarkDate(review.createdAt),
+                fontSize = 11.sp,
+                color = colors.inkTertiary,
             )
         }
     }

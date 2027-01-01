@@ -135,6 +135,7 @@ internal fun BookArchiveScreen(
     onSaveEditedMark: (ReaderMark) -> Unit,
     onDeleteReview: (ArchiveReviewItem) -> Unit,
     onOpenBookAtCfi: (String) -> Unit,
+    onOpenIdeaDetail: ((ReaderMark) -> Unit)? = null,
     onShowToast: (String) -> Unit,
     onOpenExport: (() -> Unit)? = null,
     onOpenLink: (() -> Unit)? = null,
@@ -392,6 +393,7 @@ internal fun BookArchiveScreen(
                                 if (libraryBook != null) onOpenBookAtCfi(cfi) else onShowToast(noLinkedBookMsg)
                             },
                             onJumpUnavailable = { onShowToast(jumpUnavailableMsg) },
+                            onOpenIdeaDetail = onOpenIdeaDetail,
                             onEditMark = { mark -> editingMark = mark },
                             onDeleteMark = { mark -> pendingDeleteMarks = listOf(mark) },
                             onBatchDelete = onBatchDeleteMarks,

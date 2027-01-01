@@ -77,6 +77,7 @@ import app.bookdock.android.data.server.IdeaDiscussion
 import app.bookdock.android.data.server.IdeaLiker
 import app.bookdock.android.model.InstanceReview
 import app.bookdock.android.model.InteractionAuthor
+import app.bookdock.android.model.ReaderMark
 import app.bookdock.android.model.ReaderVisibility
 import app.bookdock.android.model.ReviewBodyFormat
 import app.bookdock.android.model.ReviewDiscussion
@@ -89,6 +90,8 @@ import app.bookdock.android.ui.components.BookdockPillButton
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockSegmentedControl
 import app.bookdock.android.ui.components.BookdockShapeTokens
+import app.bookdock.android.ui.reader.IdeaImages
+import app.bookdock.android.ui.reader.IdeaStrip
 import app.bookdock.android.ui.reader.commentAccess
 import app.bookdock.android.ui.reader.formatRelativeIdeaTime
 import app.bookdock.android.ui.theme.BookdockTheme
@@ -99,15 +102,18 @@ import org.json.JSONObject
 sealed interface DiscussionTarget : java.io.Serializable {
     data class Review(val id: String) : DiscussionTarget
     data class Idea(val id: String, val revisionId: String? = null) : DiscussionTarget
+    data class LocalIdea(val markId: String) : DiscussionTarget
 }
 
 /**
- * Full-screen discussion page supporting both Reviews and Ideas,
+ * Full-screen discussion page supporting Reviews, remote Ideas, and local Ideas,
  * mirroring iOS `DiscussionDetailView`.
  */
 @Composable
-fun DiscussionDetailScreen(
+internal fun DiscussionDetailScreen(
     target: DiscussionTarget,
+    localIdea: ReaderMark? = null,
+    localImages: IdeaImages? = null,
     initialLikesTab: Boolean = false,
     focusCommentId: String? = null,
     reloadKey: Int = 0,
@@ -121,6 +127,9 @@ fun DiscussionDetailScreen(
     loadCommentLikers: (suspend (reviewId: String, commentId: String) -> Result<List<app.bookdock.android.data.server.IdeaLiker>>)? = null,
     onOpenAuthor: (InteractionAuthor) -> Unit,
     onEditReview: ((InstanceReview) -> Unit)? = null,
+    onEditIdea: ((ReaderMark) -> Unit)? = null,
+    onShareIdea: ((ReaderMark) -> Unit)? = null,
+    onDeleteIdea: ((ReaderMark) -> Unit)? = null,
     onBack: () -> Unit,
     onShowToast: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -183,6 +192,7 @@ fun DiscussionDetailScreen(
                     res.onSuccess { ideaData = it }
                         .onFailure(::handleReadError)
                 }
+                is DiscussionTarget.LocalIdea -> Unit
             }
             loading = false
         }
@@ -194,22 +204,27 @@ fun DiscussionDetailScreen(
     val comments: List<JSONObject> = when (target) {
         is DiscussionTarget.Review -> reviewData?.comments.orEmpty()
         is DiscussionTarget.Idea -> ideaData?.comments.orEmpty()
+        is DiscussionTarget.LocalIdea -> emptyList()
     }
     val likers: List<InteractionAuthor> = when (target) {
         is DiscussionTarget.Review -> reviewData?.likers.orEmpty()
         is DiscussionTarget.Idea -> ideaData?.likers.orEmpty().map { InteractionAuthor(it.id, it.name, it.avatarKey) }
+        is DiscussionTarget.LocalIdea -> emptyList()
     }
     val canComment = when (target) {
         is DiscussionTarget.Review -> reviewData?.review?.visibility == ReaderVisibility.SHARED
         is DiscussionTarget.Idea -> ideaData?.idea?.mark?.visibility == ReaderVisibility.SHARED
+        is DiscussionTarget.LocalIdea -> false
     }
     val liked = when (target) {
         is DiscussionTarget.Review -> reviewData?.review?.liked == true
         is DiscussionTarget.Idea -> ideaData?.idea?.liked == true
+        is DiscussionTarget.LocalIdea -> false
     }
     val likeCount = when (target) {
         is DiscussionTarget.Review -> reviewData?.review?.likeCount ?: 0
         is DiscussionTarget.Idea -> ideaData?.idea?.likes ?: 0
+        is DiscussionTarget.LocalIdea -> 0
     }
 
     LaunchedEffect(focusCommentId, comments, selectedTab) {
@@ -225,6 +240,7 @@ fun DiscussionDetailScreen(
     suspend fun runAction(action: IdeaAction): Result<Unit> = when (target) {
         is DiscussionTarget.Review -> performReviewAction(target.id, action)
         is DiscussionTarget.Idea -> performIdeaAction(target.id, action)
+        is DiscussionTarget.LocalIdea -> Result.failure(IllegalStateException("Local ideas do not support discussion actions"))
     }
 
     Column(
@@ -268,7 +284,15 @@ fun DiscussionDetailScreen(
                 modifier = Modifier.weight(1f),
             )
             val rev = reviewData?.review
-            if (target is DiscussionTarget.Review && rev != null && (rev.own || rev.canDelete)) {
+            val ideaMarkForMenu: ReaderMark? = when (target) {
+                is DiscussionTarget.Idea -> ideaData?.idea?.takeIf { it.own }?.mark
+                is DiscussionTarget.LocalIdea -> localIdea
+                is DiscussionTarget.Review -> null
+            }
+            val showReviewMenu = target is DiscussionTarget.Review && rev != null && (rev.own || rev.canDelete)
+            val showIdeaMenu = ideaMarkForMenu != null &&
+                (onEditIdea != null || onShareIdea != null || onDeleteIdea != null)
+            if (showReviewMenu || showIdeaMenu) {
                 Box {
                     Box(
                         modifier = Modifier
@@ -288,24 +312,56 @@ fun DiscussionDetailScreen(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
                     ) {
-                        if (rev.own && onEditReview != null) {
-                            BookdockMenuItem(
-                                text = stringResource(R.string.resource_edit),
-                                onClick = {
-                                    menuExpanded = false
-                                    onEditReview(rev)
-                                },
-                            )
-                        }
-                        if (rev.canDelete) {
-                            BookdockMenuItem(
-                                text = stringResource(R.string.action_delete),
-                                destructive = true,
-                                onClick = {
-                                    menuExpanded = false
-                                    confirmingDeleteSubject = true
-                                },
-                            )
+                        if (showReviewMenu) {
+                            if (rev.own && onEditReview != null) {
+                                BookdockMenuItem(
+                                    text = stringResource(R.string.resource_edit),
+                                    onClick = {
+                                        menuExpanded = false
+                                        onEditReview(rev)
+                                    },
+                                )
+                            }
+                            if (rev.canDelete) {
+                                BookdockMenuItem(
+                                    text = stringResource(R.string.action_delete),
+                                    destructive = true,
+                                    onClick = {
+                                        menuExpanded = false
+                                        confirmingDeleteSubject = true
+                                    },
+                                )
+                            }
+                        } else if (ideaMarkForMenu != null) {
+                            if (onEditIdea != null) {
+                                BookdockMenuItem(
+                                    text = stringResource(R.string.notes_edit_note),
+                                    onClick = {
+                                        menuExpanded = false
+                                        onEditIdea(ideaMarkForMenu)
+                                    },
+                                )
+                            }
+                            if (onShareIdea != null) {
+                                BookdockMenuItem(
+                                    text = stringResource(R.string.action_share),
+                                    onClick = {
+                                        menuExpanded = false
+                                        onShareIdea(ideaMarkForMenu)
+                                    },
+                                )
+                            }
+                            if (onDeleteIdea != null) {
+                                if (onEditIdea != null || onShareIdea != null) BookdockMenuDivider()
+                                BookdockMenuItem(
+                                    text = stringResource(R.string.action_delete),
+                                    destructive = true,
+                                    onClick = {
+                                        menuExpanded = false
+                                        confirmingDeleteSubject = true
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -315,8 +371,8 @@ fun DiscussionDetailScreen(
         }
 
         when {
-            loading && reviewData == null && ideaData == null -> BookdockSkeleton(SkeletonLayout.DISCUSSION)
-            errorMessage != null && reviewData == null && ideaData == null -> {
+            target !is DiscussionTarget.LocalIdea && loading && reviewData == null && ideaData == null -> BookdockSkeleton(SkeletonLayout.DISCUSSION)
+            target !is DiscussionTarget.LocalIdea && errorMessage != null && reviewData == null && ideaData == null -> {
                 Column(
                     modifier = Modifier.fillMaxSize().padding(28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -365,6 +421,9 @@ fun DiscussionDetailScreen(
                                             loadContentImage = loadContentImage,
                                             onOpenAuthor = onOpenAuthor,
                                         )
+                                    }
+                                    is DiscussionTarget.LocalIdea -> localIdea?.let { mark ->
+                                        LocalIdeaSubjectContent(mark, localImages)
                                     }
                                 }
                                 if (canComment) {
@@ -802,30 +861,56 @@ fun DiscussionDetailScreen(
         }
     }
 
-    if (confirmingDeleteSubject && target is DiscussionTarget.Review) {
-        BookdockDialog(
-            onDismissRequest = { confirmingDeleteSubject = false },
-            title = stringResource(R.string.review_delete_title),
-        ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                onClick = {
-                    confirmingDeleteSubject = false
-                    busy = true
-                    scope.launch {
-                        val res = deleteReview(target.id)
-                        busy = false
-                        if (res.isSuccess) onBack()
-                        else res.exceptionOrNull()?.message?.let(onShowToast)
-                    }
-                },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { confirmingDeleteSubject = false },
-            )
+    if (confirmingDeleteSubject) {
+        val ideaToDelete: ReaderMark? = when (target) {
+            is DiscussionTarget.Idea -> ideaData?.idea?.takeIf { it.own }?.mark
+            is DiscussionTarget.LocalIdea -> localIdea
+            is DiscussionTarget.Review -> null
+        }
+        if (target is DiscussionTarget.Review) {
+            BookdockDialog(
+                onDismissRequest = { confirmingDeleteSubject = false },
+                title = stringResource(R.string.review_delete_title),
+            ) {
+                BookdockDialogAction(
+                    text = stringResource(R.string.action_delete),
+                    destructive = true,
+                    onClick = {
+                        confirmingDeleteSubject = false
+                        busy = true
+                        scope.launch {
+                            val res = deleteReview(target.id)
+                            busy = false
+                            if (res.isSuccess) onBack()
+                            else res.exceptionOrNull()?.message?.let(onShowToast)
+                        }
+                    },
+                )
+                BookdockMenuDivider()
+                BookdockDialogAction(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { confirmingDeleteSubject = false },
+                )
+            }
+        } else if (ideaToDelete != null && onDeleteIdea != null) {
+            BookdockDialog(
+                onDismissRequest = { confirmingDeleteSubject = false },
+                title = stringResource(R.string.archive_delete_notes_confirm_fmt, 1),
+            ) {
+                BookdockDialogAction(
+                    text = stringResource(R.string.action_delete),
+                    destructive = true,
+                    onClick = {
+                        confirmingDeleteSubject = false
+                        onDeleteIdea(ideaToDelete)
+                    },
+                )
+                BookdockMenuDivider()
+                BookdockDialogAction(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = { confirmingDeleteSubject = false },
+                )
+            }
         }
     }
 
@@ -1050,4 +1135,49 @@ private fun IdeaSubjectContent(
             )
         }
     }
+}
+
+@Composable
+private fun LocalIdeaSubjectContent(
+    mark: ReaderMark,
+    store: IdeaImages?,
+) {
+    val colors = BookdockTheme.colors
+    mark.createdAt?.let {
+        val rel = formatRelativeIdeaTime(it, discussion = true)
+        val edited = mark.updatedAt != null && mark.updatedAt != it
+        val editedLabel = stringResource(R.string.idea_edited_label)
+        Text(
+            text = if (edited) "$rel · $editedLabel" else rel,
+            fontSize = 11.5.sp,
+            color = colors.inkTertiary,
+        )
+    }
+    if (mark.text.isNotBlank()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(BookdockShapeTokens.control)
+                .background(colors.ink.copy(alpha = 0.04f))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Text(
+                text = mark.text,
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+                color = colors.inkSecondary,
+            )
+        }
+    }
+    if (!mark.note.isNullOrBlank()) {
+        SelectionContainer {
+            Text(
+                text = mark.note.orEmpty(),
+                fontSize = 15.sp,
+                lineHeight = 23.sp,
+                color = colors.ink,
+            )
+        }
+    }
+    if (store != null) IdeaStrip(store, mark.images, size = 96)
 }

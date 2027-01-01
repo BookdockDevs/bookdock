@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
@@ -539,6 +540,18 @@ fun RootScreen(
                                 onSaveEditedMark = { mark -> viewModel.editArchiveBookMark(mark, target) },
                                 onDeleteReview = { review -> viewModel.deleteArchiveBookReview(review.id, target) },
                                 onOpenBookAtCfi = { cfi -> libraryBook?.let { viewModel.openBookAtCfi(it, cfi) } },
+                                onOpenIdeaDetail = { mark ->
+                                    val dest = if (!target.isDevice && state.connectedAccount != null) {
+                                        DiscussionTarget.Idea(
+                                            id = mark.id,
+                                            revisionId = state.archiveBookNotesRevisionId.ifBlank { null },
+                                        )
+                                    } else {
+                                        DiscussionTarget.LocalIdea(markId = mark.id)
+                                    }
+                                    openDiscussion(dest)
+                                    navController.currentBackStackEntry?.savedStateHandle?.set("archiveTarget", target)
+                                },
                                 onShowToast = viewModel::showToast,
                                 onOpenExport = { showBookExport = true },
                                 onOpenLink = if (canLink) ({ showLocator = true }) else null,
@@ -819,8 +832,32 @@ fun RootScreen(
                             var editingReviewMode by remember(target.first) {
                                 mutableStateOf<app.bookdock.android.ui.interactions.ReviewEditorMode.Server?>(null)
                             }
+                            var editingIdeaMark by remember(target.first) {
+                                mutableStateOf<app.bookdock.android.model.ReaderMark?>(null)
+                            }
+                            val ideaCtx = entry.savedStateHandle.get<app.bookdock.android.model.BookArchiveTarget>("archiveTarget")
+                            val localId = (target.first as? DiscussionTarget.LocalIdea)?.markId
+                            val activeLocalIdea = localId?.let { id -> state.archiveBookMarks.find { it.id == id } }
+                            if ((ideaCtx != null && ideaCtx != state.archiveOwner) ||
+                                (localId != null && (ideaCtx == null || activeLocalIdea == null))
+                            ) {
+                                LaunchedEffect(entry) {
+                                    if (navController.currentBackStackEntry == entry) navController.popBackStack()
+                                }
+                                return@composable
+                            }
+                            if (ideaCtx != null) {
+                                LaunchedEffect(state.archiveBookNotesMutationError) {
+                                    state.archiveBookNotesMutationError?.let(viewModel::showToast)
+                                }
+                            }
+                            val discussionContext = androidx.compose.ui.platform.LocalContext.current
                             app.bookdock.android.ui.interactions.DiscussionDetailScreen(
                                 target = target.first,
+                                localIdea = activeLocalIdea,
+                                localImages = if (activeLocalIdea != null && ideaCtx != null) {
+                                    remember(ideaCtx) { viewModel.archiveIdeaImages(ideaCtx) }
+                                } else null,
                                 focusCommentId = target.second,
                                 initialLikesTab = target.third,
                                 reloadKey = discussionReloadSeq,
@@ -841,9 +878,62 @@ fun RootScreen(
                                         existing = rev,
                                     )
                                 },
+                                onEditIdea = if (ideaCtx != null) ({ mark -> editingIdeaMark = mark }) else null,
+                                onShareIdea = if (ideaCtx != null) ({ mark ->
+                                    val body = listOfNotNull(
+                                        mark.note?.takeIf { it.isNotBlank() },
+                                        mark.text.takeIf { it.isNotBlank() },
+                                    ).joinToString("\n\n")
+                                    val shareText = if (mark.chapter.isNullOrBlank()) body else "${mark.chapter}\n\n$body"
+                                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(android.content.Intent.EXTRA_SUBJECT, ideaCtx.title)
+                                        putExtra(android.content.Intent.EXTRA_TEXT, shareText)
+                                    }
+                                    discussionContext.startActivity(android.content.Intent.createChooser(send, null))
+                                }) else null,
+                                onDeleteIdea = if (ideaCtx != null) ({ mark ->
+                                    viewModel.deleteArchiveBookMarks(ideaCtx, listOf(mark)) {
+                                        if (navController.currentBackStackEntry == entry) navController.popBackStack()
+                                    }
+                                }) else null,
                                 onBack = { navController.popBackStack() },
                                 onShowToast = viewModel::showToast,
                             )
+                            editingIdeaMark?.let { mark ->
+                                var textValue by remember(mark.id) { mutableStateOf(mark.note.orEmpty()) }
+                                app.bookdock.android.ui.components.BookdockDialog(
+                                    onDismissRequest = { editingIdeaMark = null },
+                                    title = stringResource(R.string.archive_edit_note_title),
+                                ) {
+                                    app.bookdock.android.ui.components.BookdockDialogTextField(
+                                        value = textValue,
+                                        onValueChange = { textValue = it },
+                                        placeholder = stringResource(R.string.archive_edit_note_title),
+                                        autoFocus = true,
+                                    )
+                                    app.bookdock.android.ui.components.BookdockMenuDivider()
+                                    app.bookdock.android.ui.components.BookdockDialogAction(
+                                        text = stringResource(R.string.action_save),
+                                        emphasized = true,
+                                        enabled = !state.archiveBookNotesBusy && ideaCtx != null,
+                                        onClick = {
+                                            val updated = mark.copy(note = textValue.trim())
+                                            if (ideaCtx != null) {
+                                                viewModel.editArchiveBookMark(updated, ideaCtx) {
+                                                    editingIdeaMark = null
+                                                    discussionReloadSeq++
+                                                }
+                                            }
+                                        },
+                                    )
+                                    app.bookdock.android.ui.components.BookdockMenuDivider()
+                                    app.bookdock.android.ui.components.BookdockDialogAction(
+                                        text = stringResource(R.string.action_cancel),
+                                        onClick = { editingIdeaMark = null },
+                                    )
+                                }
+                            }
                             editingReviewMode?.let { mode ->
                                 app.bookdock.android.ui.interactions.BookReviewEditorSheet(
                                     mode = mode,
@@ -2118,7 +2208,17 @@ internal fun BookdockBottomBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .then(surfaceModifier),
+            .then(surfaceModifier)
+            .pointerInput(Unit) {
+                // Consume taps, long-presses, and drags over the divider, side padding,
+                // and navigation-bar inset so underlying full-screen tabs cannot be hit.
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            },
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
         Row(
