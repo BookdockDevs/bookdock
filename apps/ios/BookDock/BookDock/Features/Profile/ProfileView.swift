@@ -699,7 +699,7 @@ struct ProfileView: View {
         return HStack(spacing: 12) {
             BookCoverView(book: item, server: activeServer, compact: true)
                 .frame(width: 48, height: 68)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)

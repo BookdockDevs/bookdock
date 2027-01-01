@@ -64,10 +64,38 @@ export function mergeNativeReadingSummary(remote?: NativeSummary | null, device?
 export function mergeNativeArchiveStats<T extends NativeBook>(
   remote: NativeStats<T>,
   device: NativeStats<T>,
+  allTimeToday?: string | null,
 ) {
+  const daily = mergeDaily(remote.daily, device.daily)
+  const summary = mergeNativeReadingSummary(remote.summary, device.summary)
+  if (summary && remote.summary && device.summary) {
+    const qualified = daily.filter((day) => day.durationSeconds >= 60).map((day) => day.date)
+    const asDay = (date: string) => Date.parse(`${date}T00:00:00Z`) / 86_400_000
+    const today = allTimeToday ? asDay(allTimeToday) : undefined
+    let previous: number | undefined
+    let run = 0
+    let longest = 0
+    let current = 0
+    for (const date of qualified) {
+      const day = asDay(date)
+      run = previous !== undefined && day === previous + 1 ? run + 1 : 1
+      longest = Math.max(longest, run)
+      if (today !== undefined && (day === today || day === today - 1)) current = run
+      previous = day
+    }
+    if (summary.scope && remote.summary.scope && device.summary.scope) {
+      summary.scope.totalDays = qualified.length
+      summary.scope.longestStreak = longest
+    }
+    if (today !== undefined) {
+      summary.totalDays = qualified.length
+      summary.longestStreak = longest
+      summary.currentStreak = current
+    }
+  }
   return {
-    summary: mergeNativeReadingSummary(remote.summary, device.summary),
-    daily: mergeDaily(remote.daily, device.daily),
+    summary,
+    daily,
     yearlyDaily: mergeDaily(remote.yearlyDaily, device.yearlyDaily),
     hourly: mergeHourly(remote.hourly, device.hourly),
     byBook: mergeByBook(remote.byBook, device.byBook),

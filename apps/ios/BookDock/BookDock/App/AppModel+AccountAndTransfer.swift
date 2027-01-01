@@ -347,6 +347,7 @@ extension AppModel {
 
     func dismissReader() {
         cancelReaderOpen()
+        if let publication { PublicationReader.allowParkingOnClose(publication.id) }
         publication = nil
     }
 

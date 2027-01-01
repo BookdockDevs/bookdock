@@ -678,7 +678,7 @@ struct ReaderAIChatSheet: View {
                 .background(.regularMaterial)
             )
         }
-        if activeConversation != nil && activeOption == nil {
+        if !loadingCapabilities && activeConversation != nil && activeOption == nil {
             return AnyView(
                 HStack(spacing: 12) {
                     Text(bookDockText("原对话的模型暂不可用"))
@@ -760,8 +760,8 @@ struct ReaderAIChatSheet: View {
                                     precedingUserContext: precedingUserContext
                                 )
                                 .id(item.id)
-                            case let .streaming(text, toolStatus):
-                                assistantPendingBubble(text: text, toolStatus: toolStatus)
+                            case let .streaming(text, toolStatus, completing):
+                                assistantPendingBubble(text: text, toolStatus: toolStatus, completing: completing)
                                     .id(item.id)
                             }
                         }
@@ -1158,7 +1158,7 @@ struct ReaderAIChatSheet: View {
         }
     }
 
-    private func assistantPendingBubble(text: String, toolStatus: String?) -> some View {
+    private func assistantPendingBubble(text: String, toolStatus: String?, completing: Bool) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 6) {
                 if text.isEmpty {
@@ -1172,13 +1172,15 @@ struct ReaderAIChatSheet: View {
                 } else {
                     AIMarkdownView(content: text)
                         .textSelection(.enabled)
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.mini)
-                        if let toolStatus {
-                            Text(toolStatus)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    if !completing {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            if let toolStatus {
+                                Text(toolStatus)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -1287,7 +1289,7 @@ struct ReaderAIChatSheet: View {
 
                     Spacer(minLength: 4)
 
-                    if sending {
+                    if sending && store.streamState?.completing != true {
                         Button(action: cancelCurrentGeneration) {
                             Image(systemName: "stop.circle.fill")
                                 .font(.title2)
@@ -1320,7 +1322,7 @@ struct ReaderAIChatSheet: View {
 
     @ViewBuilder
     private var modelControl: some View {
-        if loadingCapabilities && options.isEmpty {
+        if loadingCapabilities && activeOption == nil {
             HStack(spacing: 6) {
                 ProgressView()
                     .controlSize(.mini)
@@ -1628,8 +1630,9 @@ struct ReaderAIChatSheet: View {
         let account = server?.account
         let initialDeviceOpts = (try? ReaderAI.shared.deviceOptions(account: account)) ?? []
         let cached = server?.cachedAIStatus
-        applyCapabilities(deviceOpts: initialDeviceOpts, status: cached, account: account)
-        loadingCapabilities = options.isEmpty && activeConversation == nil
+        let awaitingInstance = account != nil && cached == nil && !instanceStatusFailed
+        applyCapabilities(deviceOpts: initialDeviceOpts, status: cached, account: account, awaitingInstance: awaitingInstance)
+        loadingCapabilities = awaitingInstance && activeOption == nil && !explicitlySelected
         defer { loadingCapabilities = false }
         guard let server, let account else { return }
 
@@ -1646,12 +1649,13 @@ struct ReaderAIChatSheet: View {
         } catch {
             guard !Task.isCancelled, server.account == account, !BookDockServer.isCancellation(error) else { return }
             instanceStatusFailed = true
-            if (error as? ServerError)?.deniesAccess == true {
-                accessDenied = true
+            accessDenied = (error as? ServerError)?.deniesAccess == true
+            if accessDenied || cached == nil {
                 applyCapabilities(deviceOpts: initialDeviceOpts, status: nil, account: account)
             }
         }
 
+        loadingCapabilities = false
         if let configuration = await configTask {
             await ReaderAI.shared.syncPersonalConnections(configuration: configuration, account: account, server: server)
             guard !Task.isCancelled, server.account == account else { return }
@@ -1660,7 +1664,7 @@ struct ReaderAIChatSheet: View {
         }
     }
 
-    private func applyCapabilities(deviceOpts: [ReaderAIOption], status: InstanceAIStatus?, account: ServerAccount?) {
+    private func applyCapabilities(deviceOpts: [ReaderAIOption], status: InstanceAIStatus?, account: ServerAccount?, awaitingInstance: Bool = false) {
         var instanceOpts: [ReaderAIOption] = []
         var loadedCommands: [CommandChoiceItem] = []
 
@@ -1710,7 +1714,8 @@ struct ReaderAIChatSheet: View {
                 content: content,
                 device: deviceOpts,
                 instance: instanceOpts,
-                lastInstanceModel: lastInstanceModel
+                lastInstanceModel: lastInstanceModel,
+                awaitingInstance: awaitingInstance
             )
         }
     }
@@ -1967,7 +1972,7 @@ struct ReaderAIChatSheet: View {
                     assistantModeID,
                     assistantModes.first { $0.id == assistantModeID }?.prompt
                 ) { job in
-                    store.updateStream(text: job.content, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
+                    store.updateStream(job: job, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
                 }
                 store.finishStream(with: updated, expectedConversationID: streamKey)
                 ReaderAI.shared.setLastActiveConversationID(updated.id, content: content, account: server?.account)
@@ -2004,11 +2009,11 @@ struct ReaderAIChatSheet: View {
                         assistantModeID: assistantModeID,
                         assistantModePrompt: assistantModes.first { $0.id == assistantModeID }?.prompt
                     ) { job in
-                        store.updateStream(text: job.content, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
+                        store.updateStream(job: job, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
                     }
                 } else if let server {
                     updated = try await ReaderAI.shared.regenerate(conversation: conversation, content: content, server: server) { job in
-                        store.updateStream(text: job.content, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
+                        store.updateStream(job: job, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
                     }
                 } else { throw ReaderServiceError.unavailable }
                 store.finishStream(with: updated, expectedConversationID: streamKey)
@@ -2056,14 +2061,14 @@ struct ReaderAIChatSheet: View {
                         content: content, server: server, assistantModeID: assistantModeID,
                         assistantModePrompt: assistantModes.first { $0.id == assistantModeID }?.prompt
                     ) { job in
-                        store.updateStream(text: job.content, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
+                        store.updateStream(job: job, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
                     }
                 } else if let server {
                     updated = try await ReaderAI.shared.editAndRegenerate(
                         conversation: conversation, messageID: messageID, newPrompt: prompt,
                         content: content, server: server
                     ) { job in
-                        store.updateStream(text: job.content, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
+                        store.updateStream(job: job, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
                     }
                 } else { throw ReaderServiceError.unavailable }
                 store.finishStream(with: updated, expectedConversationID: streamKey)
@@ -2189,7 +2194,7 @@ struct ReaderAIChatSheet: View {
                 content: content,
                 server: server
             ) { job in
-                store.updateStream(text: job.content, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
+                store.updateStream(job: job, toolStatus: toolStatusLabel(job.tool), conversationID: streamKey)
             }
             store.finishStream(with: updated, expectedConversationID: streamKey)
             await loadLatestRevisionsIfNeeded(updated)

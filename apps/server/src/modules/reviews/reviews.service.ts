@@ -15,7 +15,7 @@ import type {
   ReviewSummary,
   ReviewUpdateReq,
 } from '@bookdock/shared'
-import { reviewFileReferences, reviewHalvesToRating, reviewRatingToHalves } from '@bookdock/shared'
+import { REVIEW_BODY_MAX_LENGTH, REVIEW_TITLE_MAX_LENGTH, reviewFileReferences, reviewHalvesToRating, reviewRatingToHalves } from '@bookdock/shared'
 
 import { getDb } from '../../db/client'
 import { contentFileProjection, syncContentFiles } from '../../db/content-files'
@@ -346,8 +346,8 @@ export async function createReview(userId: string, input: ReviewCreateReq): Prom
   const files = bodyFormat === 'markdown' ? reviewFileReferences(body ?? '') : { ids: [], imageIds: [], unmanagedImages: false }
   if (files.unmanagedImages) throw new AppError('VALIDATION_ERROR', 'Review images must be uploaded through the editor')
   if (rating == null && body == null) throw new AppError('VALIDATION_ERROR', 'rating or body is required')
-  if (title && title.length > 100) throw new AppError('VALIDATION_ERROR', 'title is too long')
-  if (body && body.length > 20000) throw new AppError('VALIDATION_ERROR', 'body is too long')
+  if (title && title.length > REVIEW_TITLE_MAX_LENGTH) throw new AppError('VALIDATION_ERROR', 'title is too long')
+  if (body && body.length > REVIEW_BODY_MAX_LENGTH) throw new AppError('VALIDATION_ERROR', 'body is too long')
 
   const isSource = !held || (held.link.kind === 'shared' && !!held.link.sourceLibraryId && !!held.link.sourceLibraryBookVersionId)
   const composer = await reviewComposerContext(userId, input.bookVersionId)
@@ -467,7 +467,12 @@ export async function updateReview(userId: string, id: string, patch: ReviewUpda
   const files = bodyFormat === 'markdown' ? reviewFileReferences(body ?? '') : { ids: [], imageIds: [], unmanagedImages: false }
   if (files.unmanagedImages && (body !== row.body || bodyFormat !== row.bodyFormat)) throw new AppError('VALIDATION_ERROR', 'Review images must be uploaded through the editor')
   if (rating == null && body == null) throw new AppError('VALIDATION_ERROR', 'rating or body is required')
-  if (title && title.length > 100) throw new AppError('VALIDATION_ERROR', 'title is too long')
+  if (patch.title !== undefined && title && title.length > REVIEW_TITLE_MAX_LENGTH) {
+    throw new AppError('VALIDATION_ERROR', 'title is too long')
+  }
+  if (patch.body !== undefined && body && body.length > REVIEW_BODY_MAX_LENGTH) {
+    throw new AppError('VALIDATION_ERROR', 'body is too long')
+  }
   const visibility = patch.visibility ?? row.visibility
   // Only a transition INTO shared re-checks publish eligibility (work reads
   // plus the author's own listing). Keeping an already-shared visibility while

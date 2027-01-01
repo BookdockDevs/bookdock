@@ -122,9 +122,15 @@ actor CatalogSync {
         let entries: [String: CatalogSyncEntry]
     }
 
+    private struct Refresh {
+        let id: UUID
+        let task: Task<Void, Never>
+        var waiters: [UUID: CheckedContinuation<[CatalogSyncEntry], Error>] = [:]
+    }
+
     static let shared = CatalogSync(directory: .applicationSupportDirectory.appending(component: "BookDock/Catalog"))
     private let directory: URL
-    private var inFlight: [String: Task<[CatalogSyncEntry], Error>] = [:]
+    private var inFlight: [String: Refresh] = [:]
     private static let cacheLock = NSLock()
     nonisolated(unsafe) private static var memoryEntries: [String: [CatalogSyncEntry]] = [:]
 
@@ -189,21 +195,39 @@ actor CatalogSync {
     func refresh(libraryID: String, server: BookDockServer) async throws -> [CatalogSyncEntry] {
         guard let account = await server.account else { throw ServerError.status(401) }
         let k = key(account, libraryID)
-        if let existing = inFlight[k] {
-            return try await existing.value
-        }
-        let task = Task<[CatalogSyncEntry], Error> {
-            try await self.performRefresh(key: k, libraryID: libraryID, account: account, server: server)
-        }
-        inFlight[k] = task
-        defer {
-            if inFlight[k] == task { inFlight[k] = nil }
-        }
-        return try await withTaskCancellationHandler {
-            try await task.value
+        let waiterID = UUID()
+        let entries = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<[CatalogSyncEntry], Error>) in
+                if inFlight[k] == nil {
+                    let id = UUID()
+                    let task = Task {
+                        let result: Result<[CatalogSyncEntry], Error>
+                        do {
+                            result = .success(try await performRefresh(key: k, libraryID: libraryID, account: account, server: server))
+                        } catch {
+                            result = .failure(error)
+                        }
+                        guard inFlight[k]?.id == id, let refresh = inFlight.removeValue(forKey: k) else { return }
+                        for waiter in refresh.waiters.values { waiter.resume(with: result) }
+                    }
+                    inFlight[k] = Refresh(id: id, task: task)
+                }
+                inFlight[k]?.waiters[waiterID] = waiter
+            }
         } onCancel: {
-            task.cancel()
+            Task { await self.cancelRefreshWaiter(waiterID, key: k) }
         }
+        try Task.checkCancellation()
+        return entries
+    }
+
+    private func cancelRefreshWaiter(_ id: UUID, key: String) {
+        guard let waiter = inFlight[key]?.waiters.removeValue(forKey: id) else { return }
+        if inFlight[key]?.waiters.isEmpty == true {
+            inFlight.removeValue(forKey: key)?.task.cancel()
+        }
+        waiter.resume(throwing: CancellationError())
     }
 
     private func performRefresh(key: String, libraryID: String, account: ServerAccount, server: BookDockServer) async throws -> [CatalogSyncEntry] {
@@ -221,6 +245,7 @@ actor CatalogSync {
                 result = try await server.catalogChanges(libraryID: libraryID, cursor: cursor)
             } catch let error as ServerError where error.code == "LIBRARY_NOT_FOUND" {
                 guard await server.account == account else { throw ServerError.status(403) }
+                try Task.checkCancellation()
                 if previous != nil { try FileManager.default.removeItem(at: file(key)) }
                 withMemoryCache { $0[key] = nil }
                 throw error

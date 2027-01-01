@@ -3048,7 +3048,7 @@ class BookDockServer internal constructor(
         draft: app.bookdock.android.model.ReviewDraft,
         bookVersionId: String,
     ): app.bookdock.android.model.InstanceReview = withContext(Dispatchers.IO) {
-        val fields = prepareReviewFields(draft, original = null).apply {
+        val fields = prepareReviewFields(draft).apply {
             put("bookVersionId", bookVersionId)
         }
         val data = postJson(apiUrl("reviews"), fields.toString()).optJSONObject("data")
@@ -3061,10 +3061,8 @@ class BookDockServer internal constructor(
     suspend fun editReview(
         reviewId: String,
         draft: app.bookdock.android.model.ReviewDraft,
-        original: app.bookdock.android.model.InstanceReview? = null,
     ): app.bookdock.android.model.InstanceReview = withContext(Dispatchers.IO) {
-        val previous = original ?: reviewDiscussion(reviewId).review
-        val fields = prepareReviewFields(draft, original = previous)
+        val fields = prepareReviewFields(draft)
         val data = putJson(apiUrl("reviews", reviewId), fields.toString()).optJSONObject("data")
             ?: throw ServerException.InvalidResponse()
         invalidateReviewCaches()
@@ -3074,17 +3072,14 @@ class BookDockServer internal constructor(
 
     private fun prepareReviewFields(
         draft: app.bookdock.android.model.ReviewDraft,
-        original: app.bookdock.android.model.InstanceReview?,
     ): JSONObject {
         val fields = draft.validatedFields()
         fields.remove("imageIds")
-        val oldIds = original?.files?.map { it.id }.orEmpty()
+        val desired = draft.imageIds ?: return fields
         val imageRegex = Regex("""!\[(?:\\.|[^\]\n])*\]\(<?/api/v1/content-files/(cfile_[A-Za-z0-9_-]{21})>?(?:[ \t]+["'][^\n]*?["'])?\)""")
         var body = draft.body.orEmpty()
         val currentIds = imageRegex.findAll(body).map { it.groupValues[1] }.toList()
-        val desired = draft.imageIds ?: (currentIds + oldIds).distinct()
         require(desired.size <= 100 && desired.all { it.matches(Regex("""^cfile_[A-Za-z0-9_-]{21}$""")) })
-        if (desired.isEmpty() && draft.imageIds == null) return fields
         val wanted = desired.toSet()
         body = imageRegex.replace(body) { match ->
             if (match.groupValues[1] in wanted) match.value else ""

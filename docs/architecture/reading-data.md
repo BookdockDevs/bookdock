@@ -46,6 +46,8 @@ Four account preferences are supported: `auto`, `manual`, `both`, `off`. `both` 
 
 The existing `/archive` shell owns the Reading data and Notes views, including retroactive entries, history, calendar/trend/distribution, corrections, source imports, scoped archive deletion (`all`, `time`, `notes`), and structured export. Book details link to these views subject to existing access checks. Overall metrics share week/month/year/all scopes; reading days require 60 seconds, while shorter valid records still contribute time. Tag time is non-exclusive and uses bars. Structured JSON export is user-owned data, not a recovery contract. It includes the selected `all`, `time` or `notes` scope and may be restricted to one archive; notes scope includes book reviews. It never includes another user's content, discussions, likes, images or attachments. Reading-history JSON backup and restore are not part of the product.
 
+Native archive detail adds device and instance durations on each recorded day in the selected range before qualifying reading days and calculating its longest streak. A bounded range only recalculates its own counters. Recalculating the all-time counters requires all-time daily points.
+
 ## Archive deletion
 
 Scoped archive deletion on `/archive/books/:bookVersionId?scope=...` (and the equivalent local vault clear command) aligns with the `all`, `time`, and `notes` scopes while leaving library book files, reader position (`cfi`), and reading status (`readStatus`) intact:

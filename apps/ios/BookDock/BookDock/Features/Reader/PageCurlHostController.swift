@@ -66,11 +66,14 @@ final class ReaderContainerView: UIView {
 
 @MainActor
 private final class PageCurlDragRecognizer: UIGestureRecognizer {
+    private let slop: CGFloat = 5
     private var touch: UITouch?
     private(set) var origin = CGPoint.zero
     private(set) var displacement = CGPoint.zero
     private(set) var direction: CGFloat = 0
     private(set) var velocityX: CGFloat = 0
+    private(set) var reversed = false
+    private var reversalAnchor: CGFloat = 0
     private var lastTimestamp: TimeInterval = 0
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -89,7 +92,7 @@ private final class PageCurlDragRecognizer: UIGestureRecognizer {
         if state == .possible {
             let dx = displacement.x
             let dy = displacement.y
-            guard hypot(dx, dy) >= 5 else { return }
+            guard hypot(dx, dy) >= slop else { return }
             if abs(dx) >= abs(dy) * 0.75 {
                 direction = dx > 0 ? 1 : -1
             } else {
@@ -106,8 +109,10 @@ private final class PageCurlDragRecognizer: UIGestureRecognizer {
                     return
                 }
             }
+            trackReversal()
             state = .began
         } else {
+            trackReversal()
             state = .changed
         }
     }
@@ -127,6 +132,7 @@ private final class PageCurlDragRecognizer: UIGestureRecognizer {
             }
             state = .failed
         } else {
+            trackReversal()
             state = .ended
         }
     }
@@ -141,10 +147,25 @@ private final class PageCurlDragRecognizer: UIGestureRecognizer {
         displacement = .zero
         velocityX = 0
         direction = 0
+        reversed = false
+        reversalAnchor = 0
     }
 
     private func endTracking() {
         state = state == .possible ? .failed : .cancelled
+    }
+
+    private func trackReversal() {
+        let travel = displacement.x * direction
+        if reversed {
+            reversalAnchor = min(reversalAnchor, travel)
+            guard travel - reversalAnchor >= slop else { return }
+        } else {
+            reversalAnchor = max(reversalAnchor, travel)
+            guard reversalAnchor - travel >= slop else { return }
+        }
+        reversed.toggle()
+        reversalAnchor = travel
     }
 
     private func record(_ touch: UITouch, in view: UIView) {
@@ -526,7 +547,9 @@ final class PageCurlHostController: NSObject, UIGestureRecognizerDelegate {
                 container.curlView.updatePose(drag.pose(in: container.bounds.size))
             }
             if gesture.state == .ended {
-                settle(commit: drag.shouldCommit(velocity: gesture.velocityX, width: container.bounds.width), in: container)
+                let commit = !gesture.reversed
+                    && drag.shouldCommit(velocity: gesture.velocityX, width: container.bounds.width)
+                settle(commit: commit, in: container)
             }
         case .cancelled, .failed:
             if turn != nil, turn?.settling == false { settle(commit: false, in: container) }

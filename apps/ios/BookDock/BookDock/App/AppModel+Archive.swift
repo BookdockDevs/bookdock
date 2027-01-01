@@ -479,7 +479,8 @@ extension AppModel {
                     hourly: hourlyTask, byBook: byBookTask, byCategory: byCategoryTask, byTag: byTagTask)
                 guard self.server === connection, connection.account == account,
                       self.showsHiddenBooks == includeHidden, !Task.isCancelled else { throw CancellationError() }
-                return try self.deviceCatalog.mergeReadingStats(remote: remote, device: local)
+                return try self.deviceCatalog.mergeReadingStats(remote: remote, device: local,
+                    allTimeToday: from == nil && to == nil ? today : nil)
             } catch where BookDockServer.isTransportFailure(error) {
                 guard self.server === connection, connection.account == account,
                       self.showsHiddenBooks == includeHidden, !Task.isCancelled else { throw CancellationError() }

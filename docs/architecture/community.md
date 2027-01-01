@@ -154,9 +154,10 @@ Ratings are half-star steps from 0.5 to 5 (ten buckets, stored as integer
 halves 1–10 so no float step is lost); unrated is NULL, never zero. A review
 carries at most one optional rating plus one optional text body — at least one
 of the two is required. Comments, replies and likes never produce a rating.
-An optional short title (plain text, max 100 chars) gives long reviews their
-own heading; short reviews may leave it empty. The title shares the review's
-visibility and lifecycle and never affects statistics.
+An optional plain-text title gives long reviews their own heading. Create and
+update use the shared limits of 200 UTF-16 code units for the title and 100,000
+for the body. The title shares the review's visibility and lifecycle and never
+affects statistics.
 
 A review belongs to exactly one work, never to a file version or a content
 revision. A pure private work (A/C) anchors to its private `library_books` row
@@ -232,7 +233,8 @@ version-quality score or review-history versions are added.
 
 ## Review Markdown editing and managed content files
 
-Markdown remains the authoritative review body. The WYSIWYG editor imports and
+Markdown remains the authoritative review body, including which image
+references survive an edit. The WYSIWYG editor imports and
 exports Markdown through a mature MDAST-based editor, with headings, emphasis,
 quotes, lists, links, GFM tables and fenced code. `bodyFormat` remains explicit:
 legacy plain bodies stay plain until the author explicitly converts them.

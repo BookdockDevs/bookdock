@@ -52,6 +52,24 @@ describe('combining native reading statistics', () => {
     ])
   })
 
+  it('qualifies days after adding both sources and preserves all-time totals for bounded requests', () => {
+    const snapshot = (daily: { date: string; durationSeconds: number }[]) => ({
+      summary: {
+        totalSeconds: 100, todaySeconds: 0, totalBooks: 1, totalDays: 10, currentStreak: 1, longestStreak: 5,
+        scope: { totalSeconds: 90, totalBooks: 1, totalDays: 1, longestStreak: 1 },
+      },
+      daily, yearlyDaily: [], hourly: [], byBook: [], byCategory: [], byTag: [],
+    })
+    const remote = snapshot([{ date: '2026-02-01', durationSeconds: 60 }, { date: '2026-02-02', durationSeconds: 30 }])
+    const device = snapshot([{ date: '2026-02-02', durationSeconds: 30 }, { date: '2026-02-03', durationSeconds: 60 }])
+    expect(mergeNativeArchiveStats(remote, device).summary).toMatchObject({
+      totalDays: 10, longestStreak: 5, scope: { totalDays: 3, longestStreak: 3 },
+    })
+    expect(mergeNativeArchiveStats(remote, device, '2026-02-04').summary).toMatchObject({
+      totalDays: 3, longestStreak: 3, currentStreak: 3,
+    })
+  })
+
   it('retains unknown word counts and adds imported undated time without extra dates', () => {
     const remote = { totalSeconds: 80, todaySeconds: 80, totalBooks: 1 }
     const device = { totalSeconds: 160, todaySeconds: 0, totalBooks: 1, undatedDurationSeconds: 160 }

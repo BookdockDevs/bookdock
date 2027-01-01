@@ -145,8 +145,9 @@ struct DeviceCatalogStore {
         return try call("mergeNativeReadingSummary", remote, device)
     }
 
-    func mergeReadingStats(remote: ArchiveStatsSnapshot, device: ArchiveStatsSnapshot) throws -> ArchiveStatsSnapshot {
-        try call("mergeNativeArchiveStats", remote, device)
+    func mergeReadingStats(remote: ArchiveStatsSnapshot, device: ArchiveStatsSnapshot,
+                           allTimeToday: String?) throws -> ArchiveStatsSnapshot {
+        try call("mergeNativeArchiveStats", remote, device, allTimeToday)
     }
 
     func mergeDailyReading(remote: [BookDockServer.ReadingDailyItem], device: [BookDockServer.ReadingDailyItem]) throws

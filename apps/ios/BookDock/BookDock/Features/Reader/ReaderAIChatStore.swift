@@ -19,6 +19,7 @@ struct ReaderAIChatStreamState {
     let mode: Mode
     var streamedText: String = ""
     var toolStatus: String? = nil
+    var completing = false
 }
 
 enum ReaderAIChatTimelineItem: Identifiable {
@@ -29,7 +30,7 @@ enum ReaderAIChatTimelineItem: Identifiable {
         isLatestEditableUser: Bool,
         precedingUserContext: ReaderAIContext?
     )
-    case streaming(text: String, toolStatus: String?)
+    case streaming(text: String, toolStatus: String?, completing: Bool)
 
     var id: String {
         switch self {
@@ -169,8 +170,8 @@ final class ReaderAIChatStore {
             ))
         }
 
-        if let stream = streamState {
-            items.append(.streaming(text: stream.streamedText, toolStatus: stream.toolStatus))
+        if let stream = streamState, !stream.completing || !stream.streamedText.isEmpty {
+            items.append(.streaming(text: stream.streamedText, toolStatus: stream.toolStatus, completing: stream.completing))
         }
         return items
     }
@@ -214,18 +215,20 @@ final class ReaderAIChatStore {
         self.assistantModeID = panelSettings.assistantModeID
 
         let deviceOpts = (try? ReaderAI.shared.deviceOptions(account: account)) ?? []
-        var seededOptions = deviceOpts
-        if let account, let status = server?.cachedAIStatus {
-            seededOptions += ReaderAI.shared.instanceOptions(status: status, account: account)
+        let status = server?.cachedAIStatus
+        var instanceOpts: [ReaderAIOption] = []
+        if let account, let status {
+            instanceOpts = ReaderAI.shared.instanceOptions(status: status, account: account)
             self.assistantModes = status.modes
             self.readingScope = status.lastUsedConversationSettings.readingScope
             self.enabledTools = status.lastUsedConversationSettings.enabledTools
             self.assistantModeID = status.lastUsedConversationSettings.assistantModeId
         }
-        if !seededOptions.isEmpty {
-            self.options = seededOptions
-            self.loadingCapabilities = false
-        }
+        let seededOptions = deviceOpts + instanceOpts
+        self.options = seededOptions
+        self.selectedOption = try? ReaderAI.shared.defaultOption(content: content, device: deviceOpts,
+            instance: instanceOpts, lastInstanceModel: status?.lastUsedModelId,
+            awaitingInstance: account != nil && status == nil)
 
         let localConversations = (try? ReaderAI.shared.conversations(content: content, account: account)) ?? []
         let remoteThreads = (server.flatMap { ReaderAI.shared.cachedServerThreads(content: content, server: $0, options: seededOptions) } ?? []).map { thread -> ReaderAIConversation in
@@ -279,6 +282,11 @@ final class ReaderAIChatStore {
             }
         }
         self.conversations = merged
+        self.loadingCapabilities = account != nil && status == nil && (
+            activeConversation.map { conversation in
+                !seededOptions.contains { $0.destination == conversation.destination }
+            } ?? (selectedOption == nil)
+        )
     }
 
     func matches(content: ReadingContent, server: BookDockServer?) -> Bool {
@@ -298,10 +306,11 @@ final class ReaderAIChatStore {
         streamState = ReaderAIChatStreamState(mode: mode)
     }
 
-    func updateStream(text: String, toolStatus: String?, conversationID: String?) {
+    func updateStream(job: InstanceAIJob, toolStatus: String?, conversationID: String?) {
         guard var current = streamState, activeStreamConversationID == conversationID else { return }
-        current.streamedText = text
+        current.streamedText = job.content
         current.toolStatus = toolStatus
+        current.completing = job.state == .completed
         streamState = current
     }
 

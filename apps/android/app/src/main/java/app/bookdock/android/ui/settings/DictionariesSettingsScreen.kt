@@ -332,7 +332,7 @@ fun DictionariesSettingsScreen(
                             color = colors.inkSecondary,
                         )
                     }
-                    if (items.size > 1 || isEditing) {
+                    if (items.size > 1 || isEditing || items.any { (it.isBundle || !isOffline) && canDelete(it) }) {
                         ResourceOrderEditButton(
                             isEditing = isEditing,
                             enabled = !busy,
@@ -642,6 +642,16 @@ fun DictionariesSettingsScreen(
                                             onCheckedChange = { perform { store.toggle(item) } },
                                             modifier = Modifier.semantics { contentDescription = toggleDesc },
                                         )
+                                        if (!locked && canDelete(item)) {
+                                            BookdockIconButton(
+                                                icon = Icons.Outlined.Delete,
+                                                contentDescription = stringResource(R.string.action_delete),
+                                                onClick = { deleting = item },
+                                                enabled = !busy,
+                                                tint = colors.destructive,
+                                                iconSize = 18.dp,
+                                            )
+                                        }
                                         if (!locked && items.size > 1) {
                                             ResourceDragHandle(modifier = dragHandleModifier)
                                         } else {
@@ -818,6 +828,14 @@ fun DictionariesSettingsScreen(
                             if (isOffline) {
                                 Text(
                                     text = stringResource(R.string.dict_err_offline),
+                                    fontSize = 12.sp,
+                                    color = colors.inkSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                )
+                            }
+                            if (!loadError.isNullOrBlank()) {
+                                Text(
+                                    text = loadError,
                                     fontSize = 12.sp,
                                     color = colors.inkSecondary,
                                     modifier = Modifier.padding(horizontal = 8.dp),

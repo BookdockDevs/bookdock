@@ -639,7 +639,8 @@ final class ReaderAI {
         }
     }
 
-    func defaultOption(content: ReadingContent, device: [ReaderAIOption], instance: [ReaderAIOption], lastInstanceModel: String?) throws -> ReaderAIOption? {
+    func defaultOption(content: ReadingContent, device: [ReaderAIOption], instance: [ReaderAIOption],
+                       lastInstanceModel: String?, awaitingInstance: Bool = false) throws -> ReaderAIOption? {
         let state = try read()
         let deviceDefault = device.first { option in
             if case let .device(_, _, id, _) = option.destination { return state.preferredDeviceModel == id }
@@ -654,7 +655,7 @@ final class ReaderAI {
         }
         switch state.preferredSource {
         case .device: return deviceDefault ?? instanceDefault
-        case .instance, nil: return instanceDefault ?? deviceDefault
+        case .instance, nil: return instanceDefault ?? (awaitingInstance ? nil : deviceDefault)
         }
     }
 
@@ -1329,6 +1330,7 @@ final class ReaderAI {
         if job.state == .completed {
             if case .server = content, let threadID = job.threadId,
                let detail = try? await server.aiThread(threadID, force: true) {
+                guard server.account == account else { throw CancellationError() }
                 let authoritative = ReaderAIConversation.fromServerThreadDetail(
                     detail, scopeKey: content.readerAIKey, account: account, modelName: conversation.modelName
                 )
@@ -1345,6 +1347,7 @@ final class ReaderAI {
                 try await acknowledge(job.id, conversation: conversation, server: server)
                 return authoritative
             }
+            guard server.account == account else { throw CancellationError() }
             _ = try complete(conversation.id, pending: pending, output: job.content, jobID: job.id,
                              citations: job.citations, receipt: job.receipt)
         } else {

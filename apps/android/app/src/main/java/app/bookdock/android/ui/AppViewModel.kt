@@ -9495,7 +9495,7 @@ class AppViewModel(context: Context) {
         draft: app.bookdock.android.model.ReviewDraft,
     ): Result<app.bookdock.android.model.InstanceReview> = runCatching {
         val server = activeServer ?: throw IllegalStateException("Not connected")
-        if (existing != null) server.editReview(existing.id, draft, original = existing)
+        if (existing != null) server.editReview(existing.id, draft)
         else server.createReview(draft, bookVersionId)
     }
 

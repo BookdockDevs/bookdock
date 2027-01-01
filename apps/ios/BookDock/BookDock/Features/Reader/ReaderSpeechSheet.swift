@@ -320,46 +320,16 @@ struct ReaderSpeechSheet: View {
 
                     voicePickerRow
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(bookDockText("语速"))
-                            Spacer()
-                            Text(String(format: "%.1f×", preferences.rate))
-                                .font(.subheadline.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        HStack(spacing: 10) {
-                            Button {
-                                adjustRate(by: -0.1)
-                            } label: {
-                                Image(systemName: "minus.circle")
-                                    .font(.title3)
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(preferences.rate <= 0.5)
-                            .accessibilityLabel(bookDockText("减慢语速"))
-
-                            Slider(
-                                value: Binding(
-                                    get: { preferences.rate },
-                                    set: { next in setRate(next) }
-                                ),
-                                in: 0.5...2.0,
-                                step: 0.1
-                            )
-
-                            Button {
-                                adjustRate(by: 0.1)
-                            } label: {
-                                Image(systemName: "plus.circle")
-                                    .font(.title3)
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(preferences.rate >= 2.0)
-                            .accessibilityLabel(bookDockText("加快语速"))
-                        }
-                    }
-                    .padding(.vertical, 2)
+                    ReaderStepperSliderRow(
+                        title: bookDockText("语速"),
+                        valueLabel: String(format: "%.1f×", preferences.rate),
+                        value: Binding(get: { preferences.rate }, set: { setRate($0) }),
+                        range: 0.5...2.0,
+                        step: 0.1,
+                        increment: 0.1,
+                        decreaseLabel: bookDockText("减慢语速"),
+                        increaseLabel: bookDockText("加快语速")
+                    )
                 } footer: {
                     if let statusFooterText {
                         Text(statusFooterText)
@@ -432,43 +402,15 @@ struct ReaderSpeechSheet: View {
     }
 
     private var transportBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                handlePrimaryAction()
-            } label: {
-                HStack(spacing: 8) {
-                    if state == .preparing {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: primaryIcon)
-                    }
-                    Text(primaryTitle)
-                }
-                .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(state == .preparing || (sourceUnavailable && !isActive))
-
-            if isActive {
-                Button {
-                    onStop()
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minWidth: 24)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                .accessibilityLabel(bookDockText("停止"))
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
-        .background(panelBackground)
+        ReaderTransportBar(
+            title: primaryTitle,
+            icon: primaryIcon,
+            loading: state == .preparing,
+            disabled: state == .preparing || (sourceUnavailable && !isActive),
+            background: panelBackground,
+            onPrimary: handlePrimaryAction,
+            onStop: isActive ? onStop : nil
+        )
     }
 
     @ViewBuilder
@@ -545,10 +487,6 @@ struct ReaderSpeechSheet: View {
         guard rounded != preferences.rate else { return }
         preferences.rate = rounded
         onConfigure()
-    }
-
-    private func adjustRate(by delta: Double) {
-        setRate(preferences.rate + delta)
     }
 
     private func updateVoice(_ next: String) {

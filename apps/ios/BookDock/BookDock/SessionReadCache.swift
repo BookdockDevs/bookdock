@@ -30,6 +30,7 @@ final class SessionReadCache<Value: Sendable> {
     }
 
     func read(force: Bool = false, fetch: @escaping @MainActor () async throws -> Value) async throws -> Value {
+        if force, pending != nil { invalidate() }
         if pending == nil, !force, let value, let updatedAt, updatedAt.duration(to: .now) < maxAge {
             return value
         }
@@ -130,6 +131,7 @@ final class KeyedSessionCache<Key: Hashable, Value> {
     }
 
     func read(for key: Key, force: Bool = false, fetch: @escaping @MainActor () async throws -> Value) async throws -> Value {
+        if force, entries[key]?.pending != nil { invalidate(for: key) }
         if let entry = entries[key],
            entry.pending == nil,
            !force,

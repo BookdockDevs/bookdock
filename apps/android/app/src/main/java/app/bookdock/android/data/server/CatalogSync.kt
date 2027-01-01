@@ -11,11 +11,13 @@ import app.bookdock.android.model.ServerLibrary
 import app.bookdock.android.model.ServerShelf
 import app.bookdock.android.model.ServerTag
 import app.bookdock.android.model.sha256Hex
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -37,7 +39,8 @@ import java.nio.file.StandardCopyOption
 class CatalogSync internal constructor(private val rootDir: File) {
     constructor(context: Context) : this(File(context.applicationContext.filesDir, "Catalog").apply { mkdirs() })
     private val lock = Any()
-    private val inFlight = mutableMapOf<Pair<Any, String>, Deferred<List<ServerBook>>>()
+    private class Refresh(val task: Deferred<List<ServerBook>>, var waiters: Int = 0)
+    private val inFlight = mutableMapOf<Pair<Any, String>, Refresh>()
 
     fun loadCachedBooks(account: ServerAccount, libraryId: String): List<ServerBook>? =
         loadSnapshotState(account, libraryId)?.second
@@ -417,6 +420,7 @@ class CatalogSync internal constructor(private val rootDir: File) {
         try {
             return runIncrementalSync(account, libraryId, isPersonal, canPublish, fetchChanges)
         } catch (e: ServerException) {
+            currentCoroutineContext().ensureActive()
             if (!e.isMissingIncrementalRoute()) {
                 handleCatalogError(e, account, libraryId, canPublish)
                 throw e
@@ -432,9 +436,11 @@ class CatalogSync internal constructor(private val rootDir: File) {
                 if (books.isEmpty() || page == MAX_SYNC_PAGES) throw ServerException.InvalidResponse("incomplete_catalog")
             }
             val sorted = sortBooks(all)
+            currentCoroutineContext().ensureActive()
             saveSnapshot(account, libraryId, cursor = null, books = sorted, canPublish)
             return sorted
         } catch (e: ServerException) {
+            currentCoroutineContext().ensureActive()
             handleCatalogError(e, account, libraryId, canPublish)
             throw e
         }
@@ -458,19 +464,27 @@ class CatalogSync internal constructor(private val rootDir: File) {
         transportIdentity: Any,
         libraryId: String,
         block: suspend () -> List<ServerBook>,
-    ): List<ServerBook> = coroutineScope {
+    ): List<ServerBook> {
+        currentCoroutineContext().ensureActive()
         val key = transportIdentity to libraryId
-        val deferred = synchronized(inFlight) {
-            inFlight[key]?.takeUnless { it.isCompleted } ?: async(Dispatchers.IO, start = CoroutineStart.LAZY) {
-                block()
-            }.also { task ->
-                inFlight[key] = task
-                task.invokeOnCompletion {
-                    synchronized(inFlight) { inFlight.remove(key, task) }
+        val refresh = synchronized(inFlight) {
+            val current = inFlight[key]?.takeUnless { it.task.isCompleted } ?: Refresh(
+                CoroutineScope(Dispatchers.IO).async(start = CoroutineStart.LAZY) { block() },
+            ).also { inFlight[key] = it }
+            current.waiters++
+            current
+        }
+        return try {
+            refresh.task.await()
+        } finally {
+            synchronized(inFlight) {
+                refresh.waiters--
+                if (refresh.waiters == 0) {
+                    inFlight.remove(key, refresh)
+                    refresh.task.cancel()
                 }
             }
         }
-        deferred.await()
     }
 
     private suspend fun runIncrementalSync(
@@ -522,6 +536,7 @@ class CatalogSync internal constructor(private val rootDir: File) {
             val nextCursor = page.cursor
             if (!page.hasMore) {
                 val sorted = sortBooks(entries.values.toList())
+                currentCoroutineContext().ensureActive()
                 saveSnapshot(account, libraryId, cursor = nextCursor, books = sorted, canPublish)
                 return sorted
             }

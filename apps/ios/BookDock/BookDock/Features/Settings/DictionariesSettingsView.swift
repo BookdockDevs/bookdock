@@ -28,6 +28,7 @@ struct DictionariesSettingsView: View {
     @State private var error: String?
     @State private var action: Task<Void, Never>?
     @Environment(\.showBookDockToast) private var showToast
+    @Environment(\.editMode) private var editMode
     private let preview: PreviewSeed?
 
     init(server: BookDockServer?, preview: PreviewSeed? = nil) {
@@ -159,6 +160,9 @@ struct DictionariesSettingsView: View {
                     if store.offline {
                         Text(bookDockText("离线时账号词典只读。"))
                     }
+                    if let message = store.loadError {
+                        Text(message)
+                    }
                 }
             }
         }
@@ -171,7 +175,8 @@ struct DictionariesSettingsView: View {
                 if busy {
                     ProgressView()
                 }
-                if items.count > 1 {
+                if items.count > 1 || items.contains(where: { ($0.bundle || !store.offline) && canDelete($0) })
+                    || editMode?.wrappedValue.isEditing == true {
                     EditButton()
                         .disabled(busy)
                 }
@@ -323,6 +328,16 @@ struct DictionariesSettingsView: View {
                 .labelsHidden()
                 .tint(nil as Color?)
                 .disabled(locked)
+
+            if deletable && editMode?.wrappedValue.isEditing == true {
+                Button(role: .destructive) {
+                    deleting = item
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(bookDockText("删除"))
+            }
         }
         .moveDisabled(locked)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {

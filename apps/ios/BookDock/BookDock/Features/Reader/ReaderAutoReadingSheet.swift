@@ -174,46 +174,16 @@ struct ReaderAutoReadingSheet: View {
                         .pickerStyle(.segmented)
                     }
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(bookDockText("速度"))
-                            Spacer()
-                            Text("\(preferences.speed)")
-                                .font(.subheadline.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        HStack(spacing: 10) {
-                            Button {
-                                adjustSpeed(by: -5)
-                            } label: {
-                                Image(systemName: "minus.circle")
-                                    .font(.title3)
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(preferences.speed <= 1)
-                            .accessibilityLabel(bookDockText("减慢速度"))
-
-                            Slider(
-                                value: Binding(
-                                    get: { Double(preferences.speed) },
-                                    set: { next in setSpeed(Int(next.rounded())) }
-                                ),
-                                in: 1...100,
-                                step: 1
-                            )
-
-                            Button {
-                                adjustSpeed(by: 5)
-                            } label: {
-                                Image(systemName: "plus.circle")
-                                    .font(.title3)
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(preferences.speed >= 100)
-                            .accessibilityLabel(bookDockText("加快速度"))
-                        }
-                    }
-                    .padding(.vertical, 2)
+                    ReaderStepperSliderRow(
+                        title: bookDockText("速度"),
+                        valueLabel: "\(preferences.speed)",
+                        value: Binding(get: { Double(preferences.speed) }, set: { setSpeed(Int($0.rounded())) }),
+                        range: 1...100,
+                        step: 1,
+                        increment: 5,
+                        decreaseLabel: bookDockText("减慢速度"),
+                        increaseLabel: bookDockText("加快速度")
+                    )
 
                     if showsProgressBarToggle {
                         Toggle(bookDockText("显示翻页进度条"), isOn: Binding(
@@ -253,37 +223,13 @@ struct ReaderAutoReadingSheet: View {
     }
 
     private var transportBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                handlePrimaryAction()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: primaryIcon)
-                    Text(primaryTitle)
-                }
-                .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-
-            if isActive {
-                Button {
-                    onStop()
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minWidth: 24)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                .accessibilityLabel(bookDockText("停止"))
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
-        .background(panelBackground)
+        ReaderTransportBar(
+            title: primaryTitle,
+            icon: primaryIcon,
+            background: panelBackground,
+            onPrimary: handlePrimaryAction,
+            onStop: isActive ? onStop : nil
+        )
     }
 
     private func setSpeed(_ next: Int) {
@@ -291,10 +237,6 @@ struct ReaderAutoReadingSheet: View {
         guard clamped != preferences.speed else { return }
         preferences.speed = clamped
         onConfigure(effectiveMode, clamped)
-    }
-
-    private func adjustSpeed(by delta: Int) {
-        setSpeed(preferences.speed + delta)
     }
 
     private func handlePrimaryAction() {
@@ -432,5 +374,96 @@ private struct AutoReadingPreviewPage: View {
             onStop: { status = .idle },
             onConfigure: { _, _ in }
         )
+    }
+}
+
+struct ReaderStepperSliderRow: View {
+    let title: String
+    let valueLabel: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let increment: Double
+    let decreaseLabel: String
+    let increaseLabel: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(valueLabel)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 10) {
+                Button {
+                    value = max(range.lowerBound, value - increment)
+                } label: {
+                    Image(systemName: "minus.circle").font(.title3)
+                }
+                .buttonStyle(.borderless)
+                .disabled(value <= range.lowerBound)
+                .accessibilityLabel(decreaseLabel)
+
+                Slider(value: $value, in: range, step: step)
+                    .accessibilityLabel(title)
+
+                Button {
+                    value = min(range.upperBound, value + increment)
+                } label: {
+                    Image(systemName: "plus.circle").font(.title3)
+                }
+                .buttonStyle(.borderless)
+                .disabled(value >= range.upperBound)
+                .accessibilityLabel(increaseLabel)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+struct ReaderTransportBar: View {
+    let title: String
+    let icon: String
+    var loading = false
+    var disabled = false
+    let background: Color
+    let onPrimary: () -> Void
+    let onStop: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: onPrimary) {
+                HStack(spacing: 8) {
+                    if loading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: icon)
+                    }
+                    Text(title)
+                }
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(disabled)
+
+            if let onStop {
+                Button(action: onStop) {
+                    Image(systemName: "stop.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 24)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .accessibilityLabel(bookDockText("停止"))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .background(background)
     }
 }

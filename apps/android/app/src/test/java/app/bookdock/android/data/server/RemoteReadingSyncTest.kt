@@ -6,6 +6,8 @@ import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.Headers
@@ -396,9 +398,25 @@ class RemoteReadingSyncTest {
                 catalog.refreshCoalesced(connection, "library") { error("Duplicate request") }
             }
             assertEquals(emptyList<ServerBook>(), catalog.refreshCoalesced(Any(), "library") { emptyList() })
+            first.cancelAndJoin()
             finishFirst.complete(Unit)
-            assertEquals(listOf(book), first.await())
             assertEquals(listOf(book), second.await())
+
+            val transportStarted = CompletableDeferred<Unit>()
+            val transportStopped = CompletableDeferred<Unit>()
+            val onlyWaiter = async {
+                catalog.refreshCoalesced(connection, "library") {
+                    try {
+                        transportStarted.complete(Unit)
+                        awaitCancellation()
+                    } finally {
+                        transportStopped.complete(Unit)
+                    }
+                }
+            }
+            transportStarted.await()
+            onlyWaiter.cancelAndJoin()
+            transportStopped.await()
             assertEquals(emptyList<ServerBook>(), catalog.refreshCoalesced(connection, "library") { emptyList() })
         }
     }

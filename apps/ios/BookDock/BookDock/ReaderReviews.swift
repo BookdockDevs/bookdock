@@ -166,34 +166,27 @@ extension BookDockServer {
     }
 
     func editReview(_ id: String, draft: ReviewDraft, original: InstanceReview? = nil) async throws -> InstanceReview {
-        guard let account else { throw ServerError.status(401) }
-        let previous: InstanceReview
+        guard account != nil else { throw ServerError.status(401) }
         if let original {
             guard original.id == id, original.own else { throw ReaderServiceError.invalidInput }
-            previous = original
-        } else {
-            previous = try await reviewDiscussion(id).subject
         }
-        guard self.account == account, !Task.isCancelled else { throw CancellationError() }
-        return try await interactionWrite("PUT", ["reviews", id], reviewFields(draft, original: previous))
+        try Task.checkCancellation()
+        return try await interactionWrite("PUT", ["reviews", id], reviewFields(draft))
     }
 
-    private func reviewFields(_ draft: ReviewDraft, original: InstanceReview? = nil) throws -> [String: Any] {
+    private func reviewFields(_ draft: ReviewDraft) throws -> [String: Any] {
         var fields = try draft.fields()
         // The review API associates files through managed Markdown image references.
         fields.removeValue(forKey: "imageIds")
-        let oldIDs = original?.files?.filter { $0.kind == "image" }.map(\.id) ?? []
+        guard let desired = draft.imageIds else { return fields }
         let imagePattern = #"!\[(?:\\.|[^\]\n])*\]\(<?/api/v1/content-files/(cfile_[A-Za-z0-9_-]{21})>?(?:[ \t]+["'][^\n]*?["'])?\)"#
         let regex = try NSRegularExpression(pattern: imagePattern)
         var body = draft.body ?? ""
         let matches = regex.matches(in: body, range: NSRange(body.startIndex..., in: body))
         let currentIDs = matches.compactMap { match in Range(match.range(at: 1), in: body).map { String(body[$0]) } }
-        var seen = Set<String>()
-        let desired = draft.imageIds ?? (currentIDs + oldIDs).filter { seen.insert($0).inserted }
         guard desired.count <= 100, desired.allSatisfy({ $0.range(of: #"^cfile_[A-Za-z0-9_-]{21}$"#, options: .regularExpression) != nil }) else {
             throw ReaderServiceError.invalidInput
         }
-        guard !desired.isEmpty || draft.imageIds != nil else { return fields }
         let wanted = Set(desired)
         for match in matches.reversed() {
             guard let id = Range(match.range(at: 1), in: body), !wanted.contains(String(body[id])),

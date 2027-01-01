@@ -7,7 +7,7 @@ struct DeviceTocPattern: Codable, Equatable {
     var enabled = true
 }
 
-struct DeviceTocSelection: Codable {
+struct DeviceTocSelection: Codable, Equatable {
     let patterns: [DeviceTocPattern]?
     let label: String?
     var auto = false

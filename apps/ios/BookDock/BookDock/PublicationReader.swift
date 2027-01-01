@@ -756,6 +756,7 @@ enum ReaderWebViewWarmup {
             ) { _ in
                 Task { @MainActor in
                     releaseStandby()
+                    PublicationReader.releaseResident()
                 }
             }
         }
@@ -774,6 +775,7 @@ enum ReaderWebViewWarmup {
 
     static func resetSession() {
         releaseStandby()
+        PublicationReader.releaseResident()
         websiteDataStore = .nonPersistent()
     }
 }
@@ -802,8 +804,80 @@ struct PublicationReader: UIViewRepresentable {
     var readingWordsPerMinute: Double? = nil
     var reduceMotion = false
     var chromeVisible = false
+    var displayedProgressVersion: Int? = nil
 
-    func makeCoordinator() -> Coordinator { Coordinator(reader: self) }
+    @MainActor
+    final class Coordinator {
+        var session: Bridge?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    private struct Resident {
+        let view: WKWebView
+        let coordinator: Bridge
+        let snapshot: ReaderControls
+        let progressVersion: Int?
+    }
+
+    private static var resident: Resident?
+    private static var residentExpiry: Task<Void, Never>?
+    private static var closingPublicationID: UUID?
+
+    static func allowParkingOnClose(_ id: UUID) {
+        closingPublicationID = id
+    }
+
+    static func releaseResident() {
+        residentExpiry?.cancel()
+        residentExpiry = nil
+        closingPublicationID = nil
+        guard let old = resident else { return }
+        resident = nil
+        dismantleWebView(old.view, coordinator: old.coordinator)
+    }
+
+    private func takeResident() -> Resident? {
+        guard let candidate = Self.resident else { return nil }
+        let previous = candidate.coordinator.reader
+        guard let position = candidate.snapshot.position?.cfi,
+              previous.publication.positionKey == publication.positionKey,
+              previous.publication.input == publication.input,
+              previous.publication.manifest?.data == publication.manifest?.data,
+              previous.publication.usingDownload == publication.usingDownload,
+              previous.publication.cacheGeneration == publication.cacheGeneration,
+              previous.publication.title == publication.title,
+              previous.publication.tocRule == publication.tocRule,
+              previous.publication.ideaLibraryID == publication.ideaLibraryID,
+              previous.publication.ideaListingID == publication.ideaListingID,
+              previous.server === server,
+              candidate.coordinator.appearanceAccount == server?.account,
+              candidate.coordinator.chineseConversion == controls.chineseConversion,
+              candidate.snapshot.cleanReading == controls.cleanReading,
+              (previous.replacementRules ?? previous.publication.replacements) == (replacementRules ?? publication.replacements),
+              publication.startAnchor == nil,
+              UserDefaults.standard.string(forKey: publication.positionKey) == position,
+              canReusePosition(position, previousVersion: candidate.progressVersion) else {
+            Self.releaseResident()
+            return nil
+        }
+        Self.resident = nil
+        Self.residentExpiry?.cancel()
+        Self.residentExpiry = nil
+        return candidate
+    }
+
+    private func canReusePosition(_ cfi: String, previousVersion: Int?) -> Bool {
+        if let pendingPosition { return pendingPosition == cfi }
+        guard let progress else { return true }
+        let anchored = progress.positionAnchor?.revisionId == progress.progressRevisionId ? progress.positionAnchor?.cfi : nil
+        let incoming = progress.locationAvailable == false
+            ? progress.fallbackCFI(for: publication.content.revisionID)
+            : [anchored, progress.cfi, progress.contentCfi].compactMap { $0 }.first { $0.hasPrefix("epubcfi(") }
+        if incoming == cfi { return true }
+        if let updatedAt = progress.updatedAt, let previousVersion { return updatedAt <= previousVersion }
+        return false
+    }
 
     private static var cachedContentRuleList: WKContentRuleList?
 
@@ -840,18 +914,30 @@ struct PublicationReader: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> ReaderContainerView {
-        let webView = makeWebView(coordinator: context.coordinator)
+        let reuse = takeResident()
+        let coordinator = reuse?.coordinator ?? Bridge(reader: self)
+        context.coordinator.session = coordinator
+        coordinator.reader = self
+        let webView = reuse?.view ?? makeWebView(coordinator: coordinator)
         let container = ReaderContainerView(webView: webView)
-        let curlHost = context.coordinator.curlHost
+        let curlHost = coordinator.curlHost
         curlHost.isReduceMotion = reduceMotion
         curlHost.isChromeVisible = chromeVisible
         curlHost.isActive = active
         curlHost.attach(to: container, controls: controls)
         controls.curlHost = curlHost
+        if let reuse {
+            controls.view = webView
+            Task { @MainActor [weak coordinator, weak webView] in
+                guard let coordinator, let webView, !coordinator.closed, !coordinator.parked,
+                      coordinator.reader.controls === controls, controls.view === webView else { return }
+                coordinator.restore(reuse.snapshot)
+            }
+        }
         return container
     }
 
-    private func makeWebView(coordinator: Coordinator) -> WKWebView {
+    private func makeWebView(coordinator: Bridge) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = ReaderWebViewWarmup.websiteDataStore
         configuration.allowsInlineMediaPlayback = true
@@ -985,7 +1071,7 @@ struct PublicationReader: UIViewRepresentable {
         view.backgroundColor = .clear
         view.scrollView.backgroundColor = .clear
         view.scrollView.contentInsetAdjustmentBehavior = .never
-        let pinch = UIPinchGestureRecognizer(target: coordinator, action: #selector(Coordinator.zoomFixedLayout(_:)))
+        let pinch = UIPinchGestureRecognizer(target: coordinator, action: #selector(Bridge.zoomFixedLayout(_:)))
         pinch.delegate = coordinator
         view.addGestureRecognizer(pinch)
         view.scrollView.pinchGestureRecognizer?.require(toFail: pinch)
@@ -1004,7 +1090,9 @@ struct PublicationReader: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: ReaderContainerView, context: Context) {
-        let curlHost = context.coordinator.curlHost
+        guard let coordinator = context.coordinator.session else { return }
+        coordinator.reader = self
+        let curlHost = coordinator.curlHost
         let becameInactive = curlHost.isActive && !active
         let openedChrome = !curlHost.isChromeVisible && chromeVisible
         curlHost.isReduceMotion = reduceMotion
@@ -1013,19 +1101,38 @@ struct PublicationReader: UIViewRepresentable {
         if becameInactive || openedChrome {
             curlHost.cancelActiveTurn()
         }
-        context.coordinator.syncCurlMode()
+        coordinator.syncCurlMode()
         curlHost.schedulePrewarm()
     }
 
-    static func dismantleUIView(_ container: ReaderContainerView, coordinator: Coordinator) {
+    static func dismantleUIView(_ container: ReaderContainerView, coordinator host: Coordinator) {
+        guard let coordinator = host.session else { return }
+        host.session = nil
         coordinator.curlHost.detach()
         if coordinator.reader.controls.curlHost === coordinator.curlHost {
             coordinator.reader.controls.curlHost = nil
         }
-        dismantleWebView(container.webView, coordinator: coordinator)
+        let view = container.webView
+        if closingPublicationID == coordinator.reader.publication.id {
+            closingPublicationID = nil
+            if coordinator.canPark {
+                releaseResident()
+                ReaderWebViewWarmup.releaseStandby()
+                let reader = coordinator.reader
+                coordinator.park(view)
+                resident = Resident(view: view, coordinator: coordinator,
+                                    snapshot: reader.controls, progressVersion: reader.displayedProgressVersion)
+                residentExpiry = Task {
+                    do { try await Task.sleep(for: .seconds(300)) } catch { return }
+                    releaseResident()
+                }
+                return
+            }
+        }
+        dismantleWebView(view, coordinator: coordinator)
     }
 
-    private static func dismantleWebView(_ view: WKWebView, coordinator: Coordinator) {
+    private static func dismantleWebView(_ view: WKWebView, coordinator: Bridge) {
         coordinator.closed = true
         coordinator.cancelEntryRequests()
         coordinator.searchRequest?.cancel()
@@ -1040,7 +1147,7 @@ struct PublicationReader: UIViewRepresentable {
     static func validateImport(_ staged: DevicePublicationImport, normalizeTitle: Bool) async throws -> DeviceBookMetadata {
         let reader = PublicationReader(publication: staged.validationPublication(normalizeTitle: normalizeTitle), controls: ReaderControls(),
             appearance: ReaderAppearance(), progress: nil, pendingPosition: nil, theme: nil, server: nil, onFailure: { _ in })
-        let coordinator = Coordinator(reader: reader, importDirectory: staged.directory, importFileName: staged.book.fileName)
+        let coordinator = Bridge(reader: reader, importDirectory: staged.directory, importFileName: staged.book.fileName)
         let view = reader.makeWebView(coordinator: coordinator)
         defer { dismantleWebView(view, coordinator: coordinator) }
         let timeout = Task { @MainActor in
@@ -1060,8 +1167,8 @@ struct PublicationReader: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithReply, WKNavigationDelegate, UIGestureRecognizerDelegate {
-        let reader: PublicationReader
+    final class Bridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithReply, WKNavigationDelegate, UIGestureRecognizerDelegate {
+        var reader: PublicationReader
         let importDirectory: URL?
         let importFileName: String?
         let curlHost = PageCurlHostController()
@@ -1079,10 +1186,12 @@ struct PublicationReader: UIViewRepresentable {
                 controls.setNativeCurl(effective)
             }
         }
-        private let chineseConversion: ReaderControls.ChineseConversion
-        private let appearanceAccount: ServerAccount?
+        fileprivate let chineseConversion: ReaderControls.ChineseConversion
+        fileprivate let appearanceAccount: ServerAccount?
         var validation: CheckedContinuation<DeviceBookMetadata, any Error>?
         var closed = false
+        private(set) var parked = false
+        private var attachment = UUID()
         private var ready = false
         private var written: [String: Int] = [:]
         private var entryRequests: [ObjectIdentifier: Task<Void, Never>] = [:]
@@ -1095,6 +1204,60 @@ struct PublicationReader: UIViewRepresentable {
             self.importFileName = importFileName
             chineseConversion = reader.controls.chineseConversion
             appearanceAccount = reader.server?.account
+        }
+
+        var canPark: Bool {
+            let publication = reader.publication
+            let size = publication.manifest?.size
+                ?? (try? publication.input?.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            return publication.format == "epub" && size >= 32 * 1024 * 1024
+                && publication.temporaryDirectory == nil && publication.conversion == nil
+                && reader.controls.ready && reader.controls.position != nil && !reader.controls.sectionLoading
+                && !reader.controls.navigationActive && !reader.controls.footnoteOpen
+                && entryRequests.isEmpty && !reader.controls.searching
+                && reader.server?.account == appearanceAccount
+        }
+
+        func park(_ view: WKWebView) {
+            let controls = reader.controls
+            controls.stopAutoReading()
+            controls.speech.stop()
+            controls.stopMediaOverlay()
+            controls.clearSelection()
+            controls.dismissIdeaPopover()
+            controls.clearSearch()
+            controls.command("setPrefetchActive", false)
+            parked = true
+            attachment = UUID()
+            cancelEntryRequests()
+            searchRequest?.cancel()
+            controls.view = nil
+            view.removeFromSuperview()
+            // The retained scheme handler must not keep the previous SwiftUI screen alive.
+            reader = PublicationReader(publication: reader.publication, controls: ReaderControls(),
+                                       appearance: reader.appearance, progress: nil, pendingPosition: nil,
+                                       theme: nil, server: reader.server, onFailure: { _ in },
+                                       replacementRules: reader.replacementRules)
+        }
+
+        func restore(_ previous: ReaderControls) {
+            let controls = reader.controls
+            (controls.view as? ReaderWKWebView)?.applySafeAreaCSS(force: true)
+            controls.chapters = previous.chapters
+            controls.layout = previous.layout
+            controls.horizontalPaddingLimit = previous.horizontalPaddingLimit
+            controls.position = previous.position
+            controls.currentChapterHref = previous.currentChapterHref
+            controls.atBookEnd = previous.atBookEnd
+            controls.inLastSection = previous.inLastSection
+            controls.bookmarkState = previous.bookmarkState
+            controls.mediaOverlayAvailable = previous.mediaOverlayAvailable
+            controls.searchHistory = UserDefaults.standard.stringArray(forKey: reader.publication.searchHistoryKey) ?? []
+            controls.view?.tintColor = controls.layout?.selectionTintColor
+            controls.ready = true
+            parked = false
+            syncCurlMode()
+            curlHost.schedulePrewarm()
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -1138,6 +1301,10 @@ struct PublicationReader: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            if parked, PublicationReader.resident?.coordinator === self {
+                PublicationReader.releaseResident()
+                return
+            }
             curlHost.cancelActiveTurn()
             if !closed, let recover = reader.onContentProcessTerminated {
                 recover()
@@ -1168,7 +1335,7 @@ struct PublicationReader: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
-            guard !closed, let url = task.request.url, url.host == "reader",
+            guard !closed, !parked, let url = task.request.url, url.host == "reader",
                   let root = Bundle.main.resourceURL?.resolvingSymlinksInPath().standardizedFileURL else {
                 task.didFailWithError(URLError(.badURL))
                 return
@@ -1439,7 +1606,7 @@ struct PublicationReader: UIViewRepresentable {
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                    replyHandler: @escaping (Any?, String?) -> Void) {
-            guard !closed, message.webView === reader.controls.view, message.frameInfo.isMainFrame,
+            guard !closed, !parked, message.webView === reader.controls.view, message.frameInfo.isMainFrame,
                   chineseConversion == reader.controls.chineseConversion,
                   message.frameInfo.request.url?.absoluteString == "bookdock-reader://reader/reader.html",
                   let body = message.body as? [String: Any], let type = body["type"] as? String else {
@@ -1447,8 +1614,10 @@ struct PublicationReader: UIViewRepresentable {
                 return
             }
             if type == "theme-resource", let kind = body["kind"] as? String, let id = body["id"] as? String {
+                let attachment = self.attachment
                 Task { @MainActor in
                     do {
+                        guard !closed, self.attachment == attachment else { throw CancellationError() }
                         let cacheOnly = body["cacheOnly"] as? Bool == true
                         let asset: ReaderThemeResource
                         var accountResourceID = id
@@ -1471,6 +1640,7 @@ struct PublicationReader: UIViewRepresentable {
                                 throw ReaderServiceError.unavailable
                             }
                         } else { throw ReaderServiceError.unavailable }
+                        guard !closed, self.attachment == attachment else { throw CancellationError() }
                         replyHandler(["mime": asset.mime, "base64": asset.data.base64EncodedString()], nil)
                     } catch {
                         replyHandler(nil, "Theme resource unavailable")

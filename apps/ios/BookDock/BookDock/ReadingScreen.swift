@@ -506,7 +506,8 @@ struct ReadingScreen: View {
                     replacementRules: replacementRules,
                     readingWordsPerMinute: readingWordsPerMinute,
                     reduceMotion: reduceMotion,
-                    chromeVisible: chromeVisible
+                    chromeVisible: chromeVisible,
+                    displayedProgressVersion: displayedProgressVersion
                 )
                 .id("\(controls.chineseConversion.rawValue):\(controls.cleanReading):\(replacementVersion)")
                 .ignoresSafeArea()
@@ -882,6 +883,9 @@ struct ReadingScreen: View {
             syncedPositionTask?.cancel()
             if let server, isRemote { remoteStore?.scheduleProgressFlush(using: server, immediately: true) }
             suspendManualTimer()
+            if readerVisible && scenePhase == .active && controls.autoReadingState?.status == .running {
+                UIApplication.shared.isIdleTimerDisabled = false
+            }
             readerVisible = false
             ReaderAI.shared.setLocalBookToolExecutor(for: publication.content, nil)
             controls.speech.stop()
@@ -922,6 +926,9 @@ struct ReadingScreen: View {
         }
         .onChange(of: autoReadingPrefs) { _, preferences in
             ReaderPreferencesStore.saveAutoReadingPreferences(preferences)
+        }
+        .onChange(of: readerVisible && scenePhase == .active && controls.autoReadingState?.status == .running) { _, keepAwake in
+            UIApplication.shared.isIdleTimerDisabled = keepAwake
         }
         .onChange(of: controls.autoReadingState?.errorMessage) { _, error in
             if let error, panel != .autoReading { showToast(error, style: .warning) }
