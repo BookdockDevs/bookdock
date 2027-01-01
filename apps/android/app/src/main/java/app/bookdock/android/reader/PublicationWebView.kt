@@ -54,7 +54,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -179,13 +182,17 @@ sealed interface ReaderBridgeEvent {
         val chapterHref: String,
         val activity: String, // "initial" | "continuous" | "jump" | "sync" | "passive"
         val atBookEnd: Boolean = false,
+        val atBookStart: Boolean = false,
+        val curlPage: String? = null,
+        val curlVisit: Int = 0,
     ) : ReaderBridgeEvent
 
     data class AutoReadingStateChanged(val state: AutoReadingState) : ReaderBridgeEvent
     data object SpeechInterrupted : ReaderBridgeEvent
+    data class CurlAutoTurn(val requestId: Long, val direction: String) : ReaderBridgeEvent
 
     data class SectionLoading(val loading: Boolean, val jumping: Boolean, val cover: Boolean) : ReaderBridgeEvent
-    data class Tap(val zone: TapZone, val scrolling: Boolean) : ReaderBridgeEvent
+    data class Tap(val zone: TapZone, val scrolling: Boolean, val curlVisit: Int = 0) : ReaderBridgeEvent
     data class SyncRestored(val updatedAtMs: Long) : ReaderBridgeEvent
     data class AppearanceResolved(
         val layout: JSONObject,
@@ -302,7 +309,23 @@ class PublicationWebView(
         return super.startActionMode(wrapped, type)
     }
 
+    internal var curlHost: PageCurlHostController? = null
+    private val curlRequests = ConcurrentHashMap<Long, CompletableDeferred<Any?>>()
+    private var curlRequestSeq = 0L
+
+    internal fun dispatchSuperTouchEvent(event: MotionEvent): Boolean = super.onTouchEvent(event)
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w != oldw || h != oldh) {
+            curlHost?.onBoundsChanged()
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!fixedLayout && curlHost?.handleTouchEvent(event) == true) {
+            return true
+        }
         if (!fixedLayout) return super.onTouchEvent(event)
         touchCancelled = event.actionMasked == MotionEvent.ACTION_CANCEL
         val wasZooming = zoomStarted
@@ -526,13 +549,29 @@ class PublicationWebView(
                                     chapter = data.optString("chapter", ""),
                                     chapterHref = data.optString("chapterHref", ""),
                                     activity = data.optString("activity", "continuous"),
+                                    atBookStart = data.optBoolean("atBookStart"),
                                     atBookEnd = data.optBoolean("atBookEnd", false),
+                                    curlPage = if (data.has("curlPage") && !data.isNull("curlPage")) data.optString("curlPage").takeIf { it.isNotBlank() } else null,
+                                    curlVisit = data.optInt("curlVisit", 0),
                                 )
                             )
                         }
                     }
                     "auto-reading-state" -> AutoReadingState.fromJson(data)?.let {
                         emit(ReaderBridgeEvent.AutoReadingStateChanged(it))
+                    }
+                    "curl-result" -> {
+                        val requestId = data.optLong("requestId", -1L)
+                        val waiter = curlRequests.remove(requestId)
+                        if (waiter != null) {
+                            val raw = if (data.has("result") && !data.isNull("result")) data.opt("result") else null
+                            waiter.complete(raw)
+                        }
+                    }
+                    "curl-auto-turn" -> {
+                        val requestId = data.optLong("requestId", -1L)
+                        val direction = data.optString("direction", "next")
+                        emit(ReaderBridgeEvent.CurlAutoTurn(requestId, direction))
                     }
                     "speech-interrupted" -> emit(ReaderBridgeEvent.SpeechInterrupted)
                     "speech-result" -> {
@@ -568,7 +607,7 @@ class PublicationWebView(
                             "right" -> TapZone.RIGHT
                             else -> TapZone.CENTER
                         }
-                        emit(ReaderBridgeEvent.Tap(zone, data.optBoolean("scrolling")))
+                        emit(ReaderBridgeEvent.Tap(zone, data.optBoolean("scrolling"), data.optInt("curlVisit", 0)))
                     }
                     "navigation-history" -> emit(
                         ReaderBridgeEvent.NavigationHistory(
@@ -1013,6 +1052,8 @@ class PublicationWebView(
     }
 
     fun cancelPendingNetworkRequests() {
+        curlRequests.values.forEach { it.cancel() }
+        curlRequests.clear()
         activeSearchJob?.cancel()
         activeSearchJob = null
         publicationRequests.cancel()
@@ -1021,6 +1062,10 @@ class PublicationWebView(
 
     // Keep the publication scope alive for reuse, but detach the previous screen.
     internal fun prepareForPark() {
+        curlHost?.cancelActiveTurn()
+        curlHost = null
+        curlRequests.values.forEach { it.cancel() }
+        curlRequests.clear()
         activeSearchJob?.cancel()
         activeSearchJob = null
         entryRequests.values.forEach { it.cancel() }
@@ -1039,7 +1084,89 @@ class PublicationWebView(
     }
 
     fun turn(direction: PageDirection) {
-        evaluateJavascript("window.bookdockReader?.turn('${direction.command}')", null)
+        val curlDir = if (direction == PageDirection.NEXT) {
+            PageCurlHostController.TurnDirection.NEXT
+        } else {
+            PageCurlHostController.TurnDirection.PREVIOUS
+        }
+        if (curlHost?.performAnimatedTurn(curlDir) != true) {
+            evaluateJavascript("window.bookdockReader?.turn('${direction.command}')", null)
+        }
+    }
+
+    internal fun setNativeCurl(enabled: Boolean) {
+        evaluateJavascript("window.bookdockReader?.setNativeCurl($enabled)", null)
+    }
+
+    internal fun completeCurlAutoTurn(requestId: Long, handled: Boolean) {
+        evaluateJavascript("window.bookdockReader?.completeCurlAutoTurn($requestId, $handled)", null)
+    }
+
+    internal suspend fun curlPageKeySync(): String? = withTimeoutOrNull(400L) {
+        suspendCancellableCoroutine { cont ->
+            evaluateJavascript("window.bookdockReader?.curlPageKey() ?? null") { raw ->
+                if (!cont.isActive) return@evaluateJavascript
+                val cleaned = raw?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
+                    ?.removeSurrounding("\"")
+                cont.resume(cleaned)
+            }
+        }
+    }
+
+    internal suspend fun curlPreviewBegin(offset: Int, sourcePage: String): Any? {
+        val requestId = ++curlRequestSeq
+        val waiter = CompletableDeferred<Any?>()
+        curlRequests[requestId] = waiter
+        val escaped = JSONObject.quote(sourcePage)
+        evaluateJavascript("window.bookdockReader?.curlPreviewBegin($requestId, $offset, $escaped)", null)
+        return try {
+            withTimeoutOrNull(1200L) { waiter.await() }
+        } finally {
+            curlRequests.remove(requestId)
+        }
+    }
+
+    internal suspend fun curlPreviewEnd(): Pair<String, String>? {
+        val requestId = ++curlRequestSeq
+        val waiter = CompletableDeferred<Any?>()
+        curlRequests[requestId] = waiter
+        evaluateJavascript("window.bookdockReader?.curlPreviewEnd($requestId)", null)
+        val raw = try {
+            withTimeoutOrNull(1200L) { waiter.await() }
+        } finally {
+            curlRequests.remove(requestId)
+        }
+        val obj = raw as? JSONObject ?: return null
+        val captured = obj.optString("capturedPage").takeIf { it.isNotBlank() } ?: return null
+        val restored = obj.optString("restoredPage").takeIf { it.isNotBlank() } ?: return null
+        return captured to restored
+    }
+
+    internal suspend fun curlTurn(
+        direction: String,
+        automatic: Boolean,
+        sourcePage: String,
+        sourceVisit: Int,
+    ): Pair<String, Int>? {
+        val requestId = ++curlRequestSeq
+        val waiter = CompletableDeferred<Any?>()
+        curlRequests[requestId] = waiter
+        val escapedPage = JSONObject.quote(sourcePage)
+        val escapedDir = JSONObject.quote(direction)
+        evaluateJavascript(
+            "window.bookdockReader?.curlTurn($requestId, $escapedDir, $automatic, $escapedPage, $sourceVisit)",
+            null,
+        )
+        val raw = try {
+            withTimeoutOrNull(1800L) { waiter.await() }
+        } finally {
+            curlRequests.remove(requestId)
+        }
+        val obj = raw as? JSONObject ?: return null
+        val destPage = obj.optString("page").takeIf { it.isNotBlank() } ?: return null
+        val destVisit = obj.optInt("visit", -1)
+        if (destVisit < 0) return null
+        return destPage to destVisit
     }
 
     fun goToChapter(href: String) {

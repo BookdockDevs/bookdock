@@ -222,6 +222,7 @@
     <string name="reader_brightness">Brightness</string>
     <string name="reader_mode">Reading Mode</string>
     <string name="reader_mode_slide">Slide</string>
+    <string name="reader_mode_curl">Realistic</string>
     <string name="reader_mode_fast">Fast</string>
     <string name="reader_mode_scroll">Scroll</string>
     <string name="reader_fixed_layout_note">Fixed-layout publication preserves original page design.</string>

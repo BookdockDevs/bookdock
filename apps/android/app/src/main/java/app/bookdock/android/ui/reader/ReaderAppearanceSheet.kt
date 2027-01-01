@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
@@ -1724,6 +1725,7 @@ private val ThemeMode.labelRes: Int
 internal val PageTurnStyle.labelRes: Int
     get() = when (this) {
         PageTurnStyle.SLIDE -> R.string.reader_mode_slide
+        PageTurnStyle.CURL -> R.string.reader_mode_curl
         PageTurnStyle.FAST -> R.string.reader_mode_fast
         PageTurnStyle.SCROLL -> R.string.reader_mode_scroll
     }
@@ -1746,6 +1748,7 @@ private val ThemeMode.iconRes: Int
 private val PageTurnStyle.icon: ImageVector
     get() = when (this) {
         PageTurnStyle.SLIDE -> Icons.Outlined.FilterNone
+        PageTurnStyle.CURL -> Icons.Outlined.AutoStories
         PageTurnStyle.FAST -> Icons.Outlined.Bolt
         PageTurnStyle.SCROLL -> Icons.Outlined.ViewStream
     }

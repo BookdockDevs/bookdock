@@ -1168,18 +1168,33 @@ function cfiViewportRects(cfi) {
   }
 }
 
+let curlPreview = null
+let nativeCurlEnabled = false
+let committedCurlPage = null
+let curlVisit = 0
+let curlAutoTurnSeq = 0
+const curlAutoTurns = new Map()
+const curlPageKey = () => view.renderer?.nativePageKey ?? null
+const recordCurlPage = page => {
+  if (page && page !== committedCurlPage) {
+    committedCurlPage = page
+    curlVisit++
+  }
+}
+
 function sendTapZone(x) {
   // Foliate has already mapped the chapter's click to the outer reader viewport.
   const width = window.innerWidth || 1
   const ratio = (Number.isFinite(x) ? x : width * 0.5) / width
   const zone = ratio < 0.28 ? 'left' : ratio > 0.72 ? 'right' : 'center'
-  send('tap', { zone, scrolling: Boolean(view.renderer?.scrolled) })
+  send('tap', { zone, scrolling: Boolean(view.renderer?.scrolled), curlVisit })
 }
 
 view.addEventListener('click-view', ({ detail }) => sendTapZone(detail?.x))
 view.addEventListener('open-media', ({ detail }) => sendTapZone(detail?.x))
 
 async function navigate(target, operation, activity = 'jump') {
+  if (curlPreview) await curlPreview.finished
   if (!ready || navigating) return false
   const passive = activity === 'passive'
   navigating = true
@@ -1507,6 +1522,14 @@ async function startReading(init) {
         return await navigate({ kind: 'auto', value: 'scroll' }, () => view.renderer.scrollByPixels(distance), 'passive')
       },
       scrollByPages: async () => {
+        if (nativeCurlEnabled && autoPreferences.readingMode === 'page' && !view.renderer?.atEnd) {
+          const handled = await new Promise(resolve => {
+            const requestId = ++curlAutoTurnSeq
+            curlAutoTurns.set(requestId, resolve)
+            send('curl-auto-turn', { requestId, direction: 'next' })
+          })
+          if (handled) return true
+        }
         return navigate(
           { kind: 'auto', value: 'page' },
           () => view.next(autoPreferences.readingMode === 'scroll'
@@ -1688,6 +1711,9 @@ async function startReading(init) {
 
     let lastRelocatePos = null
     view.addEventListener('relocate', ({ detail }) => {
+      // Preview and restore both need the visible page's marginals, without publishing progress.
+      appearanceController?.updateMarginals()
+      if (curlPreview) return
       if (!detail?.cfi) return
       const r = view.renderer
       const chapterIndex = detail.section?.current
@@ -1716,14 +1742,18 @@ async function startReading(init) {
       if (ready && currentActivity !== 'jump' && currentActivity !== 'sync') {
         historyAutoHide.trackRelocate?.(movedScreens, chapterIndex)
       }
-      appearanceController?.updateMarginals()
+      const curlPage = curlPageKey()
+      recordCurlPage(curlPage)
       send('relocate', {
         cfi: detail.cfi,
         fraction: typeof detail.fraction === 'number' ? detail.fraction : null,
         chapter: detail.tocItem?.label || '',
         chapterHref: detail.tocItem?.href || '',
         activity,
+        atBookStart: view.renderer?.atStart === true,
         atBookEnd: view.renderer?.atEnd === true,
+        curlPage,
+        curlVisit,
       })
       publishBookmarkState()
     })
@@ -1758,13 +1788,18 @@ async function startReading(init) {
       rtl: book.dir === 'rtl',
     })
     send('auto-reading-state', autoReading.getSnapshot())
+    const initialCurlPage = curlPageKey()
+    recordCurlPage(initialCurlPage)
     send('relocate', {
       cfi: view.lastLocation.cfi,
       fraction: typeof view.lastLocation.fraction === 'number' ? view.lastLocation.fraction : null,
+      atBookStart: view.renderer?.atStart === true,
       atBookEnd: view.renderer?.atEnd === true,
       chapter: view.lastLocation.tocItem?.label || '',
       chapterHref: view.lastLocation.tocItem?.href || '',
       activity: 'initial',
+      curlPage: initialCurlPage,
+      curlVisit,
     })
     currentActivity = 'continuous'
   } catch (error) {
@@ -1873,6 +1908,92 @@ globalThis.bookdockReader = {
     }
   },
   turn,
+  setNativeCurl(enabled) {
+    nativeCurlEnabled = Boolean(enabled)
+    appearanceController?.setNativeCurl?.(nativeCurlEnabled)
+  },
+  curlPageKey,
+  async curlPreviewBegin(requestId, offset, sourcePage) {
+    const r = view.renderer
+    if (!r?.beginNativePagePreview) {
+      send('curl-result', { requestId, result: false })
+      return
+    }
+    if (!nativeCurlEnabled || navigating || curlPreview || !sourcePage || sourcePage !== curlPageKey()) {
+      send('curl-result', { requestId, result: null })
+      return
+    }
+    let finish
+    const finished = new Promise(resolve => { finish = resolve })
+    const preview = { finished, finish }
+    curlPreview = preview
+    let restore
+    try {
+      preview.started = r.beginNativePagePreview(offset)
+      restore = await preview.started
+      if (restore) {
+        send('curl-result', { requestId, result: curlPageKey() })
+        return
+      }
+      send('curl-result', { requestId, result: restore === null ? null : false })
+    } catch {
+      send('curl-result', { requestId, result: null })
+    } finally {
+      if (!restore) {
+        curlPreview = null
+        finish()
+      }
+    }
+  },
+  async curlPreviewEnd(requestId) {
+    const preview = curlPreview
+    let result = null
+    if (preview) {
+      // Parking and native cancellation can both request the same restore.
+      preview.restoring ??= (async () => {
+        try {
+          const restore = await preview.started
+          if (!restore) return null
+          const capturedPage = curlPageKey()
+          await restore()
+          return { capturedPage, restoredPage: curlPageKey() }
+        } catch {
+          return null
+        } finally {
+          if (curlPreview === preview) curlPreview = null
+          preview.finish()
+        }
+      })()
+      result = await preview.restoring
+    }
+    if (requestId != null) send('curl-result', { requestId, result })
+  },
+  async curlTurn(requestId, direction, automatic, sourcePage, sourceVisit) {
+    const r = view.renderer
+    let destination = null
+    await navigate(
+      { kind: 'turn', value: direction },
+      async () => {
+        if (!sourcePage || sourcePage !== curlPageKey() || sourceVisit !== curlVisit) return
+        if (r?.turnNativePage && !r.scrolled) await r.turnNativePage(direction === 'next' ? 1 : -1, sourcePage)
+        else if (direction === 'next') await view.next()
+        else await view.prev()
+        const after = curlPageKey()
+        if (after && after !== sourcePage) {
+          recordCurlPage(after)
+          destination = { page: after, visit: curlVisit }
+        }
+      },
+      automatic ? 'passive' : 'continuous',
+    )
+    send('curl-result', { requestId, result: destination })
+  },
+  completeCurlAutoTurn(requestId, handled) {
+    const resolve = curlAutoTurns.get(requestId)
+    if (!resolve) return
+    curlAutoTurns.delete(requestId)
+    resolve(Boolean(handled))
+  },
   chapter: jumpToHref,
   goBack: () => navigateHistory('back'),
   goForward: () => navigateHistory('forward'),
@@ -1882,6 +2003,7 @@ globalThis.bookdockReader = {
   // Called when the host parks this page for same-book residency: stop everything that
   // consumes timers or state, but keep the book, position and annotations alive.
   park() {
+    if (curlPreview) void this.curlPreviewEnd()
     this.setPrefetchActive(false)
     void autoReading?.stop()
     if (speechActive) stopSpeech(false)
@@ -2174,6 +2296,7 @@ globalThis.bookdockReader = {
   },
   async applyAppearance(themeSource, systemDark) {
     if (!appearanceController) return
+    if (curlPreview) await curlPreview.finished
     if (navigating) {
       deferredAppearance = { themeSource, systemDark }
       return

@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.SystemClock
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -152,6 +153,7 @@ import app.bookdock.android.reader.ManualReadingTimerState
 import app.bookdock.android.reader.ManualTimerAnchor
 import app.bookdock.android.reader.ManualTimerDraft
 import app.bookdock.android.reader.ReadingTimerNotification
+import app.bookdock.android.reader.PageCurlHostController
 import app.bookdock.android.reader.PageDirection
 import app.bookdock.android.reader.PublicationWebView
 import app.bookdock.android.reader.ResidentReaderSlot
@@ -319,6 +321,7 @@ fun ReaderScreen(
     val mountKey = remember(session.generation, session.remountKey, transformRemount) { Any() }
     val latestMount by rememberUpdatedState(mountKey)
     var webViewRef by remember(mountKey) { mutableStateOf<PublicationWebView?>(null) }
+    var curlHostRef by remember(mountKey) { mutableStateOf<PageCurlHostController?>(null) }
     var reused by remember(mountKey) { mutableStateOf(false) }
     var ready by remember(mountKey) { mutableStateOf(false) }
     var fixedLayout by remember(session.generation) { mutableStateOf(false) }
@@ -1379,10 +1382,60 @@ fun ReaderScreen(
         }
     }
 
+    var lastAppliedAppearanceKey by remember(mountKey) { mutableStateOf<Triple<Any, Long, Boolean>?>(null) }
     LaunchedEffect(effectiveThemeSource, themeGeneration, systemDark, ready) {
         if (ready) {
+            val key = Triple(effectiveThemeSource, themeGeneration, systemDark)
+            val changed = lastAppliedAppearanceKey != null && lastAppliedAppearanceKey != key
+            lastAppliedAppearanceKey = key
+            if (changed) curlHostRef?.setAppearanceUpdating(true)
             webViewRef?.applyAppearance(effectiveThemeSource, systemDark)
+            if (changed) curlHostRef?.setAppearanceUpdating(false)
         }
+    }
+
+    val reduceMotion = remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
+    LaunchedEffect(
+        curlHostRef,
+        appearance.pageTurnStyle,
+        reduceMotion,
+        chromeVisible,
+        rtl,
+        ready,
+        activeSelection,
+        footnoteOpen,
+        sectionLoading,
+        atBookEnd,
+        pageBackground,
+        fixedLayout,
+    ) {
+        curlHostRef?.syncState(
+            enabled = appearance.pageTurnStyle.isCurl && !fixedLayout,
+            scrolling = appearance.pageTurnStyle.isScrolled,
+            reduceMotion = reduceMotion,
+            active = true,
+            chromeVisible = chromeVisible,
+            rtl = rtl,
+            ready = ready,
+            hasSelection = activeSelection != null,
+            footnoteOpen = footnoteOpen,
+            sectionLoading = sectionLoading,
+            atBookEnd = atBookEnd,
+            backgroundColor = android.graphics.Color.argb(
+                (pageBackground.alpha * 255f).toInt(),
+                (pageBackground.red * 255f).toInt(),
+                (pageBackground.green * 255f).toInt(),
+                (pageBackground.blue * 255f).toInt(),
+            ),
+        )
     }
 
     // Apply remote synced position reconciliation when a newer server progress arrives.
@@ -1407,6 +1460,9 @@ fun ReaderScreen(
                 ReaderBridgeEvent.Ready(chapters, fixedLayout, rtl),
                 ReaderBridgeEvent.Relocate(
                     cfi, currentFraction, currentChapterTitle.orEmpty(), currentChapterHref.orEmpty(), "initial", atBookEnd,
+                    atBookStart = curlHostRef?.atStart == true,
+                    curlPage = curlHostRef?.page,
+                    curlVisit = curlHostRef?.visit ?: 0,
                 ),
                 session.displayedProgressVersion,
             )
@@ -1481,6 +1537,12 @@ fun ReaderScreen(
                             currentChapterHref = event.chapterHref.takeIf { it.isNotBlank() }
                             atBookEnd = event.atBookEnd
                             navRetryAvailable = false
+                            curlHostRef?.positionDidChange(
+                                page = event.curlPage,
+                                visit = event.curlVisit,
+                                atStart = event.atBookStart,
+                                atBookEnd = event.atBookEnd,
+                            )
                             if (activeSelection != null && event.activity != "passive") {
                                 activeSelection = null
                                 webViewRef?.clearSelection()
@@ -1503,6 +1565,21 @@ fun ReaderScreen(
                         is ReaderBridgeEvent.SpeechInterrupted -> {
                             speechSession?.controller?.stop(clearReader = false)
                         }
+                        is ReaderBridgeEvent.CurlAutoTurn -> {
+                            val dir = if (event.direction == "prev") {
+                                PageCurlHostController.TurnDirection.PREVIOUS
+                            } else {
+                                PageCurlHostController.TurnDirection.NEXT
+                            }
+                            val host = curlHostRef
+                            val wv = webViewRef
+                            val accepted = host?.performAnimatedTurn(dir) { handled ->
+                                wv?.completeCurlAutoTurn(event.requestId, handled)
+                            } ?: false
+                            if (!accepted) {
+                                wv?.completeCurlAutoTurn(event.requestId, false)
+                            }
+                        }
                         is ReaderBridgeEvent.AutoReadingStateChanged -> {
                             val previousError = autoReadingState?.error
                             autoReadingState = event.state
@@ -1524,6 +1601,7 @@ fun ReaderScreen(
                         }
                         is ReaderBridgeEvent.Tap -> {
                             if (footnoteOpen) return@bridge
+                            if (curlHostRef?.shouldIgnoreTap == true) return@bridge
                             if (activeIdeaHit != null) {
                                 activeIdeaHit = null
                                 webViewRef?.setFocusedAnnotation(null)
@@ -1537,6 +1615,12 @@ fun ReaderScreen(
                             if (event.scrolling || chromeVisible) {
                                 if (activeTrial == null) chromeVisible = !chromeVisible
                             } else {
+                                val curlHost = curlHostRef
+                                if (appearance.pageTurnStyle.isCurl && event.zone != TapZone.CENTER &&
+                                    curlHost != null && event.curlVisit != curlHost.visit
+                                ) {
+                                    return@bridge
+                                }
                                 when (event.zone) {
                                     TapZone.LEFT -> {
                                         if (latestSingleHandMode) {
@@ -1705,7 +1789,7 @@ fun ReaderScreen(
                 AndroidView(
                     factory = { ctx ->
                         val parked = ResidentReaderSlot.take(ctx, session.content.bookKey, pubSource, session.resumeProgress)
-                        if (parked != null) {
+                        val publication = if (parked != null) {
                             reused = true
                             parked.view.resumeFromPark(session.generation, bridgeListener)
                             webViewRef = parked.view
@@ -1732,13 +1816,26 @@ fun ReaderScreen(
                                 serverSearchEnabled = !session.offlineMode,
                                 initialSearchHistory = searchHistory,
                                 onEvent = bridgeListener,
-                            ).also { webViewRef = it }
+                            ).also {
+                                webViewRef = it
+                            }
+                        }
+                        FrameLayout(ctx).apply {
+                            addView(publication)
+                            curlHostRef = PageCurlHostController(publication, this).also { publication.curlHost = it }
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
                     onReset = null,
-                    onRelease = { wv ->
-                        if (webViewRef === wv) webViewRef = null
+                    onRelease = { container ->
+                        val wv = container.getChildAt(0) as PublicationWebView
+                        wv.curlHost?.detach()
+                        container.removeView(wv)
+                        wv.curlHost = null
+                        if (webViewRef === wv) {
+                            webViewRef = null
+                            curlHostRef = null
+                        }
                         val park = exitParkIntent
                         exitParkIntent = null
                         if (park != null && park.view === wv) {

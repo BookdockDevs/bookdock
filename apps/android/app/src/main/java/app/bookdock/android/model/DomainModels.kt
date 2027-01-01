@@ -359,12 +359,14 @@ enum class ReaderThemePalette(
 
 enum class PageTurnStyle(val id: String) {
     SLIDE("slide"),
+    CURL("curl"),
     FAST("fast"),
     SCROLL("scroll"),
     ;
 
     val isScrolled: Boolean get() = this == SCROLL
-    val isAnimated: Boolean get() = this == SLIDE
+    val isCurl: Boolean get() = this == CURL
+    val isAnimated: Boolean get() = this == SLIDE || this == CURL
 
     companion object {
         fun fromId(id: String?): PageTurnStyle = entries.firstOrNull { it.id == id } ?: SLIDE
@@ -765,8 +767,10 @@ data class ReaderAppearanceConfig(
         fun fromSettings(g: JSONObject): ReaderAppearanceConfig {
             val readingMode = g.optString("readingMode", "page")
             val pageAnim = g.optBoolean("pageAnimation", true)
+            val pageCurl = g.optBoolean("pageCurlEnabled", false)
             val style = when {
                 readingMode == "scroll" -> PageTurnStyle.SCROLL
+                pageCurl -> PageTurnStyle.CURL
                 pageAnim -> PageTurnStyle.SLIDE
                 else -> PageTurnStyle.FAST
             }
@@ -845,6 +849,7 @@ data class ReaderAppearanceConfig(
             put("overrideBookLayout", overrideBookLayout)
             put("readingMode", if (pageTurnStyle.isScrolled) "scroll" else "page")
             put("pageAnimation", if (pageTurnStyle.isScrolled) pageAnimationWhenPaged else pageTurnStyle.isAnimated)
+            put("pageCurlEnabled", pageTurnStyle.isCurl)
             put("showHeader", showHeader)
             put("showFooter", showFooter)
             put("headerLeft", headerLeft)

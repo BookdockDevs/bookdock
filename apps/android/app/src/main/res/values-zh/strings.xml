@@ -220,6 +220,7 @@
     <string name="reader_brightness">屏幕亮度</string>
     <string name="reader_mode">阅读模式</string>
     <string name="reader_mode_slide">滑动</string>
+    <string name="reader_mode_curl">仿真</string>
     <string name="reader_mode_fast">快速</string>
     <string name="reader_mode_scroll">滚动</string>
     <string name="reader_fixed_layout_note">固定版式出版物保留原始页面排版</string>
