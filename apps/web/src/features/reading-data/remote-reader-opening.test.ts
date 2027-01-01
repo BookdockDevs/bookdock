@@ -180,7 +180,11 @@ describe('remote reader opening', () => {
     const network = vi.fn()
     vi.stubGlobal('fetch', network)
     const revalidation = new AbortController()
-    vi.mocked(apiGet).mockImplementationOnce(() => new Promise(() => {}))
+    vi.mocked(apiGet).mockImplementationOnce((_path, options) => new Promise((_resolve, reject) => {
+      const signal = options instanceof AbortSignal ? options : options?.signal
+      if (signal?.aborted) { reject(signal.reason); return }
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }))
     const checking = session.readLatestProgress(revalidation.signal)
     await vi.waitFor(() => expect(apiGet).toHaveBeenCalledTimes(1))
     expect(await loader.loadText('OEBPS/ch1.xhtml')).toContain('Cached chapter')

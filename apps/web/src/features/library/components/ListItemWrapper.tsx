@@ -6,7 +6,7 @@ import type { ClientLibraryBookView } from '@bookdock/shared'
 import { catalogBookTarget } from '@/features/reading-data/catalog-navigation'
 import { catalogSelectionKey } from '@/features/reading-data/catalog-selection'
 import { isDeviceBook } from '@/features/reading-data/book-source'
-import { useWarmReaderEntry } from '@/features/reading-data/reader-entry-prefetch'
+import { cancelHoverReaderWarmup, useWarmReaderEntry } from '@/features/reading-data/reader-entry-prefetch'
 import SmartMenu from '@/components/ui/SmartMenu'
 import { useTranslation } from '@/hooks/useTranslation'
 import { formatAuthorList } from '@/lib/utils'
@@ -81,6 +81,7 @@ export default function ListItemWrapper({ book, selection, selectionActive, drag
       <Link
         {...catalogBookTarget(book)}
         onPointerEnter={() => warmReader({ bookId: book.id, isLocal: isDeviceBook(book.ref), prefetch: false })}
+        onPointerLeave={cancelHoverReaderWarmup}
         onClick={(e) => {
           if (dragJustEndedRef.current) {
             e.preventDefault()

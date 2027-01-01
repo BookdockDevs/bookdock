@@ -246,20 +246,22 @@ async function convertBlobToPng(blob: Blob): Promise<Blob> {
  * consumer, so a new cover action cannot accidentally read the server for a
  * device book.
  */
-async function resolveCoverBlob(bookId: string, ref: ClientBookRef | undefined, failure: string): Promise<Blob> {
+async function resolveCoverBlob(bookId: string, ref: ClientBookRef | undefined, coverKey: string | null | undefined, failure: string): Promise<Blob> {
   if (isDeviceBook(ref)) {
     if (ref.bookId !== bookId) throw new Error('Cover identity does not match its source')
     const local = await localLibraryRepository.getCover(ref)
     if (!local) throw new ApiError('BOOK_NOT_FOUND', 'Local cover is unavailable')
     return local
   }
-  const res = await fetch(`${BASE_URL}/books/${bookId}/cover?size=original`)
+  // The original cover is mutable across uploads, so the `v` token lets the
+  // server mark the response immutable without pinning an old image.
+  const res = await fetch(`${BASE_URL}/books/${bookId}/cover?size=original&v=${encodeURIComponent(coverKey ?? 'auto')}`)
   if (!res.ok) throw new ApiError(res.status === 404 ? 'BOOK_NOT_FOUND' : 'DOWNLOAD_FAILED', failure)
   return res.blob()
 }
 
-export async function downloadCover(bookId: string, title: string, ref?: ClientBookRef) {
-  const blob = await resolveCoverBlob(bookId, ref, 'Cover download failed')
+export async function downloadCover(bookId: string, title: string, options?: { ref?: ClientBookRef; coverKey?: string | null }) {
+  const blob = await resolveCoverBlob(bookId, options?.ref, options?.coverKey, 'Cover download failed')
   const safeName = title.replace(/[^\w　-〿＀-￯一-龥-]/g, '_')
   const ext = blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : blob.type === 'image/svg+xml' ? 'svg' : 'jpg'
   const url = URL.createObjectURL(blob)
@@ -272,8 +274,8 @@ export async function downloadCover(bookId: string, title: string, ref?: ClientB
   URL.revokeObjectURL(url)
 }
 
-export async function copyCover(bookId: string, ref?: ClientBookRef) {
-  const blob = await resolveCoverBlob(bookId, ref, 'Cover copy failed')
+export async function copyCover(bookId: string, options?: { ref?: ClientBookRef; coverKey?: string | null }) {
+  const blob = await resolveCoverBlob(bookId, options?.ref, options?.coverKey, 'Cover copy failed')
   let pngBlob = blob
   if (blob.type !== 'image/png') {
     pngBlob = await convertBlobToPng(blob)

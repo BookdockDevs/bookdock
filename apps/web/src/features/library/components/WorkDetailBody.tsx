@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 
 import { useNavigate } from '@tanstack/react-router'
 
@@ -7,7 +8,7 @@ import { classificationValueKey } from '@bookdock/shared'
 
 import { ApiError } from '@/api/client'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
-import { useWarmReaderEntry } from '@/features/reading-data/reader-entry-prefetch'
+import { cancelHoverReaderWarmup, scheduleWarmReaderEntry, useWarmReaderEntry } from '@/features/reading-data/reader-entry-prefetch'
 import ReviewEditor from '@/features/reviews/components/ReviewEditor'
 import ReviewPreviewSection from '@/features/reviews/components/ReviewPreviewSection'
 import { useReviewWorkContext } from '@/features/reviews/hooks/useReviews'
@@ -84,7 +85,9 @@ export default function WorkDetailBody({
   // The visible version drives everything below: header, actions and manager
   // operations all read the selection, never a hardcoded first row.
   const selected = work.versions.find((v) => v.id === selectedVersionId) ?? work.versions[0]
-  const bookDetailQuery = useBook(selected?.bookVersionId ?? null)
+  const bookDetailQuery = useBook(selected?.bookVersionId ?? null, undefined, { staleTime: 60_000 })
+  const queryClient = useQueryClient()
+  const openingReaderRef = useRef(false)
   const bookDetail = bookDetailQuery.data?.data
   const progress = bookDetail?.progress
   const lastReadAt = bookDetail?.lastReadAt
@@ -176,6 +179,12 @@ export default function WorkDetailBody({
   // downloading and editing the work as if it were merely delisted.
   const readable = Boolean(selected) && (canManage || !selectedHidden)
   const canDownload = canCollect && readable && Boolean(selected)
+  useEffect(() => {
+    const bookId = selected?.bookVersionId
+    if (!readable || !bookId) return
+    const cancel = scheduleWarmReaderEntry(queryClient, { bookId, isLocal: false })
+    return () => { if (!openingReaderRef.current) cancel() }
+  }, [readable, selected?.bookVersionId, queryClient])
 
   function goToFilter(search: { author?: string; tag?: string; series?: string; category?: string; categoryScope?: 'direct' | 'subtree' }) {
     onClose()
@@ -184,6 +193,7 @@ export default function WorkDetailBody({
 
   function readSelected() {
     if (!selected) return
+    openingReaderRef.current = true
     onClose()
     warmReader({ bookId: selected.bookVersionId, isLocal: false })
     void navigate({ to: '/books/$id', params: { id: selected.bookVersionId } })
@@ -193,7 +203,7 @@ export default function WorkDetailBody({
     if (!selected || copyingCover) return
     setCopyingCover(true)
     try {
-      await copyCover(selected.bookVersionId)
+      await copyCover(selected.bookVersionId, { coverKey: selected.effective.coverKey })
       notify.success(_('library.coverCopied'))
     } catch (err) {
       notify.error(getUserErrorNotification(err, 'library.copyCoverFailed'))
@@ -205,7 +215,7 @@ export default function WorkDetailBody({
   async function handleDownloadCover() {
     if (!selected) return
     try {
-      await downloadCover(selected.bookVersionId, selected.effective.title)
+      await downloadCover(selected.bookVersionId, selected.effective.title, { coverKey: selected.effective.coverKey })
     } catch (err) {
       notify.error(getUserErrorNotification(err, 'errors.downloadFailed'))
     }
@@ -509,6 +519,7 @@ export default function WorkDetailBody({
               // version's detail, and prefetching it again under the reader's
               // key would fetch the same payload twice.
               onPointerEnter: () => warmReader({ bookId: selected.bookVersionId, isLocal: false, prefetch: false }),
+              onPointerLeave: cancelHoverReaderWarmup,
             }}
             actions={actions}
             overflow={overflowItems}

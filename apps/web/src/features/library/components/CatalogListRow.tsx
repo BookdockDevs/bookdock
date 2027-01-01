@@ -10,7 +10,7 @@ import { notify } from '@/lib/notifications'
 import { formatAuthorList } from '@/lib/utils'
 
 import { catalogSelectionKey } from '@/features/reading-data/catalog-selection'
-import { useWarmReaderEntry } from '@/features/reading-data/reader-entry-prefetch'
+import { cancelHoverReaderWarmup, useWarmReaderEntry } from '@/features/reading-data/reader-entry-prefetch'
 import { catalogWorkRow, rowCover } from '../book-row'
 import type { BookDragPayload } from '../dnd'
 import { getHiddenCause } from '../hidden-status'
@@ -172,6 +172,7 @@ export default function CatalogListRow({
           to="/books/$id"
           params={{ id: first.bookVersionId }}
           onPointerEnter={() => warmReader({ bookId: first.bookVersionId, isLocal: false, prefetch: false })}
+          onPointerLeave={cancelHoverReaderWarmup}
           onClick={(e) => {
             if (dragJustEndedRef.current) {
               e.preventDefault()

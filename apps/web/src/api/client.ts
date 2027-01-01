@@ -228,6 +228,11 @@ function resolveRequestOptions(signalOrOptions?: AbortSignal | ApiRequestOptions
   return signalOrOptions as ApiRequestOptions
 }
 
+// GETs abort a stalled connection instead of leaving the UI waiting forever.
+// Writes keep no timeout and no automatic retry: a timed-out write may already
+// have taken effect on the server and is retried by the caller's own flow.
+const DEFAULT_GET_TIMEOUT_MS = 30_000
+
 export async function apiGet<T>(path: string, signalOrOptions?: AbortSignal | ApiRequestOptions): Promise<T> {
   const options = resolveRequestOptions(signalOrOptions)
   const identity = captureIdentity()
@@ -239,8 +244,8 @@ export async function apiGet<T>(path: string, signalOrOptions?: AbortSignal | Ap
       priority,
       signal: options.signal,
       dedupe: options.dedupe ?? true,
-      timeoutMs: options.timeoutMs ?? 0,
-      retryTransient: options.retryTransient ?? false,
+      timeoutMs: options.timeoutMs ?? DEFAULT_GET_TIMEOUT_MS,
+      retryTransient: options.retryTransient ?? true,
       sessionRevision: isPublicAuthPath(path) ? undefined : identity.sessionRevision,
     },
   )

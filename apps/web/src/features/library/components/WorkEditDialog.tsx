@@ -381,7 +381,7 @@ export default function WorkEditDialog({ work, libraryId, version, onClose }: Wo
                   coverKey: displayCoverKey,
                   coverPaletteKey: activeVersion.effective.coverPaletteKey ?? activeVersion.bookVersionId,
                 }}
-                coverSrc={activeMayHaveArtwork ? `/api/v1/books/${activeVersion.bookVersionId}/cover?size=large` : null}
+                coverSrc={activeMayHaveArtwork ? `/api/v1/books/${activeVersion.bookVersionId}/cover?size=large&v=${encodeURIComponent(displayCoverKey ?? 'auto')}` : null}
                 coverRemovalPending={activeDraft.coverRemovalPending}
                 pendingCoverFile={activeDraft.pendingCoverFile}
                 coverPreviewUrl={activeDraft.coverPreviewUrl}

@@ -133,7 +133,7 @@ export function catalogWorkRow(work: CatalogBook): BookRow {
     author: work.author ?? null,
     authors: work.authors ?? [],
     format: first?.format ?? 'epub',
-    coverSrc: first && mayHaveArtwork ? `/api/v1/books/${first.bookVersionId}/cover?size=thumb` : null,
+    coverSrc: first && mayHaveArtwork ? `/api/v1/books/${first.bookVersionId}/cover?size=thumb&v=${encodeURIComponent(work.coverKey ?? 'auto')}` : null,
     coverKey: work.coverKey ?? null,
     coverPaletteKey: first?.effective.coverPaletteKey ?? first?.bookVersionId ?? work.id,
     // A work belongs to nobody, so there is no progress to show - and none is

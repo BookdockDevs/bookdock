@@ -1893,16 +1893,28 @@ describe('GET /api/v1/books/:id/file range requests', () => {
       .from(schema.libraryBookVersions).where(eq(schema.libraryBookVersions.bookVersionId, book.id)).get()!
     db.update(schema.libraryBooks).set({ coverKey }).where(eq(schema.libraryBooks.id, lbv.libraryBookId)).run()
 
-    // Default request returns webp thumbnail
+    // Unversioned requests revalidate; the version token makes the response immutable.
     const resThumb = await createFileApp().request(`/api/v1/books/${book.id}/cover`)
     expect(resThumb.status).toBe(200)
     expect(resThumb.headers.get('Content-Type')).toBe('image/webp')
-    expect(resThumb.headers.get('Cache-Control')).toContain('max-age=31536000')
+    expect(resThumb.headers.get('Cache-Control')).toBe('private, no-cache')
+    const etag = resThumb.headers.get('ETag')
+    expect(etag).toBeTruthy()
+    const resRevalidated = await createFileApp().request(`/api/v1/books/${book.id}/cover`, {
+      headers: { 'If-None-Match': etag! },
+    })
+    expect(resRevalidated.status).toBe(304)
+    expect(resRevalidated.headers.get('Cache-Control')).toBe('private, no-cache')
+
+    const resVersioned = await createFileApp().request(`/api/v1/books/${book.id}/cover?size=thumb&v=${encodeURIComponent(coverKey)}`)
+    expect(resVersioned.status).toBe(200)
+    expect(resVersioned.headers.get('Cache-Control')).toBe('private, immutable, max-age=31536000')
 
     // Original with download sets attachment
-    const resDownload = await createFileApp().request(`/api/v1/books/${book.id}/cover?size=original&download=1`)
+    const resDownload = await createFileApp().request(`/api/v1/books/${book.id}/cover?size=original&download=1&v=${encodeURIComponent(coverKey)}`)
     expect(resDownload.status).toBe(200)
     expect(resDownload.headers.get('Content-Type')).toBe('image/jpeg')
+    expect(resDownload.headers.get('Cache-Control')).toBe('private, immutable, max-age=31536000')
     expect(resDownload.headers.get('Content-Disposition')).toContain('attachment;')
     expect(resDownload.headers.get('Content-Disposition')).toContain('-cover.jpg')
   })

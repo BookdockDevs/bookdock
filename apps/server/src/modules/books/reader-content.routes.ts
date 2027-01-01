@@ -104,14 +104,17 @@ readerContentRoutes.get('/:id/reader/open', async (c) => {
   }
   const result: ReaderOpenRes = { book: { id, title, format, revisionId, size, author, coverKey, readStatus, kind }, progress, publication }
   if (query.data.view === 'web') {
+    // A metadata refresh (already-open reader revalidation) keeps ownership and
+    // revision checks but skips the font and replacement lists it will discard.
+    const includeLibraries = query.data.metadataOnly !== '1'
     const [details, fonts, replacements] = await Promise.all([
       attachOwnsSource(userId, book).then((value) => attachUnreadUpdate(userId, value)).then((value) => attachPublishedTo(userId, value)),
-      listFonts(userId),
-      listReplacements(userId, id),
+      includeLibraries ? listFonts(userId) : undefined,
+      includeLibraries ? listReplacements(userId, id) : undefined,
     ])
     result.details = stripMetaChapters(details)
-    result.fonts = fonts
-    result.replacements = replacements
+    if (fonts) result.fonts = fonts
+    if (replacements) result.replacements = replacements
   } else if (query.data.view === 'eink') {
     result.replacements = await listReplacements(userId, id)
   }

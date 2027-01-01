@@ -5,7 +5,7 @@ import type { ClientLibraryBookView } from '@bookdock/shared'
 
 import { catalogBookTarget } from '@/features/reading-data/catalog-navigation'
 import { isDeviceBook } from '@/features/reading-data/book-source'
-import { useWarmReaderEntry } from '@/features/reading-data/reader-entry-prefetch'
+import { cancelHoverReaderWarmup, useWarmReaderEntry } from '@/features/reading-data/reader-entry-prefetch'
 import { useTranslation } from '@/hooks/useTranslation'
 import { formatRelativeTime } from '@/features/reader/components/format-relative-time'
 
@@ -92,6 +92,7 @@ export default function RecentlyReadCards({ books }: RecentlyReadCardsProps) {
             key={book.id}
             {...catalogBookTarget(book)}
             onPointerEnter={() => warmReader({ bookId: book.id, isLocal: isDeviceBook(book.ref), prefetch: false })}
+            onPointerLeave={cancelHoverReaderWarmup}
             onClick={() => warmReader({ bookId: book.id, isLocal: isDeviceBook(book.ref) })}
             className="group/item w-[250px] shrink-0"
           >

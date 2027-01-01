@@ -25,6 +25,64 @@ interface WarmBook {
 
 const warmedBooks = new WeakMap<QueryClient, WarmBook>()
 
+const WARM_ENTRY_DELAY_MS = 400
+const HOVER_WARM_DELAY_MS = 120
+let activeHoverWarmup: (() => void) | undefined
+
+export interface ScheduleWarmReaderEntryOptions {
+  bookId: string
+  isLocal: boolean
+  delayMs?: number
+}
+
+/** Cancels the opening warmup started by hovering a book card. */
+export function cancelHoverReaderWarmup(): void {
+  activeHoverWarmup?.()
+  activeHoverWarmup = undefined
+}
+
+/**
+ * Schedules a background opening while the user is likely to open the book
+ * (detail-page dwell, card hover). Returns a cancel handle for leaving the
+ * gesture; a real open claims the request instead of cancelling it.
+ */
+export function scheduleWarmReaderEntry(
+  queryClient: QueryClient | undefined,
+  { bookId, isLocal, delayMs = WARM_ENTRY_DELAY_MS }: ScheduleWarmReaderEntryOptions,
+): () => void {
+  if (!queryClient || !bookId || isLocal) return () => undefined
+  const account = useAuthStore.getState().user
+  if (!account) return () => undefined
+  const epoch = getSessionEpoch()
+  let closed = false
+  let cancelWarm: (() => void) | undefined
+  const cancel = () => {
+    if (closed) return
+    closed = true
+    clearTimeout(timer)
+    cancelWarm?.()
+  }
+  const timer = setTimeout(() => {
+    if (getSessionEpoch() !== epoch || useAuthStore.getState().user?.id !== account.id) return
+    void import('./remote-reader-opening')
+      .then(({ warmRemoteReaderOpening }) => {
+        if (closed) return
+        cancelWarm = warmRemoteReaderOpening(queryClient, bookId, account.id)
+      })
+      .catch(() => undefined)
+  }, delayMs)
+  return cancel
+}
+
+function scheduleHoverWarmup(queryClient: QueryClient | undefined, options: WarmReaderEntryOptions): void {
+  cancelHoverReaderWarmup()
+  const cancel = scheduleWarmReaderEntry(queryClient, { bookId: options.bookId, isLocal: options.isLocal, delayMs: HOVER_WARM_DELAY_MS })
+  activeHoverWarmup = () => {
+    activeHoverWarmup = undefined
+    cancel()
+  }
+}
+
 export function takeWarmReaderBook(client: QueryClient, bookId: string): WarmBook['response'] | undefined {
   const warmed = warmedBooks.get(client)
   if (!warmed?.response || warmed.path !== withReveal(`/books/${encodeURIComponent(bookId)}`)) return undefined
@@ -56,7 +114,13 @@ export function warmReaderEntry(
   if (!queryClient) return
 
   queryClient.setQueryData(['book-source-resolve', bookId], isLocal)
-  if (!prefetch) return
+  if (!prefetch) {
+    scheduleHoverWarmup(queryClient, { bookId, isLocal, prefetch: false })
+    return
+  }
+  // A real navigation takes over the hover warmup; pointer-leave must no
+  // longer be able to cancel the request the reader is about to reuse.
+  activeHoverWarmup = undefined
 
   if (isLocal) {
     void queryClient.prefetchQuery({
@@ -70,7 +134,7 @@ export function warmReaderEntry(
   const account = useAuthStore.getState().user
   if (account) {
     void import('./remote-reader-opening')
-      .then(({ fetchRemoteReaderOpening }) => fetchRemoteReaderOpening(queryClient, bookId, account.id, undefined, 'background'))
+      .then(({ fetchRemoteReaderOpening }) => fetchRemoteReaderOpening(queryClient, bookId, account.id, undefined, 'foreground'))
       .catch(() => {})
     return
   }

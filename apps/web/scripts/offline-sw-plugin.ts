@@ -100,6 +100,28 @@ self.addEventListener('fetch', (event) => {
   const path = request.mode === 'navigate' && isSpaNavigationPath(url.pathname)
     ? APP_SHELL_URL : url.pathname;
   if (Object.hasOwn(ASSETS, path)) {
+    if (path === APP_SHELL_URL) {
+      // The shell names the current asset hashes, so a stale copy pins the
+      // whole app to an old build. Prefer the network and keep the cache only
+      // as the offline fallback; hashed assets stay cache-first below.
+      event.respondWith(
+        (async () => {
+          const cache = await caches.open(CACHE_NAME);
+          try {
+            const response = await fetch(request);
+            if (response.ok) {
+              await cache.put(path, response.clone());
+            }
+            return response;
+          } catch (error) {
+            const cached = await cache.match(path);
+            if (cached) return cached;
+            throw error;
+          }
+        })(),
+      );
+      return;
+    }
     event.respondWith(
       (async () => {
         const cache = await caches.open(CACHE_NAME);

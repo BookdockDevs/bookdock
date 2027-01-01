@@ -44,7 +44,7 @@ import { readLibraryNames, readTaxonomyNames } from '@/lib/library-name-cache'
 import type { LibrarySearch } from '@/routes/index'
 import { isDeviceBook } from '@/features/reading-data/book-source'
 import { catalogBookTarget } from '@/features/reading-data/catalog-navigation'
-import { warmReaderEntry, useWarmReaderEntry } from '@/features/reading-data/reader-entry-prefetch'
+import { cancelHoverReaderWarmup, warmReaderEntry, useWarmReaderEntry } from '@/features/reading-data/reader-entry-prefetch'
 import { catalogSelectionId, catalogSelectionKey } from '@/features/reading-data/catalog-selection'
 import { useVaultCapable } from '@/features/reading-data/vault-availability'
 import { localLibraryRepository } from '@/features/local-library/repository'
@@ -1558,6 +1558,7 @@ export default function Library() {
                     <Link
                       {...catalogBookTarget(book)}
                       onPointerEnter={() => warmReaderEntry(queryClient, { bookId: book.id, isLocal: isDeviceBook(book.ref), prefetch: false })}
+                      onPointerLeave={cancelHoverReaderWarmup}
                       onClick={(e) => {
                         // dnd-kit does not suppress the click after a drag;
                         // the flag is set by handleDragEnd and cleared on the
@@ -2144,6 +2145,7 @@ function DraggableWorkCard({
           to="/books/$id"
           params={{ id: firstVersionId }}
           onPointerEnter={() => warmReader({ bookId: firstVersionId, isLocal: false, prefetch: false })}
+          onPointerLeave={cancelHoverReaderWarmup}
           onClick={(e) => {
             if (dragJustEndedRef.current) {
               e.preventDefault()

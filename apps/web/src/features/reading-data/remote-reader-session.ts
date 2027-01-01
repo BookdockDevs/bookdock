@@ -15,7 +15,7 @@ import { useRemoteCacheStore } from '@/features/remote-cache/remote-cache.store'
 import { remoteBookCacheQueryKey } from '@/features/remote-cache/use-cached-remote-book'
 import { createPendingProgressBody, flushRemoteOfflineOutbox, flushRemotePendingProgress, isOfflineOrNetworkError, mergePendingProgress } from '@/features/remote-cache/offline-sync'
 import { getGuestProgress, saveGuestProgress } from '../reader/lib/guest-progress'
-import { fetchRemoteReaderOpening, loadPersonalOpening, revokePersonalOpening, savePersonalOpeningProgress } from './remote-reader-opening'
+import { fetchRemoteReaderOpening, loadPersonalOpening, revalidateRemoteReaderOpening, revokePersonalOpening, savePersonalOpeningProgress } from './remote-reader-opening'
 import { calibrateProgressInCaches } from './write-receipt-calibration'
 
 export function remoteReaderSession(
@@ -76,23 +76,27 @@ export function remoteReaderSession(
       const { snapshot } = local
       signal.throwIfAborted()
       try {
-        const opening = await fetchRemoteReaderOpening(queryClient, bookId, userId, signal, 'foreground', true)
+        // Revalidating an open reader only needs ownership, revision and progress;
+        // manifest, fonts and replacements are refreshed by a real open.
+        const revalidated = await revalidateRemoteReaderOpening(bookId, userId, signal)
         signal.throwIfAborted()
         assertSessionEpoch(epoch)
         // An older server can still confirm current ownership and progress.
-        const [details, progress] = opening ? [opening.details!, opening.progress] : await Promise.all([
-          apiGet<{ data: BookDetailRes }>(withReveal(base), signal).then(({ data }) => data),
-          apiGet<{ data: ReadingProgressRes | null }>(withReveal(`${progressPath}?expectedUserId=${encodeURIComponent(userId)}`), signal).then(({ data }) => data),
-        ])
+        const [details, progress] = revalidated?.details
+          ? [revalidated.details, revalidated.progress]
+          : await Promise.all([
+            apiGet<{ data: BookDetailRes }>(withReveal(base), signal).then(({ data }) => data),
+            apiGet<{ data: ReadingProgressRes | null }>(withReveal(`${progressPath}?expectedUserId=${encodeURIComponent(userId)}`), signal).then(({ data }) => data),
+          ])
         signal.throwIfAborted()
         assertSessionEpoch(epoch)
         if (details.kind !== 'personal' || details.source || details.collected === false) {
           throw new ApiError('FORBIDDEN', 'Personal reader access changed', undefined, 403)
         }
         if (details.revisionId !== snapshot.details.revisionId) {
-          if (!opening) revokePersonalOpening(bookId, userId, epoch)
+          if (!revalidated?.details) revokePersonalOpening(bookId, userId, epoch)
           notify.info({ key: 'reader.contentUpdated' }, { dedupeKey: `reader-revision:${bookId}:${details.revisionId}` })
-        } else if (!opening && progress) {
+        } else if (progress && progress.updatedAt !== (snapshot.progress?.updatedAt ?? null)) {
           await savePersonalOpeningProgress(userId, bookId, progress, epoch)
         }
         return reconcileWithWrites(progress, signal)

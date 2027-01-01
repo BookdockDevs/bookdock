@@ -9,12 +9,18 @@ All notable changes to Bookdock are documented here.
 - Android and iOS now follow the Web reader’s manual timer behavior. Leaving the reader suspends timing for a configurable grace period, and closing the save dialog keeps the timer paused for later. The iOS Live Activity can still keep timing in the background.
 - Qidian metadata lookup now returns larger 600px covers and fills book tags from reader tags instead of editorial labels. Existing 300px cover URLs remain supported.
 - The Web book detail view and cover editor now load a higher-resolution cover, while lists and grids keep the smaller cached thumbnails.
+- The Web book detail view reuses loaded details for 60 seconds, matching the mobile apps.
+- The Web reader now prepares a book while you pause on its detail page or hover a card, and keeps that prepared opening reusable for 20 seconds.
+- Revalidating an already open Web reader now reads only book metadata and progress, instead of reloading the full publication state on focus or reconnect.
 
 ### Fixed
 
+- Web API reads now time out after 30 seconds and retry once after a brief network failure, instead of waiting indefinitely; writes still do not retry on their own.
 - The Web reader keeps your view steady when synced progress points to text already on screen or arrives after you have continued reading.
 - Fixed continuous scroll keeping disconnected chapters after jumping to another chapter, which could scroll into a previously loaded chapter or skip intermediate chapters, and ensured preloading resumes for the new chapter.
 - Book reviews now accept titles up to 200 characters and bodies up to 100,000 characters, matching the editor limits instead of rejecting longer input at the server.
+- The Web app now loads the latest app shell on a normal page load or refresh after an update, instead of serving the previous build from the offline service worker cache; hashed assets remain cached for offline use.
+- Downloading or copying a book cover now fetches the current image instead of a browser-cached earlier cover after the artwork changes, and unversioned cover requests revalidate instead of caching immutable responses.
 
 ## [0.8.20] - 2026-12-27
 
@@ -1781,12 +1787,18 @@ All notable changes to Bookdock are documented here.
 - Android 和 iOS 现在与 Web 阅读器的手动计时行为一致。离开阅读器后，计时会在可配置的宽限期内暂停；关闭保存面板会保持暂停状态，方便稍后继续。iOS 实时活动仍支持后台计时。
 - 起点元数据查询现在返回更大尺寸的 600px 封面，并从读者标签填充书籍标签，不再使用编辑标签。已有的 300px 封面链接仍然可用。
 - Web 书籍详情页和封面编辑现在加载更高分辨率的封面，列表和网格继续使用较小的缓存缩略图。
+- Web 书籍详情页现在会在 60 秒内复用已加载的详情，与移动端一致。
+- Web 阅读器会在你停留于书籍详情页或悬浮书籍卡片时预先准备开书请求，并在 20 秒内复用这次结果。
+- 已打开 Web 阅读器的重校验现在只读取书籍元数据和阅读进度，不再在切回窗口或重连时重新加载整套出版物数据。
 
 #### 修复
 
+- Web 普通接口请求现在会在 30 秒后超时，并在网络短暂失败后自动重试一次，不再无限等待；写操作仍不会自动重试。
 - Web 阅读器同步多端进度时，如果目标正文已在屏幕内，或你已继续滚动或翻页，会保留当前阅读位置。
 - 修复 Web 阅读器连卷模式下跳转章节后仍保留不连续旧章节的问题，避免继续滚动时误入先前加载的章节或跳过中间章节，并确保新章节正常触发预加载。
 - 书评现在支持最长 200 字符的标题和 100,000 字符的正文，与编辑器上限一致，不再因旧上限在服务端拒绝较长内容。
+- Web 发版后普通打开页面或刷新现在会加载最新的前端壳，不再从离线 Service Worker 缓存返回旧构建；带哈希的静态资源仍保留离线缓存。
+- 修改封面后，下载或复制封面现在会获取当前图片，不再拿到浏览器缓存的旧封面；未带版本参数的封面请求改为重新验证，不再按永久缓存返回。
 
 ### [0.8.20] - 2026-12-27
 

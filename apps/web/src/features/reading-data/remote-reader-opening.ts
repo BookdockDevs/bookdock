@@ -17,6 +17,25 @@ const unavailableUntil = new WeakMap<QueryClient, { epoch: number; time: number 
 const denied = new Map<string, number>()
 const openingPriorities = new Map<string, RequestPriority>()
 const consumersByClient = new WeakMap<QueryClient, Map<string, Set<AbortSignal>>>()
+const warmOpeningsByClient = new WeakMap<QueryClient, Map<string, Set<WarmOpening>>>()
+
+interface WarmOpening {
+  claimed: boolean
+  cancel(): void
+}
+
+// How long a completed opening stays reusable by the reader, including one
+// warmed while the user was still looking at the book. Keeps a warmed result
+// useful across a short detail-page visit without serving stale progress.
+const OPENING_STALE_MS = 20_000
+
+function openingRequestPath(bookId: string, userId: string): string {
+  return withReveal(`/books/${encodeURIComponent(bookId)}/reader/open?view=web&expectedUserId=${encodeURIComponent(userId)}`)
+}
+
+function claimWarmOpening(client: QueryClient, path: string): void {
+  for (const warm of warmOpeningsByClient.get(client)?.get(path) ?? []) warm.claimed = true
+}
 
 interface PersonalOpening {
   details: BookDetailRes
@@ -148,7 +167,8 @@ export function fetchRemoteReaderOpening(
   const epoch = getSessionEpoch()
   const unavailable = unavailableUntil.get(client)
   if (unavailable?.epoch === epoch && unavailable.time > Date.now()) return Promise.resolve(null)
-  const path = withReveal(`/books/${encodeURIComponent(bookId)}/reader/open?view=web&expectedUserId=${encodeURIComponent(userId)}`)
+  const path = openingRequestPath(bookId, userId)
+  if (priority === 'foreground') claimWarmOpening(client, path)
   const priorityKey = `${epoch}:${path}`
   if (priority === 'foreground' || !openingPriorities.has(priorityKey)) {
     openingPriorities.set(priorityKey, priority)
@@ -159,7 +179,7 @@ export function fetchRemoteReaderOpening(
   const queryKey = ['reader-opening', epoch, path]
   const request = client.fetchQuery({
     queryKey,
-    staleTime: fresh ? 0 : 10_000,
+    staleTime: fresh ? 0 : OPENING_STALE_MS,
     gcTime: 30_000,
     retry: false,
     queryFn: async ({ signal }) => {
@@ -228,4 +248,53 @@ export function fetchRemoteReaderOpening(
     consumerSignal.addEventListener('abort', abort, { once: true })
     void request.then((result) => { release(); resolve(result) }, (error) => { release(); reject(error) })
   })
+}
+
+/**
+ * Starts the opening request ahead of navigation. The returned handle cancels
+ * the request when the user leaves; a foreground open claims the warm entry
+ * first, so navigating into the reader never cancels the request it reuses.
+ */
+export function warmRemoteReaderOpening(client: QueryClient, bookId: string, userId: string): () => void {
+  const path = openingRequestPath(bookId, userId)
+  let byPath = warmOpeningsByClient.get(client)
+  if (!byPath) { byPath = new Map(); warmOpeningsByClient.set(client, byPath) }
+  const handles = byPath.get(path) ?? new Set<WarmOpening>()
+  byPath.set(path, handles)
+
+  const controller = new AbortController()
+  const warm: WarmOpening = {
+    claimed: false,
+    cancel: () => {
+      if (!warm.claimed) controller.abort(new DOMException('Reader warmup cancelled', 'AbortError'))
+    },
+  }
+  handles.add(warm)
+  void fetchRemoteReaderOpening(client, bookId, userId, controller.signal, 'background')
+    .catch(() => {})
+    .finally(() => {
+      handles.delete(warm)
+      if (handles.size === 0 && byPath.get(path) === handles) byPath.delete(path)
+    })
+  return () => {
+    handles.delete(warm)
+    warm.cancel()
+  }
+}
+
+/**
+ * Revalidates an already-open reader: ownership, revision and progress only.
+ * The server answers metadataOnly refreshes without manifest, fonts or
+ * replacements, so focus and reconnect checks stay cheap.
+ */
+export async function revalidateRemoteReaderOpening(
+  bookId: string,
+  userId: string,
+  signal?: AbortSignal,
+): Promise<{ details?: BookDetailRes; progress: ReadingProgressRes | null } | null> {
+  const path = withReveal(`/books/${encodeURIComponent(bookId)}/reader/open?view=web&metadataOnly=1&expectedUserId=${encodeURIComponent(userId)}`)
+  const { data } = await apiGet<{ data: ReaderOpenRes }>(path, { signal, priority: 'foreground' })
+  if (!data?.book || data.book.id !== bookId) return null
+  if (data.details && (data.details.id !== bookId || data.details.revisionId !== data.book.revisionId)) return null
+  return { details: data.details, progress: data.progress }
 }

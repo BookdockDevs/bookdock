@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { editorTxtRechapterPreviewSchema, permanentBookDeleteQuerySchema, readEditorEpubSchema, readEditorTxtBodiesSchema } from '@bookdock/shared'
@@ -607,9 +609,15 @@ booksRoutes.get('/:id/cover', async (c) => {
   if (!cover) {
     throw new AppError('BOOK_NOT_FOUND', 'No cover')
   }
+  const etag = `"${createHash('sha256').update(cover.data).digest('base64url').slice(0, 22)}"`
+  const cacheControl = c.req.query('v') ? 'private, immutable, max-age=31536000' : 'private, no-cache'
+  if (c.req.header('if-none-match') === etag) {
+    return c.body(null, 304, { ETag: etag, 'Cache-Control': cacheControl })
+  }
   const headers: Record<string, string> = {
     'Content-Type': cover.contentType,
-    'Cache-Control': 'private, immutable, max-age=31536000',
+    'Cache-Control': cacheControl,
+    ETag: etag,
   }
   if (download) {
     const book = await getActiveBook(readerId, id, { showHidden: requestShowHidden(c) })

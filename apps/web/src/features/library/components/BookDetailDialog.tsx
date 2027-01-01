@@ -77,7 +77,7 @@ export default function BookDetailDialog({ book, work: workContext = null, readO
 
   const { data: detailData, isLoading: detailLoading } = useBook(book?.id ?? null, book?.ref, {
     enabled: !workContext || workQuery.isFetched || workQuery.isError,
-    staleTime: workContext ? 30_000 : 0,
+    staleTime: workContext ? 30_000 : 60_000,
   })
   const detail = detailData?.data
   const displayBook: ClientLibraryBookView = detail ?? book!

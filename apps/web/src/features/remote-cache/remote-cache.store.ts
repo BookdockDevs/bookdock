@@ -163,7 +163,7 @@ export const useRemoteCacheStore = create<RemoteCacheStoreState>((set, get) => (
               .then((res) => res.data)
               .catch(() => [] as TextReplacementRes[]),
         detail.coverKey
-          ? fetch(`${BASE_URL}${withReveal(`/books/${encodeURIComponent(book.id)}/cover`)}`, {
+          ? fetch(`${BASE_URL}${withReveal(`/books/${encodeURIComponent(book.id)}/cover?v=${encodeURIComponent(detail.coverKey)}`)}`, {
               credentials: 'same-origin',
               signal: controller.signal,
             }).then((res) => (res.ok ? res.blob() : null)).catch(() => null)

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 
@@ -7,7 +7,7 @@ import { classificationValueKey } from '@bookdock/shared'
 
 import { catalogBookTarget, catalogHomeTarget } from '@/features/reading-data/catalog-navigation'
 import { isDeviceBook } from '@/features/reading-data/book-source'
-import { warmReaderEntry } from '@/features/reading-data/reader-entry-prefetch'
+import { scheduleWarmReaderEntry, warmReaderEntry, cancelHoverReaderWarmup } from '@/features/reading-data/reader-entry-prefetch'
 import { useLocalCatalog } from '@/features/reading-data/catalog-source-context'
 import { clientScopeKey } from '@bookdock/shared'
 import { apiPatch, apiPut } from '@/api/client'
@@ -109,6 +109,12 @@ export default function BookDetailView({
   // Reviews are a server-book feature; the ref decides, even on the unified
   // shelf where no catalog context marks the book as local.
   const isLocalBook = isDeviceBook(book?.ref)
+  const openingReaderRef = useRef(false)
+  useEffect(() => {
+    if (!signedIn || !book?.id || isLocalBook || book.hidden || book.effectiveHidden) return
+    const cancel = scheduleWarmReaderEntry(queryClient, { bookId: book.id, isLocal: isLocalBook })
+    return () => { if (!openingReaderRef.current) cancel() }
+  }, [signedIn, book?.id, book?.hidden, book?.effectiveHidden, isLocalBook, queryClient])
   const reviewQuery = useReviewBookContext(local || reviewContextProp !== undefined || isLocalBook ? null : (book?.id ?? null))
   const reviewContext = reviewContextProp !== undefined ? reviewContextProp : reviewQuery.data?.data
   const reviewComposer = reviewContext?.composer
@@ -188,7 +194,7 @@ export default function BookDetailView({
     if (copyingCover) return
     setCopyingCover(true)
     try {
-      await copyCover(book.id, book.ref)
+      await copyCover(book.id, { ref: book.ref, coverKey: displayBook.coverKey })
       notify.success(_('library.coverCopied'))
     } catch (err) {
       notify.error(getUserErrorNotification(err, 'library.copyCoverFailed'))
@@ -199,7 +205,7 @@ export default function BookDetailView({
 
   async function handleDownloadCover() {
     try {
-      await downloadCover(book.id, book.title, book.ref)
+      await downloadCover(book.id, book.title, { ref: book.ref, coverKey: displayBook.coverKey })
     } catch (err) {
       notify.error(getUserErrorNotification(err, 'errors.downloadFailed'))
     }
@@ -421,7 +427,9 @@ export default function BookDetailView({
             primary={{
               label: hasProgress ? _('library.continueReading') : _('library.startReading'),
               onPointerEnter: () => warmReaderEntry(queryClient, { bookId: book.id, isLocal: isDeviceBook(book.ref), prefetch: false }),
+              onPointerLeave: cancelHoverReaderWarmup,
               onClick: () => {
+                openingReaderRef.current = true
                 onClose()
                 warmReaderEntry(queryClient, { bookId: book.id, isLocal: isDeviceBook(book.ref) })
                 void navigate({ ...catalogBookTarget(book) })
