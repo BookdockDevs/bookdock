@@ -2,8 +2,11 @@
 
 package app.bookdock.android.ui.library
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+
+import android.os.SystemClock
 
 import app.bookdock.android.ui.components.BookdockSkeleton
 import app.bookdock.android.ui.components.SkeletonLayout
@@ -116,6 +119,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -186,6 +190,7 @@ import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockPrimaryButton
 import app.bookdock.android.ui.components.BookdockCollapsingTopBar
 import app.bookdock.android.ui.components.BookdockSheet
+import app.bookdock.android.ui.MIN_REFRESH_INDICATOR_MS
 import app.bookdock.android.ui.TabReselectionEffect
 import app.bookdock.android.ui.components.HeaderOffset
 import app.bookdock.android.ui.theme.BookdockTheme
@@ -378,6 +383,16 @@ fun LibraryScreen(
         HeaderOffset(if (alreadyScrolled) maxTitleHeightPx else 0f)
     }
     val searchRevealPx = remember { HeaderOffset(0f) }
+    var pulling by remember { mutableStateOf(false) }
+    var pullStartedAt by remember { mutableLongStateOf(0L) }
+    val refreshLoading = if (state.viewingTrash) state.loadingTrash else state.userRefreshing
+    LaunchedEffect(pulling, refreshLoading) {
+        if (pulling && !refreshLoading) {
+            val remaining = MIN_REFRESH_INDICATOR_MS - (SystemClock.elapsedRealtime() - pullStartedAt)
+            if (remaining > 0L) delay(remaining)
+            pulling = false
+        }
+    }
     TabReselectionEffect(reselection) {
         val list = effectiveViewMode == LibraryViewMode.LIST
         val scroll: androidx.compose.foundation.gestures.ScrollableState = if (list) listState else gridState
@@ -388,10 +403,12 @@ fun LibraryScreen(
             if (hasRows) {
                 if (list) listState.animateScrollToItem(0) else gridState.animateScrollToItem(0)
             }
-        } else if (state.catalogInitialized && !state.userRefreshing &&
+        } else if (state.catalogInitialized && !state.userRefreshing && !pulling &&
             !loading &&
             (!hasRows || !scroll.isScrollInProgress)
         ) {
+            pullStartedAt = SystemClock.elapsedRealtime()
+            pulling = true
             onRefresh()
         }
     }
@@ -626,22 +643,23 @@ fun LibraryScreen(
             .background(colors.canvas),
     ) {
         // Content fills behind the frosted header so scrolling book covers blur underneath (mirrors iOS).
+        val libraryRefreshing = pulling || if (state.viewingTrash) {
+            state.loadingTrash && visibleBooks.isNotEmpty()
+        } else {
+            state.userRefreshing
+        }
         PullToRefreshBox(
-            isRefreshing = if (state.viewingTrash) {
-                state.loadingTrash && visibleBooks.isNotEmpty()
-            } else {
-                state.userRefreshing
+            isRefreshing = libraryRefreshing,
+            onRefresh = {
+                pullStartedAt = SystemClock.elapsedRealtime()
+                pulling = true
+                onRefresh()
             },
-            onRefresh = onRefresh,
             state = pullToRefreshState,
             indicator = {
                 PullToRefreshDefaults.Indicator(
                     state = pullToRefreshState,
-                    isRefreshing = if (state.viewingTrash) {
-                        state.loadingTrash && visibleBooks.isNotEmpty()
-                    } else {
-                        state.userRefreshing
-                    },
+                    isRefreshing = libraryRefreshing,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = headerHeightDp),

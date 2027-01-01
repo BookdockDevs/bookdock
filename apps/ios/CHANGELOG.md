@@ -4,6 +4,7 @@
 
 ### English
 
+- Tap the selected Library or Archive tab to scroll back to the top. If you're already at the top, tap it to refresh.
 - Manual timers now survive leaving the reader and reopening the app. Choose a 1, 5, 10 or 30 minute grace period in More Settings. Return in time to resume without counting time away, or let the record save automatically. Dismissing the save sheet keeps the timer paused until you resume. Active Live Activities still count background time.
 
 - Reopened AI conversations keep their original model. Signing out or deleting a personal connection keeps its chat history private to that account.
@@ -31,6 +32,7 @@
 
 ### 中文
 
+- 再次轻点当前选中的「书库」或「档案」标签可回到顶部。已在顶部时，轻点即可刷新。
 - 手动计时支持退出阅读器和重启后恢复。在「排版 → 更多设置」可选 1、5、10 或 30 分钟宽限期。期限内返回继续累计，离开期间不计时，超时自动保存。下滑关闭保存面板后保留暂停状态，可从计时胶囊继续。实时活动运行时仍支持后台计时。
 
 - 重新打开 AI 对话时沿用原模型。退出登录或删除个人连接后，只有原账号能查看关联的对话历史。

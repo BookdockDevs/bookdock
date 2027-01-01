@@ -1,5 +1,6 @@
 import Network
 import SwiftUI
+import UIKit
 
 struct ReaderTransitionNamespaceKey: EnvironmentKey {
     static let defaultValue: Namespace.ID? = nil
@@ -47,23 +48,102 @@ enum RootScrollAnchor: Hashable {
     case top
 }
 
+@MainActor
+private final class RootScrollViewRef {
+    weak var scrollView: UIScrollView?
+}
+
+private struct RootScrollViewRefKey: EnvironmentKey {
+    static let defaultValue: RootScrollViewRef? = nil
+}
+
+extension EnvironmentValues {
+    fileprivate var rootScrollViewRef: RootScrollViewRef? {
+        get { self[RootScrollViewRefKey.self] }
+        set { self[RootScrollViewRefKey.self] = newValue }
+    }
+}
+
+private struct RootScrollViewAnchorProbe: UIViewRepresentable {
+    @Environment(\.rootScrollViewRef) private var scrollViewRef
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.isHidden = true
+        view.isUserInteractionEnabled = false
+        view.scrollViewRef = scrollViewRef
+        return view
+    }
+
+    func updateUIView(_ uiView: ProbeView, context: Context) {
+        uiView.scrollViewRef = scrollViewRef
+        uiView.attachScrollView()
+    }
+
+    final class ProbeView: UIView {
+        weak var scrollViewRef: RootScrollViewRef?
+
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            attachScrollView()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            attachScrollView()
+        }
+
+        func attachScrollView() {
+            guard let scrollViewRef else { return }
+            var current = superview
+            while let view = current {
+                if let scrollView = view as? UIScrollView {
+                    scrollViewRef.scrollView = scrollView
+                    return
+                }
+                current = view.superview
+            }
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func rootScrollAnchor() -> some View {
+        if #available(iOS 18.0, *) {
+            id(RootScrollAnchor.top)
+        } else {
+            id(RootScrollAnchor.top).background {
+                RootScrollViewAnchorProbe()
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
 struct RootScrollModifier: ViewModifier {
     @Environment(\.tabReselection) private var reselection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var returningToTop = false
-    var atTop: Bool = false
+    var atTop: () -> Bool = { false }
     var refresh: (() -> Void)? = nil
 
     func body(content: Content) -> some View {
         ScrollViewReader { proxy in
             content.onChange(of: reselection) {
                 guard !returningToTop else { return }
-                if atTop, let refresh {
+                if atTop(), let refresh {
                     refresh()
                     return
                 }
+                if reduceMotion {
+                    proxy.scrollTo(RootScrollAnchor.top, anchor: .top)
+                    return
+                }
                 returningToTop = true
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.3), completionCriteria: .removed) {
+                withAnimation(.easeOut(duration: 0.3), completionCriteria: .logicallyComplete) {
                     proxy.scrollTo(RootScrollAnchor.top, anchor: .top)
                 } completion: {
                     returningToTop = false
@@ -73,10 +153,189 @@ struct RootScrollModifier: ViewModifier {
     }
 }
 
+struct RootScrollTrackingModifier: ViewModifier {
+    let refresh: () -> Void
+    @State private var atTop = false
+    @State private var scrollViewRef = RootScrollViewRef()
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top <= 1
+                } action: { _, value in
+                    atTop = value
+                }
+                .modifier(RootScrollModifier(atTop: { atTop }, refresh: refresh))
+        } else {
+            content
+                .environment(\.rootScrollViewRef, scrollViewRef)
+                .modifier(RootScrollModifier(
+                    atTop: {
+                        // iOS 17 lacks onScrollGeometryChange. Read the offset at tap time.
+                        guard let scrollView = scrollViewRef.scrollView else { return false }
+                        return scrollView.contentOffset.y + scrollView.adjustedContentInset.top <= 1
+                    },
+                    refresh: refresh
+                ))
+        }
+    }
+}
+
+struct TabRefreshModifier: ViewModifier {
+    @Binding var isRefreshing: Bool
+    var minimumDuration: Duration = .milliseconds(450)
+    let action: () async -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) {
+                if isRefreshing {
+                    ProgressView()
+                        .padding(8)
+                        .background(.regularMaterial, in: Circle())
+                        .padding(.top, 8)
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: isRefreshing)
+            .task(id: isRefreshing) {
+                guard isRefreshing else { return }
+                defer { isRefreshing = false }
+                let clock = ContinuousClock()
+                let start = clock.now
+                await action()
+                let elapsed = start.duration(to: clock.now)
+                if elapsed < minimumDuration, !Task.isCancelled {
+                    try? await Task.sleep(for: minimumDuration - elapsed)
+                }
+            }
+    }
+}
+
+private struct TabBarReselectionBridge: UIViewControllerRepresentable {
+    let onReselectIndex: (Int) -> Void
+
+    func makeUIViewController(context: Context) -> ObserverController {
+        let controller = ObserverController()
+        controller.onReselectIndex = onReselectIndex
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: ObserverController, context: Context) {
+        uiViewController.onReselectIndex = onReselectIndex
+        uiViewController.installDelegateIfNeeded()
+    }
+
+    static func dismantleUIViewController(_ uiViewController: ObserverController, coordinator: ()) {
+        uiViewController.removeDelegateIfNeeded()
+    }
+
+    final class ObserverController: UIViewController {
+        var onReselectIndex: ((Int) -> Void)?
+        private weak var hookedTabBarController: UITabBarController?
+        private var delegateProxy: TabBarReselectionDelegateProxy?
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.isHidden = true
+            view.isUserInteractionEnabled = false
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            installDelegateIfNeeded()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            installDelegateIfNeeded()
+        }
+
+        func installDelegateIfNeeded() {
+            guard let tabBarController = findTabBarController() else { return }
+            if let proxy = tabBarController.delegate as? TabBarReselectionDelegateProxy {
+                proxy.onReselectIndex = onReselectIndex
+                return
+            }
+            let proxy = TabBarReselectionDelegateProxy(
+                originalDelegate: tabBarController.delegate,
+                onReselectIndex: onReselectIndex
+            )
+            hookedTabBarController = tabBarController
+            delegateProxy = proxy
+            tabBarController.delegate = proxy
+        }
+
+        func removeDelegateIfNeeded() {
+            if let tabBarController = hookedTabBarController,
+               let proxy = delegateProxy,
+               tabBarController.delegate === proxy {
+                tabBarController.delegate = proxy.originalDelegate
+            }
+            hookedTabBarController = nil
+            delegateProxy = nil
+        }
+
+        private func findTabBarController() -> UITabBarController? {
+            if let tbc = tabBarController { return tbc }
+            var current: UIViewController? = parent
+            while let vc = current {
+                if let tbc = vc as? UITabBarController { return tbc }
+                if let tbc = vc.tabBarController { return tbc }
+                current = vc.parent
+            }
+            return nil
+        }
+    }
+}
+
+private final class TabBarReselectionDelegateProxy: NSObject, UITabBarControllerDelegate {
+    weak var originalDelegate: (any UITabBarControllerDelegate)?
+    var onReselectIndex: ((Int) -> Void)?
+
+    init(
+        originalDelegate: (any UITabBarControllerDelegate)?,
+        onReselectIndex: ((Int) -> Void)?
+    ) {
+        self.originalDelegate = originalDelegate
+        self.onReselectIndex = onReselectIndex
+        super.init()
+    }
+
+    override func responds(to aSelector: Selector!) -> Bool {
+        if super.responds(to: aSelector) { return true }
+        return originalDelegate?.responds(to: aSelector) ?? false
+    }
+
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        if let originalDelegate, originalDelegate.responds(to: aSelector) {
+            return originalDelegate
+        }
+        return super.forwardingTarget(for: aSelector)
+    }
+
+    func tabBarController(
+        _ tabBarController: UITabBarController,
+        shouldSelect viewController: UIViewController
+    ) -> Bool {
+        let wasAlreadySelected = (viewController === tabBarController.selectedViewController)
+        let allowed = originalDelegate?.tabBarController?(tabBarController, shouldSelect: viewController) ?? true
+        if allowed, wasAlreadySelected,
+           let index = tabBarController.viewControllers?.firstIndex(of: viewController) {
+            onReselectIndex?(index)
+        }
+        return allowed
+    }
+}
+
 struct RootTabView: View {
     private enum Tab: Hashable {
         case library, archive, settings
     }
+
+    private static let tabOrder: [Tab] = [.library, .archive, .settings]
 
     private struct ReadingTabRefresh: Equatable {
         let tab: Tab
@@ -97,6 +356,7 @@ struct RootTabView: View {
     @State private var readingConnectionGeneration = 0
     @State private var selectedTab: Tab = .library
     @State private var reselections: [Tab: Int] = [:]
+    @State private var lastReselectionTimes: [Tab: ContinuousClock.Instant] = [:]
     private let isPreview: Bool
 
     init(model: AppModel? = nil, isPreview: Bool = false) {
@@ -376,10 +636,19 @@ struct RootTabView: View {
             }
     }
 
+    private func reselect(_ tab: Tab) {
+        let now = ContinuousClock.now
+        if let last = lastReselectionTimes[tab], last.duration(to: now) < .milliseconds(150) {
+            return
+        }
+        lastReselectionTimes[tab] = now
+        reselections[tab, default: 0] += 1
+    }
+
     private var tabContent: some View {
         TabView(selection: Binding(get: { selectedTab }, set: { tab in
             if tab == selectedTab {
-                reselections[tab, default: 0] += 1
+                reselect(tab)
             } else {
                 selectedTab = tab
             }
@@ -389,6 +658,18 @@ struct RootTabView: View {
                 preparingDeviceLibrary: preparingDeviceLibrary && !isPreview,
                 preparingServerCatalog: preparingServerCatalog
             )
+                .background {
+                    // SwiftUI on iOS 17 does not reliably invoke TabView's selection setter on reselection.
+                    if #unavailable(iOS 18.0) {
+                        TabBarReselectionBridge { index in
+                            guard Self.tabOrder.indices.contains(index) else { return }
+                            reselect(Self.tabOrder[index])
+                        }
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
+                }
                 .environment(\.tabReselection, reselections[.library, default: 0])
                 .tabItem {
                     Label(bookDockText("书库"), systemImage: "books.vertical")

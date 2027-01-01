@@ -131,6 +131,8 @@ internal enum class RootTab {
     SETTINGS,
 }
 
+internal const val MIN_REFRESH_INDICATOR_MS = 450L
+
 @Composable
 internal fun TabReselectionEffect(events: Flow<Unit>?, action: suspend CoroutineScope.() -> Unit) {
     val latestAction by rememberUpdatedState(action)

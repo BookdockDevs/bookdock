@@ -1,7 +1,10 @@
 package app.bookdock.android.ui.archive
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+
+import android.os.SystemClock
 
 import app.bookdock.android.model.formatArchiveWordsLong
 import app.bookdock.android.ui.components.BookdockSkeleton
@@ -48,6 +51,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -89,6 +93,7 @@ import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockShapeTokens
+import app.bookdock.android.ui.MIN_REFRESH_INDICATOR_MS
 import app.bookdock.android.ui.TabReselectionEffect
 import app.bookdock.android.ui.components.HeaderOffset
 import app.bookdock.android.ui.components.bookdockShadow
@@ -167,7 +172,14 @@ fun ArchiveScreen(
     }
 
     var pulling by remember { mutableStateOf(false) }
-    LaunchedEffect(state.archiveLoading) { if (!state.archiveLoading) pulling = false }
+    var pullStartedAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(pulling, state.archiveLoading) {
+        if (pulling && !state.archiveLoading) {
+            val remaining = MIN_REFRESH_INDICATOR_MS - (SystemClock.elapsedRealtime() - pullStartedAt)
+            if (remaining > 0L) delay(remaining)
+            pulling = false
+        }
+    }
 
     val visibleModules = state.archiveModuleOrder.filterNot { it in state.hiddenArchiveModules }
     val snapshot = state.archiveSnapshot
@@ -182,9 +194,10 @@ fun ArchiveScreen(
         if (archiveScrollState.value > 0 || headerCollapse.value > 0f) {
             launch { headerCollapse.animateTo(0f) }
             archiveScrollState.animateScrollTo(0)
-        } else if (!state.archiveLoading) {
+        } else if (!state.archiveLoading && !pulling) {
             // The refresh indicator is gated on `pulling`; set it here too so a
             // re-tap refresh shows the same spinner as a pull-to-refresh.
+            pullStartedAt = SystemClock.elapsedRealtime()
             pulling = true
             onRefresh()
         }
@@ -197,13 +210,17 @@ fun ArchiveScreen(
     val headerHeight = statusTopPadding + 48.dp + with(density) { (maxTitleHeightPx - headerCollapse.value).toDp() }
 
     PullToRefreshBox(
-        isRefreshing = pulling && state.archiveLoading,
-        onRefresh = { pulling = true; onRefresh() },
+        isRefreshing = pulling,
+        onRefresh = {
+            pullStartedAt = SystemClock.elapsedRealtime()
+            pulling = true
+            onRefresh()
+        },
         state = pullToRefreshState,
         indicator = {
             PullToRefreshDefaults.Indicator(
                 state = pullToRefreshState,
-                isRefreshing = pulling && state.archiveLoading,
+                isRefreshing = pulling,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = headerHeight),

@@ -11,6 +11,7 @@ struct LibraryView: View {
 
     @Environment(\.tabReselection) private var tabReselection
     @State private var refreshingFromTab = false
+    @State private var libraryViewportHeight: CGFloat = 0
     @State private var showDirectory = false
     @State private var lastGridMode: LibraryViewMode = .gridAuto
     @State private var importing = false
@@ -434,17 +435,9 @@ struct LibraryView: View {
             // Empty states and the horizontal gallery have no vertical scroll target.
             if isEmpty || effectiveViewMode == .gallery { requestTabRefresh() }
         }
-        .overlay(alignment: .top) {
-            if refreshingFromTab {
-                ProgressView().padding(8).background(.regularMaterial, in: Circle())
-                    .allowsHitTesting(false)
-            }
-        }
-        .task(id: refreshingFromTab) {
-            guard refreshingFromTab else { return }
-            defer { refreshingFromTab = false }
+        .modifier(TabRefreshModifier(isRefreshing: $refreshingFromTab) {
             await refreshLibraryCatalog(userInitiated: true)
-        }
+        })
         .background(Color("LaunchBackground").ignoresSafeArea())
         .navigationTitle(effectiveViewMode == .gallery ? "" : model.activeLibraryTitle)
         .navigationBarTitleDisplayMode(effectiveViewMode == .gallery ? .inline : .large)
@@ -627,133 +620,138 @@ struct LibraryView: View {
         .disabled(selectedBooks.isEmpty)
     }
 
+    private func libraryScrollView<Content: View>(
+        @ViewBuilder content: (CGFloat) -> Content
+    ) -> some View {
+        ScrollView {
+            content(libraryViewportHeight)
+        }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { height in
+            libraryViewportHeight = height
+        }
+        .modifier(RootScrollTrackingModifier(refresh: requestTabRefresh))
+        .refreshable {
+            await refreshLibraryCatalog(userInitiated: true)
+        }
+    }
+
     private var gridContent: some View {
-        GeometryReader { geo in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if hasVisibleFilterChips {
-                        activeFilterChips
-                    }
-                    let isThreeFour = model.appPreferences.coverDisplayMode == .crop3x4
-                    LazyVGrid(columns: gridColumns, spacing: effectiveViewMode == .grid3 ? (isThreeFour ? 14 : 16) : (isThreeFour ? 18 : 20)) {
-                        ForEach(model.visibleBooks) { book in
-                            BookGridCard(
-                                book: book,
-                                model: model,
-                                dense: effectiveViewMode == .grid3,
-                                isSelecting: selectingBooks,
-                                isSelected: bookSelection[book.id] != nil,
-                                onShowDetail: { detailBook = $0 },
-                                onMoveToShelf: {
-                                    newShelfName = ""
-                                    createShelfForBook = $0
-                                },
-                                onUploadToServer: { uploadToServerBook = $0 },
-                                onDelete: { confirmingDeleteBook = $0 },
-                                onPurgeFromTrash: { confirmingPurgeBook = $0 },
-                                onTap: {
-                                    if selectingBooks {
-                                        toggleBookSelection(book)
+        libraryScrollView { viewportHeight in
+            VStack(alignment: .leading, spacing: 14) {
+                if hasVisibleFilterChips {
+                    activeFilterChips
+                }
+                let isThreeFour = model.appPreferences.coverDisplayMode == .crop3x4
+                LazyVGrid(columns: gridColumns, spacing: effectiveViewMode == .grid3 ? (isThreeFour ? 14 : 16) : (isThreeFour ? 18 : 20)) {
+                    ForEach(model.visibleBooks) { book in
+                        BookGridCard(
+                            book: book,
+                            model: model,
+                            dense: effectiveViewMode == .grid3,
+                            isSelecting: selectingBooks,
+                            isSelected: bookSelection[book.id] != nil,
+                            onShowDetail: { detailBook = $0 },
+                            onMoveToShelf: {
+                                newShelfName = ""
+                                createShelfForBook = $0
+                            },
+                            onUploadToServer: { uploadToServerBook = $0 },
+                            onDelete: { confirmingDeleteBook = $0 },
+                            onPurgeFromTrash: { confirmingPurgeBook = $0 },
+                            onTap: {
+                                if selectingBooks {
+                                    toggleBookSelection(book)
+                                } else {
+                                    if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        model.recordSearch(model.searchText)
+                                    }
+                                    if model.viewingRecentlyDeleted {
+                                        selectedTrashBook = book
                                     } else {
-                                        if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                            model.recordSearch(model.searchText)
-                                        }
-                                        if model.viewingRecentlyDeleted {
-                                            selectedTrashBook = book
-                                        } else {
-                                            model.openBook(book, transitionSourceID: "grid-\(book.id)")
-                                        }
+                                        model.openBook(book, transitionSourceID: "grid-\(book.id)")
                                     }
                                 }
-                            )
-                            .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
-                        }
+                            }
+                        )
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
                     }
-                    .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: model.visibleBooks.map(\.id))
-                    .padding(.horizontal, 16)
-
-                    Spacer(minLength: 16)
-
-                    bookCountFooter
                 }
-                .padding(.top, 8)
-                .frame(minHeight: geo.size.height, alignment: .top)
-                .libraryScrollAnchor()
+                .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: model.visibleBooks.map(\.id))
+                .padding(.horizontal, 16)
+
+                Spacer(minLength: 16)
+
+                bookCountFooter
             }
-            .modifier(LibraryScrollModifier(refresh: requestTabRefresh))
-            .refreshable {
-                await refreshLibraryCatalog(userInitiated: true)
-            }
+            .padding(.top, 8)
+            .frame(minHeight: viewportHeight, alignment: .top)
+            .rootScrollAnchor()
         }
     }
 
     private var listContent: some View {
-        GeometryReader { geo in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    let isEditorialList = model.appPreferences.libraryListDensity.showsAmbientBackground && !model.viewingRecentlyDeleted
-                    let dividerLeading = 16 + model.appPreferences.libraryListDensity.coverWidth + 14
-                    LazyVStack(spacing: isEditorialList ? 12 : 0) {
-                        if hasVisibleFilterChips {
-                            activeFilterChips
-                                .padding(.bottom, isEditorialList ? 0 : 8)
-                        }
+        libraryScrollView { viewportHeight in
+            VStack(alignment: .leading, spacing: 0) {
+                let isEditorialList = model.appPreferences.libraryListDensity.showsAmbientBackground && !model.viewingRecentlyDeleted
+                let dividerLeading = 16 + model.appPreferences.libraryListDensity.coverWidth + 14
+                LazyVStack(spacing: isEditorialList ? 12 : 0) {
+                    if hasVisibleFilterChips {
+                        activeFilterChips
+                            .padding(.bottom, isEditorialList ? 0 : 8)
+                    }
 
-                        ForEach(model.visibleBooks) { book in
-                            BookListRow(
-                                book: book,
-                                model: model,
-                                isSelecting: selectingBooks,
-                                isSelected: bookSelection[book.id] != nil,
-                                onShowDetail: { detailBook = $0 },
-                                onMoveToShelf: {
-                                    newShelfName = ""
-                                    createShelfForBook = $0
-                                },
-                                onUploadToServer: { uploadToServerBook = $0 },
-                                onDelete: { confirmingDeleteBook = $0 },
-                                onPurgeFromTrash: { confirmingPurgeBook = $0 },
-                                onTap: {
-                                    if selectingBooks {
-                                        toggleBookSelection(book)
+                    ForEach(model.visibleBooks) { book in
+                        BookListRow(
+                            book: book,
+                            model: model,
+                            isSelecting: selectingBooks,
+                            isSelected: bookSelection[book.id] != nil,
+                            onShowDetail: { detailBook = $0 },
+                            onMoveToShelf: {
+                                newShelfName = ""
+                                createShelfForBook = $0
+                            },
+                            onUploadToServer: { uploadToServerBook = $0 },
+                            onDelete: { confirmingDeleteBook = $0 },
+                            onPurgeFromTrash: { confirmingPurgeBook = $0 },
+                            onTap: {
+                                if selectingBooks {
+                                    toggleBookSelection(book)
+                                } else {
+                                    if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        model.recordSearch(model.searchText)
+                                    }
+                                    if model.viewingRecentlyDeleted {
+                                        selectedTrashBook = book
                                     } else {
-                                        if !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                            model.recordSearch(model.searchText)
-                                        }
-                                        if model.viewingRecentlyDeleted {
-                                            selectedTrashBook = book
-                                        } else {
-                                            model.openBook(book, transitionSourceID: "list-\(book.id)")
-                                        }
+                                        model.openBook(book, transitionSourceID: "list-\(book.id)")
                                     }
                                 }
-                            )
-                            .padding(.horizontal, isEditorialList ? 16 : 4)
-                            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-
-                            if !isEditorialList {
-                                Rectangle()
-                                    .fill(Color.primary.opacity(0.07))
-                                    .frame(height: 0.5)
-                                    .padding(.leading, dividerLeading)
                             }
+                        )
+                        .padding(.horizontal, isEditorialList ? 16 : 4)
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+
+                        if !isEditorialList {
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.07))
+                                .frame(height: 0.5)
+                                .padding(.leading, dividerLeading)
                         }
                     }
-                    .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: model.visibleBooks.map(\.id))
-
-                    Spacer(minLength: 16)
-
-                    bookCountFooter
                 }
-                .padding(.top, 4)
-                .frame(maxWidth: 780, alignment: .leading)
-                .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .top)
-                .libraryScrollAnchor()
+                .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: model.visibleBooks.map(\.id))
+
+                Spacer(minLength: 16)
+
+                bookCountFooter
             }
-            .modifier(LibraryScrollModifier(refresh: requestTabRefresh))
-            .refreshable {
-                await refreshLibraryCatalog(userInitiated: true)
-            }
+            .padding(.top, 4)
+            .frame(maxWidth: 780, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: viewportHeight, alignment: .top)
+            .rootScrollAnchor()
         }
     }
 
@@ -1752,47 +1750,5 @@ private struct LibrarySearchModifier<Suggestions: View>: ViewModifier {
         } else {
             content
         }
-    }
-}
-
-private struct LibraryAtTopKey: PreferenceKey {
-    static let defaultValue = false
-    static func reduce(value: inout Bool, nextValue: () -> Bool) {
-        value = nextValue()
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func libraryScrollAnchor() -> some View {
-        if #available(iOS 18.0, *) {
-            id(RootScrollAnchor.top)
-        } else {
-            id(RootScrollAnchor.top).background {
-                GeometryReader { geometry in
-                    Color.clear.preference(key: LibraryAtTopKey.self, value: geometry.frame(in: .scrollView).minY >= -1)
-                }
-            }
-        }
-    }
-}
-
-private struct LibraryScrollModifier: ViewModifier {
-    let refresh: () -> Void
-    @State private var atTop = false
-
-    func body(content: Content) -> some View {
-        Group {
-            if #available(iOS 18.0, *) {
-                content.onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.contentOffset.y + geometry.contentInsets.top <= 1
-                } action: { _, value in
-                    atTop = value
-                }
-            } else {
-                content.onPreferenceChange(LibraryAtTopKey.self) { atTop = $0 }
-            }
-        }
-        .modifier(RootScrollModifier(atTop: atTop, refresh: refresh))
     }
 }

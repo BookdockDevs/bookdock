@@ -42,6 +42,7 @@ struct ArchiveView: View {
     @State private var showGoalSettings = false
     @State private var showExportSheet = false
     @State private var showImportSheet = false
+    @State private var refreshingFromTab = false
     @State private var detailBook: LibraryBookItem?
     @State private var createShelfForBook: LibraryBookItem?
     @State private var newShelfName = ""
@@ -106,9 +107,12 @@ struct ArchiveView: View {
             .padding(.bottom, 32)
             .frame(maxWidth: 820, alignment: .leading)
             .frame(maxWidth: .infinity)
-            .id(RootScrollAnchor.top)
+            .rootScrollAnchor()
         }
-        .modifier(RootScrollModifier())
+        .modifier(RootScrollTrackingModifier(refresh: requestTabRefresh))
+        .modifier(TabRefreshModifier(isRefreshing: $refreshingFromTab) {
+            await model.refreshArchive(userInitiated: true)
+        })
         .background(Color(.systemGroupedBackground))
         .navigationTitle(bookDockText("档案"))
         .toolbar {
@@ -162,6 +166,11 @@ struct ArchiveView: View {
         .onChange(of: model.pendingWidgetDeepLink) { _, _ in
             consumeWidgetDeepLink()
         }
+    }
+
+    private func requestTabRefresh() {
+        guard !isPreview, !model.archiveRefreshing, !refreshingFromTab else { return }
+        refreshingFromTab = true
     }
 
     private func consumeWidgetDeepLink() {
