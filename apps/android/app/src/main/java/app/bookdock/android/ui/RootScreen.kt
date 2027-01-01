@@ -304,6 +304,25 @@ fun RootScreen(
             viewModel.refreshSettingsExtras()
         }
     }
+    LaunchedEffect(state.pendingWidgetDeepLink) {
+        val link = state.pendingWidgetDeepLink ?: return@LaunchedEffect
+        viewModel.consumePendingWidgetDeepLink()
+        when (link) {
+            app.bookdock.android.widget.BookDockDeepLink.Archive,
+            app.bookdock.android.widget.BookDockDeepLink.ArchiveGoals,
+            -> {
+                selectedTab = RootTab.ARCHIVE
+            }
+            is app.bookdock.android.widget.BookDockDeepLink.ArchiveStats -> {
+                selectedTab = RootTab.ARCHIVE
+                if (!link.scope.isNullOrBlank()) {
+                    viewModel.setArchiveStatsRange(app.bookdock.android.model.ArchiveStatsRange.fromValue(link.scope))
+                }
+                archiveNavController.navigate(ROUTE_ARCHIVE_STATS) { launchSingleTop = true }
+            }
+            is app.bookdock.android.widget.BookDockDeepLink.Book -> Unit
+        }
+    }
     var organizing by remember(state.directorySession, state.sourceFilter, state.viewingTrash) { mutableStateOf<Pair<String, DirectoryKind>?>(null) }
     val archiveCover: app.bookdock.android.ui.archive.ArchiveCover = { stat, book, modifier ->
         app.bookdock.android.ui.archive.ArchiveCoverImage(

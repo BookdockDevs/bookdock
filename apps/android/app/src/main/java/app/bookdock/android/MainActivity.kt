@@ -140,6 +140,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val deepLink = app.bookdock.android.widget.BookDockDeepLink.parse(intent.data)
+            if (deepLink != null) {
+                intent.action = Intent.ACTION_MAIN
+                intent.data = null
+                viewModel.handleDeepLink(deepLink)
+                return
+            }
+        }
         val uris = extractImportUris(intent)
         if (uris.isNotEmpty()) {
             intent?.action = Intent.ACTION_MAIN

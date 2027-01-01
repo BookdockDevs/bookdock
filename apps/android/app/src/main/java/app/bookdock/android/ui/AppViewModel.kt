@@ -334,6 +334,7 @@ data class AppUiState(
     val archiveStatsDetail: ArchiveStatsSnapshot? = null,
     val archiveStatsLoading: Boolean = false,
     val archiveStatsFailed: Boolean = false,
+    val pendingWidgetDeepLink: app.bookdock.android.widget.BookDockDeepLink? = null,
     val archiveHasSnapshot: Boolean = false,
     val archiveLoading: Boolean = false,
     val archiveError: String? = null,
@@ -578,7 +579,7 @@ data class AppUiState(
     fun directorySort(kind: DirectoryKind): DirectorySortPreference =
         directorySorts[kind] ?: DirectorySortPreference()
 
-    private fun applyLocalProgress(book: ServerBook): ServerBook {
+    internal fun applyLocalProgress(book: ServerBook): ServerBook {
         val local = localServerProgress[book.id] ?: return book
         if (local.revisionId != null && local.revisionId != book.revisionId) return book
         val serverTs = book.lastReadAtMs ?: 0L
@@ -1058,6 +1059,7 @@ class AppViewModel(context: Context) {
     }
 
     private var archiveRefreshJob: Job? = null
+    private var widgetSyncJob: Job? = null
     private var archiveComparisonJob: Job? = null
     private var archiveDayJob: Job? = null
     private var archiveListJob: Job? = null
@@ -4111,6 +4113,8 @@ class AppViewModel(context: Context) {
         val oldServer = activeServer
         sessionStore.clear()
         clearServerConnection()
+        widgetSyncJob?.cancel()
+        scope.launch { app.bookdock.android.widget.WidgetSyncManager.clearAndUpdate(appContext) }
         showToast(localizedContext.getString(R.string.signed_out))
         if (oldServer != null) {
             scope.launch(Dispatchers.IO) { oldServer.logout() }
@@ -5358,6 +5362,7 @@ class AppViewModel(context: Context) {
                 lastDeviceProgressSaveJob?.join()
                 reloadDeviceBooks()
             }
+            scheduleWidgetSnapshotSync(immediate = true)
             if (server != null && account != null) {
                 if (closing.content is ReadingContent.Server) {
                     serverSave?.join()
@@ -5517,6 +5522,8 @@ class AppViewModel(context: Context) {
                 lastDeviceProgressSaveJob = scope.launch(Dispatchers.IO) {
                     previousJob?.join()
                     vault.saveProgress(content.bookId, content.revisionId, progress)
+                    reloadDeviceBooks()
+                    scheduleWidgetSnapshotSync()
                 }
             }
             is ReadingContent.Server -> {
@@ -5545,6 +5552,7 @@ class AppViewModel(context: Context) {
                                 localServerProgress = remoteStore.localCatalogProgress(content.account),
                             )
                         }
+                        scheduleWidgetSnapshotSync()
                         if (appForegrounded && _state.value.activeReader?.generation == generation) {
                             scheduleDebouncedFlush()
                         }
@@ -6421,6 +6429,7 @@ class AppViewModel(context: Context) {
                     toggleArchiveModuleVisibility(app.bookdock.android.model.ArchiveModule.GOALS, true)
                 }
                 _state.update { it.copy(readingGoals = goals) }
+                scheduleWidgetSnapshotSync(immediate = true)
                 null
             } catch (e: CancellationException) {
                 throw e
@@ -6464,6 +6473,144 @@ class AppViewModel(context: Context) {
         }
         prefs.saveHiddenArchiveModules(next)
         _state.update { it.copy(hiddenArchiveModules = next) }
+    }
+
+    fun consumePendingWidgetDeepLink() {
+        _state.update { it.copy(pendingWidgetDeepLink = null) }
+    }
+
+    fun handleDeepLink(link: app.bookdock.android.widget.BookDockDeepLink) {
+        when (link) {
+            is app.bookdock.android.widget.BookDockDeepLink.Book -> {
+                val snapshot = _state.value
+                val item: LibraryBookItem? = when (link.source) {
+                    "device", "server" -> snapshot.resolveBookByStableId("${link.source}:${link.id}")
+                    else -> null
+                }
+                if (item != null) {
+                    openBook(item)
+                } else {
+                    showToast(localizedContext.getString(R.string.widget_book_unavailable))
+                }
+            }
+            app.bookdock.android.widget.BookDockDeepLink.Archive,
+            app.bookdock.android.widget.BookDockDeepLink.ArchiveGoals,
+            is app.bookdock.android.widget.BookDockDeepLink.ArchiveStats,
+            -> {
+                _state.update { it.copy(pendingWidgetDeepLink = link) }
+            }
+        }
+    }
+
+    fun scheduleWidgetSnapshotSync(immediate: Boolean = false) {
+        widgetSyncJob?.cancel()
+        widgetSyncJob = scope.launch {
+            if (!immediate) kotlinx.coroutines.delay(2500L)
+            publishWidgetSnapshot()
+        }
+    }
+
+    private suspend fun publishWidgetSnapshot() {
+        val current = _state.value
+        val accountScope = current.connectedAccount?.scopeKey
+        val summary = current.archiveSnapshot.summary
+        val currentWeekKey = app.bookdock.android.widget.WidgetSnapshot.weekKeyFor(java.time.LocalDate.now())
+        val dailyBars = current.archiveSnapshot.daily
+            .filter { it.date >= currentWeekKey }
+            .map { app.bookdock.android.widget.WidgetDailyBar(date = it.date, durationSeconds = it.durationSeconds) }
+        val weekDays = dailyBars.count { it.durationSeconds > 0 }
+        val weekStats = app.bookdock.android.widget.WidgetStatsBucket(
+            durationSeconds = summary.weekSeconds,
+            readingDays = weekDays,
+        )
+        val monthStats = if (summary.monthSeconds > 0) {
+            app.bookdock.android.widget.WidgetStatsBucket(
+                durationSeconds = summary.monthSeconds,
+                readingDays = null,
+            )
+        } else null
+        val yearStats = if (summary.yearSeconds > 0 || summary.yearlyFinishedBooks > 0) {
+            app.bookdock.android.widget.WidgetStatsBucket(
+                durationSeconds = summary.yearSeconds,
+                finishedBooks = summary.yearlyFinishedBooks,
+            )
+        } else null
+        val allTimeStats = app.bookdock.android.widget.WidgetStatsBucket(
+            durationSeconds = summary.totalSeconds,
+            finishedBooks = summary.finishedBooks,
+            readingDays = summary.totalReadingDays,
+            totalBooks = summary.booksRead,
+            totalWordsRead = summary.totalWordsRead.takeIf { it > 0 },
+            longestStreak = summary.longestStreak,
+        )
+
+        val recentItem: LibraryBookItem? = buildList<LibraryBookItem> {
+            current.deviceBooks.forEach { dev ->
+                if (!dev.hidden && dev.deletedAtMs == null) add(LibraryBookItem.Device(dev))
+            }
+            current.serverBooks.forEach { srv ->
+                if (!srv.hidden && srv.deletedAtMs == null) add(LibraryBookItem.Server(current.applyLocalProgress(srv)))
+            }
+        }.maxByOrNull { it.lastReadAtMs ?: 0L }?.takeIf { (it.lastReadAtMs ?: 0L) > 0L }
+
+        var coverFileName: String? = null
+        var coverBytes: ByteArray? = null
+        val recentBook = recentItem?.let { item ->
+            val source = if (item is LibraryBookItem.Device) "device" else "server"
+            val id = when (item) {
+                is LibraryBookItem.Device -> item.book.id
+                is LibraryBookItem.Server -> item.book.id
+            }
+            val title = item.title
+            val author = item.displayAuthor?.takeIf { it.isNotBlank() }
+            val progress = (item.progressPercent / 100.0).coerceIn(0.0, 1.0)
+            val ownerKey = if (source == "server") accountScope else "device"
+            coverFileName = "${source}-${id.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.jpg"
+            val prevBook = app.bookdock.android.widget.WidgetSnapshotStore.load(appContext)?.recentBook
+            val hasReusableCover = prevBook != null &&
+                prevBook.source == source &&
+                prevBook.bookId == id &&
+                prevBook.ownerKey == ownerKey &&
+                prevBook.coverFileName == coverFileName &&
+                app.bookdock.android.widget.WidgetSnapshotStore.coverFile(appContext, coverFileName)?.exists() == true
+            coverBytes = if (hasReusableCover) null else runCatching { loadCoverBytes(item) }.getOrNull()
+            app.bookdock.android.widget.WidgetBookSnapshot(
+                source = source,
+                bookId = id,
+                title = title,
+                author = author,
+                progress = progress,
+                coverFileName = coverFileName,
+                ownerKey = ownerKey,
+            )
+        }
+
+        val widgetSnapshot = app.bookdock.android.widget.WidgetSnapshot.create(
+            goals = app.bookdock.android.widget.WidgetGoalSnapshot(
+                todaySeconds = summary.todaySeconds,
+                weekSeconds = summary.weekSeconds,
+                yearlyFinishedBooks = summary.yearlyFinishedBooks.takeIf { it > 0 || current.archiveHasSnapshot },
+                currentStreak = summary.currentStreak,
+                goals = app.bookdock.android.widget.WidgetGoalsConfig(
+                    dailyMinutes = current.readingGoals.dailyMinutes,
+                    weeklyMinutes = current.readingGoals.weeklyMinutes,
+                    yearlyBooks = current.readingGoals.yearlyBooks,
+                ),
+            ),
+            recentBook = recentBook,
+            weekStats = weekStats,
+            monthStats = monthStats,
+            yearStats = yearStats,
+            allTimeStats = allTimeStats,
+            recentDaily = dailyBars,
+        )
+
+        app.bookdock.android.widget.WidgetSyncManager.publish(
+            context = appContext,
+            snapshot = widgetSnapshot,
+            coverBytes = coverBytes,
+            coverFileName = coverFileName,
+        )
     }
 
     fun refreshArchive(userInitiated: Boolean = false) {
@@ -6566,6 +6713,7 @@ class AppViewModel(context: Context) {
                             archiveListBooks = if (it.archiveBookQuery == ArchiveBookQuery()) books else it.archiveListBooks,
                         )
                     }
+                    scheduleWidgetSnapshotSync()
                 }
                 if (server == null || account == null) {
                     publish(null, loading = false)
@@ -7773,10 +7921,16 @@ class AppViewModel(context: Context) {
         stopReaderWarmup()
         readerRevalidation?.cancel()
         visibleRefreshJob?.cancel()
+        val pendingDeviceSave = lastDeviceProgressSaveJob
+        val pendingSave = lastServerProgressSaveJob
+        scope.launch {
+            pendingDeviceSave?.join()
+            pendingSave?.join()
+            scheduleWidgetSnapshotSync(immediate = true)
+        }
         val server = activeServer ?: return
         val account = _state.value.connectedAccount ?: return
         debouncedFlushJob?.cancel()
-        val pendingSave = lastServerProgressSaveJob
         scope.launch {
             pendingSave?.join()
             runCatching { flushPendingWrites(server, account) }

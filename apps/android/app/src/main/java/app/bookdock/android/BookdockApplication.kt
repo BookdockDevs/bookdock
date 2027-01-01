@@ -6,11 +6,18 @@ import app.bookdock.android.reader.ReaderWebViewWarmup
 import app.bookdock.android.reader.ReadingTimerNotification
 import app.bookdock.android.reader.ResidentReaderSlot
 import app.bookdock.android.ui.AppViewModel
+import app.bookdock.android.widget.WidgetSyncManager
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.svg.SvgDecoder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class BookdockApplication : Application(), SingletonImageLoader.Factory {
+    private val widgetRestoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     val appViewModel: AppViewModel by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         AppViewModel(this)
     }
@@ -18,6 +25,10 @@ class BookdockApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         ReadingTimerNotification.clearOrphan(this)
+        // Re-render placed widgets on cold start so app upgrades never stay stuck on initialLayout.
+        widgetRestoreScope.launch {
+            WidgetSyncManager.updateAllWidgets(this@BookdockApplication)
+        }
     }
 
     override fun onTrimMemory(level: Int) {

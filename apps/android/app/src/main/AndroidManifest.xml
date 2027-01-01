@@ -70,6 +70,63 @@
                 <data android:mimeType="text/plain" />
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="bookdock" />
+            </intent-filter>
         </activity>
+
+        <activity
+            android:name=".widget.ReadingGoalsConfigActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Bookdock">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".widget.ReadingStatsConfigActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Bookdock">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".widget.ContinueReadingWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_continue_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_continue_reading" />
+        </receiver>
+        <receiver
+            android:name=".widget.ReadingGoalsWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_goals_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_reading_goals" />
+        </receiver>
+        <receiver
+            android:name=".widget.ReadingStatsWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_stats_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_reading_stats" />
+        </receiver>
     </application>
 </manifest>
