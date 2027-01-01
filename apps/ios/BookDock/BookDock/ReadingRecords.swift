@@ -247,7 +247,9 @@ struct ReaderDeviceRecords: Codable {
     var status: ReaderReadStatus = .idle
     var lastReadAt: Int? = nil
     var fraction: Double? = nil
+    var manualDraft: ManualReadingDraft? = nil
     var automaticDraft: AutomaticReadingDraft? = nil
+    var nextTimerExpiry: Int? { [automaticDraft?.expiresAt, manualDraft?.expiresAt].compactMap { $0 }.min() }
     var completions: [DeviceReadingCompletion]? = nil
     var review: DeviceBookReview? = nil
     var deletedMarks: [String: DeletedReaderMark]? = nil
@@ -299,6 +301,7 @@ extension ReaderDeviceRecords {
         status = try c.decodeIfPresent(ReaderReadStatus.self, forKey: .status) ?? .idle
         lastReadAt = try c.decodeIfPresent(Int.self, forKey: .lastReadAt)
         fraction = try c.decodeIfPresent(Double.self, forKey: .fraction)
+        manualDraft = try c.decodeIfPresent(ManualReadingDraft.self, forKey: .manualDraft)
         automaticDraft = try c.decodeIfPresent(AutomaticReadingDraft.self, forKey: .automaticDraft)
         review = try c.decodeIfPresent(DeviceBookReview.self, forKey: .review)
         deletedMarks = try c.decodeIfPresent([String: DeletedReaderMark].self, forKey: .deletedMarks)
@@ -330,6 +333,7 @@ struct DeviceReadingRecords {
         case batchDeleteWithUndo(markIDs: [String], receiptID: String)
         case review(DeviceBookReview?, expected: DeviceBookReview?)
         case position(Double?)
+        case manualDraft(ManualReadingDraft?)
         case automaticDraft(AutomaticReadingDraft?, settling: ReaderTime?)
         case archiveTime(ReaderTime, replacing: Set<String>, finished: Bool = false), editTime(ReaderTime), deleteTime(String)
         case addCompletion(Int), updateCompletion(id: String, completedAt: Int), deleteCompletion(String)
@@ -369,6 +373,16 @@ struct DeviceReadingRecords {
         if stored.split {
             records.marks = try stored.marks.map { try decoder.decode(ReaderMark.self, from: $0) }
             records.sessions = try stored.sessions.map { try decoder.decode(ReaderTime.self, from: $0) }
+        }
+        if let draft = records.manualDraft,
+           draft.shouldSettle(revision: content.revisionID, now: AutomaticReadingTimer.now) {
+            let previous = StoredRecords(records: records, split: stored.split)
+            records.manualDraft = nil
+            if draft.time.durationSeconds > 0, !records.sessions.contains(where: { $0.id == draft.time.id }) {
+                records.sessions.insert(draft.time, at: 0)
+            }
+            try write(records, replacing: previous, for: id)
+            return try load(id)
         }
         if let draft = records.automaticDraft,
            draft.expiresAt <= AutomaticReadingTimer.now || draft.revisionId != content.revisionID {
@@ -441,6 +455,8 @@ struct DeviceReadingRecords {
             records.review = review
         case .time(let time):
             if !records.sessions.contains(where: { $0.id == time.id }) { records.sessions.insert(time, at: 0) }
+        case .manualDraft(let draft):
+            records.manualDraft = draft
         case let .automaticDraft(draft, time):
             records.automaticDraft = draft
             if let time, !records.sessions.contains(where: { $0.id == time.id }) {
@@ -487,6 +503,7 @@ struct DeviceReadingRecords {
                 records.sessions = []
                 records.completions = nil
                 records.automaticDraft = nil
+                records.manualDraft = nil
                 records.mountedArchiveDurations = nil
             }
             if scope != .time {
@@ -573,12 +590,15 @@ struct DeviceReadingRecords {
     }
 
     private static func overlaps(_ existing: ReaderTime, _ input: ReaderTime) -> Bool {
-        guard let start = input.startedAt, let end = input.endedAt, end > start else { return false }
-        if let fragments = existing.fragments, !fragments.isEmpty {
-            return fragments.contains { $0.startedAt < end && start < $0.endedAt }
+        func intervals(_ time: ReaderTime) -> [ReadingTimeFragment] {
+            if let fragments = time.fragments, !fragments.isEmpty { return fragments }
+            guard let start = time.startedAt, let end = time.endedAt, end > start else { return [] }
+            return [ReadingTimeFragment(startedAt: start, endedAt: end)]
         }
-        guard let storedStart = existing.startedAt, let storedEnd = existing.endedAt else { return false }
-        return storedStart < end && start < storedEnd
+        let stored = intervals(existing)
+        return intervals(input).contains { segment in
+            stored.contains { $0.startedAt < segment.endedAt && segment.startedAt < $0.endedAt }
+        }
     }
 
     private func write(_ records: ReaderDeviceRecords, replacing previous: StoredRecords, for id: UUID) throws {

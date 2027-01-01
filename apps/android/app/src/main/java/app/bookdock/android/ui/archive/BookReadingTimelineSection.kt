@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -398,16 +399,20 @@ internal fun BookReadingTimelineSection(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 horizontalArrangement = Arrangement.Center,
             ) {
-                Text(
-                    text = stringResource(if (sessionsLoadingMore) R.string.loading else if (!loadMoreError.isNullOrBlank()) R.string.action_retry else R.string.archive_load_more),
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.ink,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(enabled = !sessionsLoadingMore, role = Role.Button, onClick = onLoadMore)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                )
+                if (sessionsLoadingMore) {
+                    CircularProgressIndicator(Modifier.padding(vertical = 8.dp).size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Text(
+                        text = stringResource(if (!loadMoreError.isNullOrBlank()) R.string.action_retry else R.string.archive_load_more),
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.ink,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = onLoadMore)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
             }
         }
     }

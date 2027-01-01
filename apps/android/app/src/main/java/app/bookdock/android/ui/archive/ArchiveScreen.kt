@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
@@ -178,7 +175,7 @@ fun ArchiveScreen(
     val contentUnderBar = rememberContentUnderTopBar(archiveScrollState)
     val headerScrollConnection = rememberCollapsingHeaderScrollConnection(headerCollapse, maxTitleHeightPx)
     val topBarHazeState = rememberHazeState()
-    val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusTopPadding = app.bookdock.android.ui.stableStatusTopPadding()
     val headerHeight = statusTopPadding + 48.dp + with(density) { (maxTitleHeightPx - headerCollapse.value).toDp() }
 
     PullToRefreshBox(

@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -132,7 +131,7 @@ fun LibraryActivityScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.groupedCanvas)
-            .windowInsetsPadding(WindowInsets.statusBars)
+            .padding(top = app.bookdock.android.ui.stableStatusTopPadding())
             .windowInsetsPadding(WindowInsets.navigationBars),
     ) {
         Row(

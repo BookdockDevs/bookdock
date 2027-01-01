@@ -52,6 +52,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -533,7 +534,7 @@ fun BookMetadataEditSheet(
                                 title = stringResource(R.string.metadata_edit_title),
                                 leadingText = stringResource(R.string.action_cancel),
                                 onLeadingClick = ::requestDismiss,
-                                trailingText = stringResource(if (saving) R.string.metadata_saving else R.string.action_save),
+                                trailingText = stringResource(R.string.action_save),
                                 trailingEnabled = !isTitleEmpty && !isDescriptionOversized && !saving,
                                 onTrailingClick = ::save,
                                 extraAction = if (isCollectedShared && connectedToServer) {
@@ -1230,7 +1231,11 @@ private fun LookupSourceMenu(
             }
         }
         BookdockPopupMenu(expanded, { expanded = false }) {
-            if (providers.isEmpty()) BookdockMenuItem(stringResource(R.string.loading), {}, enabled = false)
+            if (providers.isEmpty()) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                }
+            }
             providers.forEach { option ->
                 BookdockMenuItem(text = option.label, selected = previous == option.id,
                     leadingIcon = { ProviderIcon(option.id, icons[option.id], Modifier.size(18.dp)) },

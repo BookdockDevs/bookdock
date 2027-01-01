@@ -31,6 +31,25 @@ import org.junit.Test
 
 class LibraryOrganizationTest {
     @Test
+    fun availableBooksAreVisibleWhileRestoringTheOtherCatalog() {
+        val restoring = AppUiState(deviceCatalogLoaded = true, loadingCatalog = true)
+        assertFalse(restoring.awaitingLibraryContent(hasVisibleBooks = true))
+        assertTrue(restoring.awaitingLibraryContent(hasVisibleBooks = false))
+        val cached = restoring.copy(catalogInitialized = true, hasCatalogSnapshot = true)
+        assertFalse(cached.awaitingLibraryContent(hasVisibleBooks = false))
+        assertTrue(cached.copy(deviceCatalogLoaded = false).awaitingLibraryContent(hasVisibleBooks = false))
+    }
+
+    @Test
+    fun newerOrExplicitLocationsOverrideTheParkedPage() {
+        val progress = app.bookdock.android.model.ReadingProgress(cfi = "new", updatedAtMs = 20)
+        assertFalse(app.bookdock.android.reader.canResumePosition("old", 10, progress))
+        assertFalse(app.bookdock.android.reader.canResumePosition("old", 20, progress.copy(updatedAtMs = null)))
+        assertTrue(app.bookdock.android.reader.canResumePosition("new", 10, progress))
+        assertTrue(app.bookdock.android.reader.canResumePosition("old", 20, progress))
+    }
+
+    @Test
     fun lateBatchResultsRequireTheOriginalLibrarySession() {
         val origin = AppUiState(connectedAccount = ServerAccount("https://example.org", "alice"))
         assertTrue(origin.sameLibrarySession(origin.copy()))

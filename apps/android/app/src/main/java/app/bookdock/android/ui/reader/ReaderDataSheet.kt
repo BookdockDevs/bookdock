@@ -353,7 +353,7 @@ internal fun ReaderDataSheet(
             }
             BookdockMenuDivider()
             BookdockDialogAction(
-                text = stringResource(if (submitting) R.string.loading else R.string.action_save),
+                text = stringResource(R.string.action_save),
                 enabled = !submitting && runCatching { LocalDate.parse(dateText.trim()) }.isSuccess,
                 emphasized = true,
                 onClick = {

@@ -4,6 +4,8 @@
 
 ### English
 
+- Manual timers now survive leaving the reader and reopening the app. Choose a 1, 5, 10 or 30 minute grace period in More Settings. Return in time to resume without counting time away, or let the record save automatically. Dismissing the save sheet keeps the timer paused until you resume. Active Live Activities still count background time.
+
 - Reopened AI conversations keep their original model. Signing out or deleting a personal connection keeps its chat history private to that account.
 - AI chat now sends the text of every selected chapter, including chapters other than the one on screen. Added missing English translations for model switching, chapter reading and citations.
 - The library now reuses filtered and sorted books when switching tabs or updating unrelated settings.
@@ -17,6 +19,8 @@
 - Fixed continuous scroll keeping disconnected chapters after jumping to another chapter, which could scroll into a previously loaded chapter or skip intermediate chapters, and ensured preloading resumes for the new chapter.
 
 ### 中文
+
+- 手动计时支持退出阅读器和重启后恢复。在「排版 → 更多设置」可选 1、5、10 或 30 分钟宽限期。期限内返回继续累计，离开期间不计时，超时自动保存。下滑关闭保存面板后保留暂停状态，可从计时胶囊继续。实时活动运行时仍支持后台计时。
 
 - 重新打开 AI 对话时沿用原模型。退出登录或删除个人连接后，只有原账号能查看关联的对话历史。
 - AI 对话会发送所有选中章节的正文，修复引用非当前章节失败或混选时遗漏章节的问题。补齐了切换模型、读取章节和引用提示的英文翻译。

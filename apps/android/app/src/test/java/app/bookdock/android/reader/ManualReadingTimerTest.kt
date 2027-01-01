@@ -10,6 +10,36 @@ import org.junit.Test
 import java.time.ZoneId
 
 class ManualReadingTimerTest {
+    @Test
+    fun `manual checkpoints restore measured time and explicit pauses never expire`() {
+        val content = app.bookdock.android.model.ReadingContent.Device("book", "rev", "epub")
+        val timer = ManualReadingTimerState(
+            1000L, 500L, bookId = "book", revisionId = "rev",
+            startAnchor = ManualTimerAnchor("a", 0.1),
+        )
+        val end = ManualTimerAnchor("b", 0.4)
+        fun roundTrip(state: ManualReadingTimerState): ManualTimerDraft {
+            val draft = ManualTimerDraft.capture(content, state, end, 3000L, 2750L, 1)
+            return ManualTimerDraft.fromJson(org.json.JSONObject(draft.toJson().toString()))
+        }
+        val suspended = roundTrip(timer)
+        val resumed = requireNotNull(suspended.restore(62999L, 10L))
+        assertEquals(2500L, resumed.elapsedMs(260L))
+        val resumedRecord = requireNotNull(resumed.finish(260L, end))
+        assertEquals(1000L, resumedRecord.startedAt)
+        assertEquals(63249L, resumedRecord.endedAt)
+        assertEquals(2500L, resumedRecord.fragments.sumOf { it.endedAt - it.startedAt })
+        assertNull(suspended.restore(63000L, 11L))
+        val session = requireNotNull(suspended.timer.finish(0L, suspended.end))
+        assertEquals(timer.id, session.id)
+        assertEquals(2, session.durationSeconds)
+        assertEquals("a", session.startCfi)
+        assertEquals("b", session.endCfi)
+        val paused = roundTrip(timer.togglePause(2750L, 3000L))
+        assertTrue(requireNotNull(paused.restore(Long.MAX_VALUE, 0L)).isPaused)
+        assertEquals(2250L, paused.timer.elapsedMs(90000L))
+    }
+
 
     @Test
     fun `formatTimerClock formats seconds minutes and hours`() {

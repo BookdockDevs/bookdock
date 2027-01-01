@@ -103,6 +103,8 @@ import app.bookdock.android.model.sortDirectoryCategories
 import app.bookdock.android.model.sortDirectoryShelves
 import app.bookdock.android.model.sortDirectoryTags
 import app.bookdock.android.reader.PublicationSource
+import app.bookdock.android.reader.ReaderWebViewWarmup
+import app.bookdock.android.reader.ResidentReaderSlot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -151,6 +153,7 @@ data class ActiveReaderSession(
     val ready: Boolean = false,
     val needsBackgroundRevalidate: Boolean = false,
     val viewport: ReaderViewport = ReaderViewport(),
+    val openedAtNanos: Long = System.nanoTime(),
 ) {
     val resumeProgress: ReadingProgress? get() = viewport.progress ?: initialProgress
 }
@@ -284,6 +287,7 @@ data class AppUiState(
     val deviceBookStorageBytes: Map<String, Long> = emptyMap(),
     val loadingCatalog: Boolean = false,
     val userRefreshing: Boolean = false,
+    val deviceCatalogLoaded: Boolean = false,
     val catalogInitialized: Boolean = false,
     val hasCatalogSnapshot: Boolean = false,
     val libraryLoadError: String? = null,
@@ -765,6 +769,13 @@ data class AppUiState(
         return true
     }
 
+    internal fun awaitingLibraryContent(hasVisibleBooks: Boolean): Boolean {
+        if (hasVisibleBooks) return false
+        if (!deviceCatalogLoaded || !catalogInitialized) return true
+        return if (viewingTrash) loadingTrash && !trashResolved
+        else (loadingCatalog && !hasCatalogSnapshot) || serverSearchLoading
+    }
+
     val visibleBooks: List<LibraryBookItem>
         get() {
             val query = searchQuery.trim()
@@ -1227,9 +1238,9 @@ class AppViewModel(context: Context) {
         scope.launch {
             withContext(Dispatchers.IO) { runCatching { transferSource.recoverCleanup() } }
                 .onFailure { showToast(localizedContext.getString(R.string.directory_read_error)) }
-            reloadDeviceBooks()
-            restoreSavedSession()
-            // A restored account starts its scan in activateServer, before network sync.
+            val deviceLoad = launch { reloadDeviceBooks(deferCleanup = true) }
+            restoreSavedSession(deviceLoad)
+            deviceLoad.join()
             if (_state.value.connectedAccount == null) refreshStorageSummary(force = false)
         }
     }
@@ -1821,6 +1832,7 @@ class AppViewModel(context: Context) {
     }
 
     suspend fun batchTrashBooks(items: List<LibraryBookItem>, deleteUserData: Boolean): BatchOperationResult {
+        ResidentReaderSlot.release()
         val origin = _state.value
         val server = activeServer
         val account = origin.connectedAccount
@@ -1905,6 +1917,7 @@ class AppViewModel(context: Context) {
     }
 
     suspend fun batchPurgeBooks(items: List<LibraryBookItem>): BatchOperationResult {
+        ResidentReaderSlot.release()
         val origin = _state.value
         val server = activeServer
         fun stillCurrent() = activeServer === server && origin.sameLibrarySession(_state.value)
@@ -3850,6 +3863,7 @@ class AppViewModel(context: Context) {
     }
 
     fun moveBookToTrash(item: LibraryBookItem, clearReadingData: Boolean) {
+        ResidentReaderSlot.release()
         when (item) {
             is LibraryBookItem.Device -> {
                 if (_state.value.isMigrating(item.book.id) || bookTransfer.isActive(item.book.id)) {
@@ -3942,6 +3956,7 @@ class AppViewModel(context: Context) {
     }
 
     fun permanentlyDeleteBookFromTrash(item: LibraryBookItem) {
+        ResidentReaderSlot.release()
         when (item) {
             is LibraryBookItem.Device -> {
                 scope.launch {
@@ -3974,6 +3989,7 @@ class AppViewModel(context: Context) {
     }
 
     fun emptyTrash() {
+        ResidentReaderSlot.release()
         val targets = _state.value.visibleBooks.takeIf { _state.value.viewingTrash }.orEmpty()
         if (targets.isEmpty()) return
         val server = activeServer
@@ -4020,7 +4036,7 @@ class AppViewModel(context: Context) {
         }
     }
 
-    private suspend fun restoreSavedSession() {
+    private suspend fun restoreSavedSession(deviceLoad: Job) {
         val saved = try {
             withContext(Dispatchers.IO) { sessionStore.load() }
         } catch (_: IOException) {
@@ -4042,7 +4058,7 @@ class AppViewModel(context: Context) {
             showToast(localizedContext.getString(R.string.session_restore_failed))
             return
         }
-        activateServer(server, saved.account, profile = null)
+        activateServer(server, saved.account, profile = null, deviceLoad = deviceLoad)
         refreshServerState(userInitiated = false)
     }
 
@@ -4102,6 +4118,7 @@ class AppViewModel(context: Context) {
     }
 
     private fun clearServerConnection() {
+        ResidentReaderSlot.release()
         storageJob?.cancel()
         storageRefreshAt = 0L
         librarySearchJob?.cancel()
@@ -4225,7 +4242,12 @@ class AppViewModel(context: Context) {
         refreshStorageSummary()
     }
 
-    private suspend fun activateServer(server: BookDockServer, account: ServerAccount, profile: AccountProfile?) {
+    private suspend fun activateServer(
+        server: BookDockServer,
+        account: ServerAccount,
+        profile: AccountProfile?,
+        deviceLoad: Job? = null,
+    ) {
         val previous = activeServer
         val cachedMeta = withContext(Dispatchers.IO) { catalogSync.loadAccountMetadata(account) }
         val cachedLibs = cachedMeta?.libraries.orEmpty()
@@ -4238,13 +4260,13 @@ class AppViewModel(context: Context) {
                 cachedPersonalId?.let { catalogSync.loadDirectorySnapshot(account, it) },
             )
         }
-        val (downloaded, syncSummary, localProgress) = withContext(Dispatchers.IO) { remoteStore.catalogState(account) }
         if (activeServer !== previous || server.account != account || (profile == null && previous != null)) throw CancellationException("account_changed")
         val switchingAccount = activeServer != null && activeServer?.account != account
         val replacingConnection = activeServer != null && activeServer !== server
         val previousArchive = _state.value.archiveOwner
         if (activeServer == null) invalidateArchiveReads(discard = true)
         if (replacingConnection) {
+            ResidentReaderSlot.release()
             if (readingTimerContent is ReadingContent.Server) pauseAndFlushReadingTimer()
             releaseManualTimerClaim()
             manualTimerActive = false
@@ -4349,16 +4371,23 @@ class AppViewModel(context: Context) {
                 cachedCatalogVisibility = cachedVis,
                 visibilityLoadedLibraryId = if (switchingAccount) null else it.visibilityLoadedLibraryId,
                 showsHiddenBooks = if (switchingAccount) false else it.showsHiddenBooks,
-                localServerProgress = localProgress,
-                downloadedBookIds = downloaded,
-                syncStatus = syncSummary,
+                localServerProgress = if (switchingAccount) emptyMap() else it.localServerProgress,
+                downloadedBookIds = if (switchingAccount) emptySet() else it.downloadedBookIds,
+                syncStatus = if (switchingAccount) SyncStatusSummary() else it.syncStatus,
                 catalogInitialized = it.catalogInitialized || cachedBooks != null,
                 hasCatalogSnapshot = cachedBooks != null,
                 libraryLoadError = null,
                 activeReader = it.activeReader?.takeUnless { reader -> replacingConnection && reader.content is ReadingContent.Server },
             )
         }
-        refreshStorageSummary()
+        // Publish the catalog before scanning every reading state file.
+        scope.launch {
+            refreshCatalogProjection(server, account)
+            deviceLoad?.join()
+            if (activeServer !== server || _state.value.connectedAccount != account) return@launch
+            refreshStorageSummary()
+            if (rootTab != RootTab.ARCHIVE) refreshArchiveHome(preloadOnly = true)
+        }
         nextUploadRetryAtMs = 0L
         ensureTimerLoop()
         if (replacingConnection && previousArchive != null && (previousArchive.isDevice || !switchingAccount)) {
@@ -4366,7 +4395,6 @@ class AppViewModel(context: Context) {
         }
         if (rootTab == RootTab.ARCHIVE) refreshArchiveHome() else {
             scope.launch { syncReadingGoalsFromServer(server, account) }
-            refreshArchiveHome(preloadOnly = true)
         }
     }
 
@@ -4477,8 +4505,30 @@ class AppViewModel(context: Context) {
         }
     }
 
-    private suspend fun reloadDeviceBooks() {
-        withContext(Dispatchers.IO) {
+    private suspend fun refreshCatalogProjection(server: BookDockServer, account: ServerAccount) {
+        while (activeServer === server && _state.value.connectedAccount == account) {
+            val before = _state.value
+            val changes = catalogReadingChanges
+            val projection = withContext(Dispatchers.IO) { remoteStore.catalogState(account) }
+            if (activeServer !== server || _state.value.connectedAccount != account) return
+            val current = _state.value
+            // Retry a scan overtaken by a progress save, download or sync acknowledgement.
+            if (changes != catalogReadingChanges || current.localServerProgress !== before.localServerProgress ||
+                current.downloadedBookIds !== before.downloadedBookIds || current.syncStatus != before.syncStatus
+            ) continue
+            _state.update {
+                it.copy(
+                    downloadedBookIds = projection.downloaded,
+                    localServerProgress = projection.progress,
+                    syncStatus = projection.sync,
+                )
+            }
+            return
+        }
+    }
+
+    private suspend fun reloadDeviceBooks(deferCleanup: Boolean = false) {
+        if (!deferCleanup) withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             for (book in vault.listTrashedBooks()) {
                 val expires = book.trashExpiresAtMs ?: continue
@@ -4498,7 +4548,14 @@ class AppViewModel(context: Context) {
                 deviceCatalogSnapshot = snapshot.getOrNull()?.takeIf { loaded -> loaded.version >= it.deviceCatalogSnapshot.version }
                     ?: it.deviceCatalogSnapshot,
                 trashedDeviceBooks = trashed,
+                deviceCatalogLoaded = true,
             )
+        }
+        if (deferCleanup && trashed.any { (it.trashExpiresAtMs ?: Long.MAX_VALUE) <= System.currentTimeMillis() }) {
+            scope.launch {
+                delay(1_000)
+                reloadDeviceBooks()
+            }
         }
     }
 
@@ -4583,8 +4640,6 @@ class AppViewModel(context: Context) {
             } ?: (null to null)
             if (!isCurrentRequest()) return false
 
-            val (downloaded, syncSummary, progress) = withContext(Dispatchers.IO) { remoteStore.catalogState(account) }
-            if (!isCurrentRequest()) return false
             prefs.saveRestoringPersonalLibraryName(personalLib?.name)
             _state.update {
                 it.copy(
@@ -4602,15 +4657,14 @@ class AppViewModel(context: Context) {
                     catalogVisibility = fetchedVisibility,
                     cachedCatalogVisibility = cachedVisibility,
                     visibilityLoadedLibraryId = visLibId,
-                    localServerProgress = progress,
-                    downloadedBookIds = downloaded,
                     loadingCatalog = false,
                     userRefreshing = false,
                     catalogInitialized = true,
                     libraryLoadError = null,
-                    syncStatus = syncSummary,
                 )
             }
+            refreshCatalogProjection(server, account)
+            if (!isCurrentRequest()) return false
             if (refreshFilters == _state.value.visibleCatalogFilters() && readingChanges == catalogReadingChanges) {
                 val key = VisibleCatalogScope(server, visLibId, refreshFilters, readingChanges)
                 recentVisibleRefresh = key to android.os.SystemClock.elapsedRealtime()
@@ -4817,6 +4871,7 @@ class AppViewModel(context: Context) {
     }
 
     fun deleteDeviceBook(book: DeviceBook, clearReadingData: Boolean) {
+        ResidentReaderSlot.release()
         scope.launch {
             withContext(Dispatchers.IO) { vault.deleteBook(book.id, clearReadingData); removeDeviceMembership(book.id) }
             reloadDeviceBooks()
@@ -4825,6 +4880,7 @@ class AppViewModel(context: Context) {
     }
 
     fun deleteDeviceBooks(books: List<DeviceBook>, clearReadingData: Boolean) {
+        ResidentReaderSlot.release()
         if (books.isEmpty()) return
         scope.launch {
             withContext(Dispatchers.IO) {
@@ -4838,6 +4894,7 @@ class AppViewModel(context: Context) {
     }
 
     fun moveDeviceBooksToTrash(books: List<DeviceBook>) {
+        ResidentReaderSlot.release()
         if (books.isEmpty()) return
         scope.launch {
             val moved = withContext(Dispatchers.IO) {
@@ -4921,6 +4978,7 @@ class AppViewModel(context: Context) {
     }
 
     fun clearServerBookCaches(bookIds: List<String>) {
+        ResidentReaderSlot.release()
         val account = _state.value.connectedAccount ?: return
         if (bookIds.isEmpty()) return
         scope.launch {
@@ -4967,6 +5025,7 @@ class AppViewModel(context: Context) {
     }
 
     fun removeServerDownload(book: ServerBook) {
+        ResidentReaderSlot.release()
         val server = activeServer ?: return
         val account = _state.value.connectedAccount ?: return
         scope.launch {
@@ -5091,6 +5150,8 @@ class AppViewModel(context: Context) {
     }
 
     fun openSampleBook() {
+        ReaderWebViewWarmup.release()
+        ResidentReaderSlot.release()
         stopReaderWarmup()
         cancelReaderReads()
         val gen = sessionGenerationCounter.incrementAndGet()
@@ -5121,6 +5182,8 @@ class AppViewModel(context: Context) {
             book.revisionId != readerWarmupCandidate?.revisionId
         ) stopReaderWarmup()
         cancelReaderReads()
+        ReaderWebViewWarmup.release()
+        if (overrideCfi != null) ResidentReaderSlot.release()
         val gen = sessionGenerationCounter.incrementAndGet()
         when (item) {
             is LibraryBookItem.Device -> {
@@ -5247,6 +5310,7 @@ class AppViewModel(context: Context) {
                         }
                     } catch (e: IOException) {
                         if (_state.value.activeReader?.generation != gen) return@launch
+                        ResidentReaderSlot.release()
                         _state.update { st ->
                             if (st.activeReader?.generation != gen) st
                             else st.copy(
@@ -5600,22 +5664,28 @@ class AppViewModel(context: Context) {
         }
     }
 
-    fun renewManualTimerClaim(content: ReadingContent, activityAt: Long, force: Boolean) {
+    fun renewManualTimerClaim(content: ReadingContent, activityAt: Long, explicit: Boolean, onDenied: () -> Unit) {
         val serverContent = content as? ReadingContent.Server ?: return
         val server = activeServer ?: return
         val account = serverContent.account
         if (server.account != account || _state.value.connectedAccount != account) return
         if (manualTimerClaim == null) {
             val deviceId = prefs.timerDeviceId
+            var takeOver = explicit
             manualTimerClaim = app.bookdock.android.reader.AutomaticTimerClaim(
                 scope = scope,
-                claim = { server.claimReadingTimer(account.userId, deviceId, it, manual = true) },
+                claim = {
+                    val requested = takeOver
+                    takeOver = false
+                    server.claimReadingTimer(account.userId, deviceId, it, manual = true, explicit = requested)
+                },
                 release = { server.releaseReadingTimer(account.userId, deviceId, it) },
-                // Manual timing keeps priority on-device even if another lease denies auto timing.
-                onDenied = {},
+                onDenied = onDenied,
             )
+            manualTimerClaim?.update(activityAt, activity = true)
+        } else {
+            manualTimerClaim?.update(activityAt, activity = false)
         }
-        manualTimerClaim?.update(activityAt, activity = force)
     }
 
     fun releaseManualTimerClaim() {
@@ -5861,6 +5931,7 @@ class AppViewModel(context: Context) {
 
     private fun hasPendingTimerLoopWork(): Boolean {
         if (readingTimer.isRunning) return true
+        if (prefs.manualDrafts().any { it.expiresAt != null }) return true
         if (loadStoredTimerDrafts().isNotEmpty()) return true
         return app.bookdock.android.reader.decodePendingServerSessions(
             prefs.loadPendingSessionUploadsJson(),
@@ -5892,6 +5963,24 @@ class AppViewModel(context: Context) {
             }
         }
         var savedDeviceSession = false
+        for (draft in prefs.manualDrafts()) {
+            val reader = _state.value.activeReader?.content
+            val sameBook = reader?.bookKey == draft.key
+            val revisionChanged = sameBook && reader?.revisionId != draft.timer.revisionId
+            if (!revisionChanged && (draft.expiresAt == null || draft.expiresAt > nowMs)) continue
+            val session = draft.timer.finish(0L, draft.end)
+            if (session != null) {
+                try {
+                    persistTimedSession(session, draft.userId, draft.scopeKey)
+                    if (draft.userId == null) savedDeviceSession = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    continue
+                }
+            }
+            prefs.removeManualDraft(draft.timer.id)
+        }
         for (entry in expired) {
             // A server clear may finish while another book is being saved to SQLite.
             if (!entry.isDevice && entry.storageKey !in loadStoredTimerDrafts()) continue
@@ -5900,23 +5989,15 @@ class AppViewModel(context: Context) {
                 releaseTimerClaim()
                 readingTimer.loadDraft(null)
             }
-            if (settled != null && entry.isDevice) {
+            if (settled != null) {
                 try {
-                    withContext(Dispatchers.IO) { vault.saveReadingSession(settled) }
-                    savedDeviceSession = true
+                    if (!entry.isDevice && (entry.expectedUserId == null || entry.scopeKey == null)) continue
+                    persistTimedSession(settled, entry.expectedUserId, entry.scopeKey)
+                    if (entry.isDevice) savedDeviceSession = true
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     continue
-                }
-            } else if (settled != null) {
-                val item = app.bookdock.android.reader.PendingServerReadingSession(
-                    entry.expectedUserId ?: continue, settled, entry.scopeKey ?: continue,
-                )
-                val pending = app.bookdock.android.reader.decodePendingServerSessions(prefs.loadPendingSessionUploadsJson())
-                if (pending.none { it.identity == item.identity }) {
-                    pending.add(item)
-                    prefs.savePendingSessionUploadsJson(app.bookdock.android.reader.encodePendingServerSessions(pending))
                 }
             }
             // A checkpoint for a different session may have arrived during the SQLite write.
@@ -5927,6 +6008,23 @@ class AppViewModel(context: Context) {
         if (savedDeviceSession && rootTab == RootTab.ARCHIVE) refreshArchive()
         if (timerUploadJob?.isActive != true) {
             timerUploadJob = scope.launch { timerUploads.withLock { flushPendingServerSessionUploads() } }
+        }
+    }
+
+    private suspend fun persistTimedSession(
+        session: app.bookdock.android.model.ReadingSession, userId: String?, scopeKey: String?,
+    ) {
+        if (userId == null && scopeKey == null) {
+            withContext(Dispatchers.IO) { vault.saveReadingSession(session) }
+            return
+        }
+        val item = app.bookdock.android.reader.PendingServerReadingSession(
+            requireNotNull(userId), session, requireNotNull(scopeKey),
+        )
+        val pending = app.bookdock.android.reader.decodePendingServerSessions(prefs.loadPendingSessionUploadsJson())
+        if (pending.none { it.identity == item.identity }) {
+            pending.add(item)
+            prefs.savePendingSessionUploadsJson(app.bookdock.android.reader.encodePendingServerSessions(pending))
         }
     }
 
@@ -7369,6 +7467,7 @@ class AppViewModel(context: Context) {
         target: app.bookdock.android.model.BookArchiveTarget,
         scope: String,
     ): Result<Boolean> = try {
+        ResidentReaderSlot.release()
         require(scope in setOf("notes", "time", "all"))
         check(_state.value.archiveOwner == target)
         val generation = archiveGeneration
@@ -7397,6 +7496,7 @@ class AppViewModel(context: Context) {
                         readingTimerContent = null
                     }
                     val drafts = loadStoredTimerDrafts()
+                    prefs.manualDrafts().filter { it.key == key }.forEach { prefs.removeManualDraft(it.timer.id) }
                     drafts.values.removeAll { it.key == key }
                     saveStoredTimerDrafts(drafts)
                     if (!target.isDevice && account != null) {
@@ -8789,6 +8889,7 @@ class AppViewModel(context: Context) {
     // --- Device Book Upload & Migration ---
 
     fun migrateDeviceBook(deviceBookId: String, removeDeviceCopy: Boolean = true) {
+        ResidentReaderSlot.release()
         val server = activeServer ?: run {
             showToast(localizedContext.getString(R.string.error_unauthorized))
             return

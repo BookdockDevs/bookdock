@@ -142,8 +142,10 @@ import app.bookdock.android.reader.AutoReadingState
 import app.bookdock.android.reader.AutoReadingStatus
 import app.bookdock.android.reader.ManualReadingTimerState
 import app.bookdock.android.reader.ManualTimerAnchor
+import app.bookdock.android.reader.ManualTimerDraft
 import app.bookdock.android.reader.PageDirection
 import app.bookdock.android.reader.PublicationWebView
+import app.bookdock.android.reader.ResidentReaderSlot
 import app.bookdock.android.reader.ReaderAnnotationHit
 import app.bookdock.android.reader.ReaderBridgeEvent
 import app.bookdock.android.reader.ReaderIdeaHitEvent
@@ -255,7 +257,7 @@ fun ReaderScreen(
     onPortraitLockChange: (Boolean) -> Unit = {},
     onTimerBodyVisibilityChange: (Long, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onManualTimerActiveChange: (Boolean) -> Unit = {},
-    onRenewManualTimerClaim: (ReadingContent, Long, Boolean) -> Unit = { _, _, _ -> },
+    onRenewManualTimerClaim: (ReadingContent, Long, Boolean, () -> Unit) -> Unit = { _, _, _, _ -> },
     onReleaseManualTimerClaim: () -> Unit = {},
     onCommitManualReadingTime: suspend (ReadingContent, ReadingSession, ReadingSession) -> Result<Unit> = { _, _, _ -> Result.success(Unit) },
     readerDataDetail: app.bookdock.android.model.BookArchiveDetail? = null,
@@ -308,6 +310,7 @@ fun ReaderScreen(
     val mountKey = remember(session.generation, session.remountKey, transformRemount) { Any() }
     val latestMount by rememberUpdatedState(mountKey)
     var webViewRef by remember(mountKey) { mutableStateOf<PublicationWebView?>(null) }
+    var reused by remember(mountKey) { mutableStateOf(false) }
     var ready by remember(mountKey) { mutableStateOf(false) }
     var fixedLayout by remember(session.generation) { mutableStateOf(false) }
     var rtl by remember(session.generation) { mutableStateOf(false) }
@@ -317,6 +320,7 @@ fun ReaderScreen(
     var currentChapterTitle by remember(session.generation) { mutableStateOf(session.resumeProgress?.chapter) }
     var currentChapterHref by remember(session.generation) { mutableStateOf(session.resumeProgress?.chapterHref) }
     val supportsTimer = session.content !is ReadingContent.BundledSample
+    val timerPrefs = remember(context) { app.bookdock.android.data.device.DevicePreferences(context) }
     var manualTimer by remember(session.generation) { mutableStateOf<ManualReadingTimerState?>(null) }
     var pendingManualTime by remember(session.generation) { mutableStateOf<ReadingSession?>(null) }
     var topMenuExpanded by remember(session.generation) { mutableStateOf(false) }
@@ -648,6 +652,47 @@ fun ReaderScreen(
         is ReadingContent.BundledSample -> null
     }
 
+    fun checkpointManualTimer() {
+        val timer = manualTimer ?: return
+        timerPrefs.saveManualDraft(ManualTimerDraft.capture(
+            session.content, timer, ManualTimerAnchor(currentCfi, currentFraction),
+            System.currentTimeMillis(), SystemClock.elapsedRealtime(), timerPrefs.manualGraceMinutes,
+        ))
+    }
+
+    fun suspendManualTimer() {
+        val timer = manualTimer ?: return
+        checkpointManualTimer()
+        if (!timer.isPaused) manualTimer = null
+        latestReleaseManualClaim()
+    }
+
+    fun claimManualTimer(now: Long, explicit: Boolean) {
+        latestRenewManualClaim(session.content, now, explicit) {
+            val current = manualTimer
+            if (current != null && !current.isPaused) {
+                manualTimer = current.togglePause(SystemClock.elapsedRealtime(), System.currentTimeMillis())
+                checkpointManualTimer()
+                latestReleaseManualClaim()
+            }
+        }
+    }
+
+    fun restoreManualTimer() {
+        if (manualTimer != null) return
+        val draft = timerPrefs.manualDrafts().firstOrNull {
+            it.key == session.content.bookKey && it.timer.revisionId == session.content.revisionId
+        } ?: return
+        val now = System.currentTimeMillis()
+        val restored = draft.restore(now, SystemClock.elapsedRealtime()) ?: return
+        latestManualTimerActive(true)
+        manualTimer = restored
+        if (!restored.isPaused) {
+            checkpointManualTimer()
+            claimManualTimer(now, explicit = false)
+        }
+    }
+
     fun startManualTimer() {
         val bookId = timerBookId() ?: return
         if (manualTimer != null) return
@@ -660,26 +705,31 @@ fun ReaderScreen(
             startAnchor = ManualTimerAnchor(currentCfi, currentFraction),
             revisionId = session.content.revisionId,
             bookId = bookId,
-            claimActivityAt = nowMs,
         )
-        latestRenewManualClaim(session.content, nowMs, true)
+        checkpointManualTimer()
+        claimManualTimer(nowMs, explicit = true)
     }
 
     fun toggleManualTimerPause() {
         val current = manualTimer ?: return
-        manualTimer = current.togglePause(SystemClock.elapsedRealtime(), System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        manualTimer = current.togglePause(SystemClock.elapsedRealtime(), now)
+        checkpointManualTimer()
+        if (current.isPaused) claimManualTimer(now, explicit = true) else latestReleaseManualClaim()
     }
 
     fun stopManualTimer() {
         val current = manualTimer ?: return
-        manualTimer = null
-        latestReleaseManualClaim()
-        val finished = current.finish(
+        if (!current.isPaused) toggleManualTimerPause()
+        val finished = manualTimer?.finish(
             nowUptimeMs = SystemClock.elapsedRealtime(),
             endAnchor = ManualTimerAnchor(currentCfi, currentFraction),
         )
         if (finished != null) {
             pendingManualTime = finished
+        } else {
+            timerPrefs.removeManualDraft(current.id)
+            manualTimer = null
         }
     }
     var sectionLoading by remember(mountKey) { mutableStateOf(false) }
@@ -901,6 +951,13 @@ fun ReaderScreen(
         if (appearance.showFriendIdeas && !session.offlineMode) sharedIdeas.filter { idea ->
             idea.visibleAt(session.content.revisionId) && marks.none { it.id == idea.mark.id }
         } else emptyList()
+    }
+    LaunchedEffect(mountKey, ready) {
+        if (ready) {
+            androidx.compose.runtime.withFrameNanos { }
+            val elapsed = (System.nanoTime() - session.openedAtNanos) / 1_000_000L
+            android.util.Log.i("BookdockReader", "ready frame reused=$reused +$elapsed ms")
+        }
     }
     LaunchedEffect(ready, marks, session.content.revisionId, visibleIdeas) {
         if (ready) webViewRef?.showMarks(marks, session.content.revisionId, visibleIdeas.map { it.mark })
@@ -1169,21 +1226,26 @@ fun ReaderScreen(
     LaunchedEffect(session.generation, timerLocked) {
         latestManualTimerActive(timerLocked)
     }
-    LaunchedEffect(session.generation, manualTimer != null) {
-        if (manualTimer == null) return@LaunchedEffect
+    LaunchedEffect(session.generation, manualTimer) {
+        if (manualTimer?.isPaused != false) return@LaunchedEffect
         while (true) {
+            checkpointManualTimer()
             delay(5_000L)
-            latestRenewManualClaim(session.content, System.currentTimeMillis(), false)
+            if (manualTimer?.isPaused != false) break
+            claimManualTimer(System.currentTimeMillis(), explicit = false)
         }
     }
     DisposableEffect(lifecycleOwner, session.generation, mountKey) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> webViewRef?.setPrefetchActive(false)
-                Lifecycle.Event.ON_RESUME -> webViewRef?.setPrefetchActive(true)
+                Lifecycle.Event.ON_RESUME -> {
+                    webViewRef?.setPrefetchActive(true)
+                    restoreManualTimer()
+                }
                 Lifecycle.Event.ON_STOP -> {
                     webViewRef?.setPrefetchActive(false)
-                    if (manualTimer != null) stopManualTimer()
+                    suspendManualTimer()
                 }
                 else -> {}
             }
@@ -1211,7 +1273,7 @@ fun ReaderScreen(
     }
     DisposableEffect(session.generation) {
         onDispose {
-            latestReleaseManualClaim()
+            suspendManualTimer()
             latestManualTimerActive(false)
         }
     }
@@ -1258,6 +1320,25 @@ fun ReaderScreen(
 
     // Android System Back handling priority:
     // 1. Footnote overlay -> 2. Active text selection -> 3. Sheets -> 4. Close reader
+    var exitParkIntent by remember(mountKey) { mutableStateOf<ResidentReaderSlot.Parked?>(null) }
+    fun requestExit() {
+        val webView = webViewRef
+        val cfi = currentCfi
+        if (webView != null && ready && failureMessage == null && !cfi.isNullOrBlank() &&
+            !isLoading && (session.content is ReadingContent.Device ||
+                session.source is app.bookdock.android.reader.PublicationSource.ManifestStream)
+        ) {
+            exitParkIntent = ResidentReaderSlot.Parked(
+                webView, session.content.bookKey,
+                ReaderBridgeEvent.Ready(chapters, fixedLayout, rtl),
+                ReaderBridgeEvent.Relocate(
+                    cfi, currentFraction, currentChapterTitle.orEmpty(), currentChapterHref.orEmpty(), "initial", atBookEnd,
+                ),
+                session.displayedProgressVersion,
+            )
+        }
+        onClose()
+    }
     BackHandler(enabled = true) {
         when {
             activeTrial != null -> finishTrial()
@@ -1291,8 +1372,8 @@ fun ReaderScreen(
                 translationTarget = null
                 webViewRef?.clearSelection()
             }
-            timerLocked -> Unit
-            else -> onClose()
+            pendingManualTime != null -> Unit
+            else -> requestExit()
         }
     }
 
@@ -1305,273 +1386,294 @@ fun ReaderScreen(
         val pubSource = session.source
         if (pubSource != null && failureMessage == null) {
             key(mountKey) {
-                AndroidView(
-                    factory = { ctx ->
-                        PublicationWebView(
-                            context = ctx,
-                            sessionGeneration = session.generation,
-                            title = session.title,
-                            source = pubSource,
-                            remoteStore = remoteStore,
-                            loadThemeResource = loadThemeResource,
-                            initialProgress = session.resumeProgress,
-                            initialAppearance = appearance,
-                            resolveReplacementRules = session.resolveReplacementRules,
-                            initialThemeSource = effectiveThemeSource,
-                            systemDark = systemDark,
-                            serverSearchEnabled = !session.offlineMode,
-                            initialSearchHistory = searchHistory,
-                            onEvent = { gen, event ->
-                                if (gen != session.generation || latestMount !== mountKey) return@PublicationWebView
-                                when (event) {
-                                    is ReaderBridgeEvent.Ready -> {
-                                        chapters = event.chapters
-                                        fixedLayout = event.fixedLayout
-                                        rtl = event.rtl
-                                        ready = true
-                                        localFailure = null
-                                        onReady(gen)
-                                    }
-                                    is ReaderBridgeEvent.Relocate -> {
-                                        if (event.activity == "sync") {
-                                            manualTimer = manualTimer?.clearStartAnchor()
-                                        }
-                                        currentCfi = event.cfi.takeIf { it.isNotBlank() }
-                                        currentFraction = event.fraction
-                                        currentChapterTitle = event.chapter.takeIf { it.isNotBlank() }
-                                        currentChapterHref = event.chapterHref.takeIf { it.isNotBlank() }
-                                        atBookEnd = event.atBookEnd
-                                        navRetryAvailable = false
-                                        if (activeSelection != null && event.activity != "passive") {
-                                            activeSelection = null
-                                            webViewRef?.clearSelection()
-                                        }
-                                        if (activeIdeaHit != null && editingIdeaId == null && event.activity != "passive") {
-                                            activeIdeaHit = null
-                                            webViewRef?.setFocusedAnnotation(null)
-                                        }
-                                        // Ready and the first rendered position can arrive before recomposition.
-                                        if (ready) latestTimerBodyCallback(gen, timerBodyVisible(), timerPanelOpen())
-                                        if (ready) onRelocate(
-                                            gen,
-                                            event.cfi,
-                                            event.fraction,
-                                            event.chapter,
-                                            event.chapterHref,
-                                            event.activity,
-                                        )
-                                    }
-                                    is ReaderBridgeEvent.SpeechInterrupted -> {
-                                        speechSession?.controller?.stop(clearReader = false)
-                                    }
-                                    is ReaderBridgeEvent.AutoReadingStateChanged -> {
-                                        val previousError = autoReadingState?.error
-                                        autoReadingState = event.state
-                                        if (event.state.error != null && event.state.error != previousError && !showAutoReadingSheet) {
-                                            toastMessage = if (event.state.error == "reader.autoReadingFailed") {
-                                                autoReadingFailedText
-                                            } else {
-                                                event.state.error
-                                            }
-                                        }
-                                    }
-                                    is ReaderBridgeEvent.ReplacementCountsResult -> {
-                                        pendingCountRequests.remove(event.requestId)?.complete(event.counts to event.complete)
-                                    }
-                                    is ReaderBridgeEvent.SectionLoading -> {
-                                        sectionLoading = event.loading
-                                        jumping = event.jumping
-                                        coverLoading = event.cover
-                                    }
-                                    is ReaderBridgeEvent.Tap -> {
-                                        if (footnoteOpen) return@PublicationWebView
-                                        if (activeIdeaHit != null) {
-                                            activeIdeaHit = null
-                                            webViewRef?.setFocusedAnnotation(null)
-                                            return@PublicationWebView
-                                        }
-                                        if (activeSelection != null) {
-                                            activeSelection = null
-                                            webViewRef?.clearSelection()
-                                            return@PublicationWebView
-                                        }
-                                        if (event.scrolling || chromeVisible) {
-                                            if (activeTrial == null) chromeVisible = !chromeVisible
+                val bridgeListener: (Long, ReaderBridgeEvent) -> Unit = bridge@{ gen, event ->
+                    if (gen != session.generation || latestMount !== mountKey) return@bridge
+                    when (event) {
+                        is ReaderBridgeEvent.Ready -> {
+                            chapters = event.chapters
+                            fixedLayout = event.fixedLayout
+                            rtl = event.rtl
+                            ready = true
+                            localFailure = null
+                            onReady(gen)
+                        }
+                        is ReaderBridgeEvent.Relocate -> {
+                            if (event.activity == "sync") {
+                                manualTimer = manualTimer?.clearStartAnchor()
+                            }
+                            currentCfi = event.cfi.takeIf { it.isNotBlank() }
+                            currentFraction = event.fraction
+                            currentChapterTitle = event.chapter.takeIf { it.isNotBlank() }
+                            currentChapterHref = event.chapterHref.takeIf { it.isNotBlank() }
+                            atBookEnd = event.atBookEnd
+                            navRetryAvailable = false
+                            if (activeSelection != null && event.activity != "passive") {
+                                activeSelection = null
+                                webViewRef?.clearSelection()
+                            }
+                            if (activeIdeaHit != null && editingIdeaId == null && event.activity != "passive") {
+                                activeIdeaHit = null
+                                webViewRef?.setFocusedAnnotation(null)
+                            }
+                            // Ready and the first rendered position can arrive before recomposition.
+                            if (ready) latestTimerBodyCallback(gen, timerBodyVisible(), timerPanelOpen())
+                            if (ready) onRelocate(
+                                gen,
+                                event.cfi,
+                                event.fraction,
+                                event.chapter,
+                                event.chapterHref,
+                                event.activity,
+                            )
+                        }
+                        is ReaderBridgeEvent.SpeechInterrupted -> {
+                            speechSession?.controller?.stop(clearReader = false)
+                        }
+                        is ReaderBridgeEvent.AutoReadingStateChanged -> {
+                            val previousError = autoReadingState?.error
+                            autoReadingState = event.state
+                            if (event.state.error != null && event.state.error != previousError && !showAutoReadingSheet) {
+                                toastMessage = if (event.state.error == "reader.autoReadingFailed") {
+                                    autoReadingFailedText
+                                } else {
+                                    event.state.error
+                                }
+                            }
+                        }
+                        is ReaderBridgeEvent.ReplacementCountsResult -> {
+                            pendingCountRequests.remove(event.requestId)?.complete(event.counts to event.complete)
+                        }
+                        is ReaderBridgeEvent.SectionLoading -> {
+                            sectionLoading = event.loading
+                            jumping = event.jumping
+                            coverLoading = event.cover
+                        }
+                        is ReaderBridgeEvent.Tap -> {
+                            if (footnoteOpen) return@bridge
+                            if (activeIdeaHit != null) {
+                                activeIdeaHit = null
+                                webViewRef?.setFocusedAnnotation(null)
+                                return@bridge
+                            }
+                            if (activeSelection != null) {
+                                activeSelection = null
+                                webViewRef?.clearSelection()
+                                return@bridge
+                            }
+                            if (event.scrolling || chromeVisible) {
+                                if (activeTrial == null) chromeVisible = !chromeVisible
+                            } else {
+                                when (event.zone) {
+                                    TapZone.LEFT -> {
+                                        if (latestSingleHandMode) {
+                                            webViewRef?.turn(if (rtl) PageDirection.PREVIOUS else PageDirection.NEXT)
                                         } else {
-                                            when (event.zone) {
-                                                TapZone.LEFT -> {
-                                                    if (latestSingleHandMode) {
-                                                        webViewRef?.turn(if (rtl) PageDirection.PREVIOUS else PageDirection.NEXT)
-                                                    } else {
-                                                        webViewRef?.turn(if (rtl) PageDirection.NEXT else PageDirection.PREVIOUS)
-                                                    }
-                                                }
-                                                TapZone.RIGHT -> webViewRef?.turn(if (rtl) PageDirection.PREVIOUS else PageDirection.NEXT)
-                                                TapZone.CENTER -> if (activeTrial == null) chromeVisible = !chromeVisible
-                                            }
+                                            webViewRef?.turn(if (rtl) PageDirection.NEXT else PageDirection.PREVIOUS)
                                         }
                                     }
-                                    is ReaderBridgeEvent.NavigationHistory -> {
-                                        canGoBack = event.canGoBack
-                                        canGoForward = event.canGoForward
-                                    }
-                                    is ReaderBridgeEvent.SearchUpdate -> {
-                                        if (event.generation != searchGeneration) return@PublicationWebView
-                                        if (event.matches.isNotEmpty()) {
-                                            val added = event.matches.filter { it.cfi !in searchMatchIds }
-                                            if (added.isNotEmpty()) {
-                                                searchMatchIds = searchMatchIds + added.map { it.cfi }
-                                                searchMatches = searchMatches + added
-                                            }
-                                        }
-                                        if (event.progress != null) searchProgress = event.progress
-                                        if (event.searchHistory != null) {
-                                            searchHistory = event.searchHistory
-                                            saveSearchHistory(session.content.bookKey, event.searchHistory)
-                                        }
-                                        if (event.status != null) {
-                                            searchOffline = event.status == "offline"
-                                            searchFailed = event.status == "partial" || event.status == "canceled" || event.status == "offline"
-                                            searchTruncated = event.status == "truncated"
-                                            searching = false
-                                        }
-                                    }
-                                    is ReaderBridgeEvent.SearchMatchResult -> {
-                                        if (event.requestId != searchNavRequestSeq || event.generation != searchGeneration) return@PublicationWebView
-                                        searchNavigationPending = false
-                                        if (event.ok) {
-                                            selectedSearchMatchId = event.cfi
-                                            if (searchNavOpensNavigator) {
-                                                searchNavigatorVisible = true
-                                                chromeVisible = false
-                                            }
-                                        } else {
-                                            toastMessage = searchJumpFailedText
-                                        }
-                                    }
-                                    is ReaderBridgeEvent.FootnoteState -> {
-                                        footnoteOpen = event.open
-                                    }
-                                    is ReaderBridgeEvent.InlineMediaFailed -> {
-                                        toastMessage = mediaPlayFailedText
-                                    }
-                                    is ReaderBridgeEvent.OpenPublicationMedia -> {
-                                        val manifest = pubSource as? app.bookdock.android.reader.PublicationSource.ManifestStream
-                                        val activeServer = manifest?.let { serverForSession(it.account) ?: it.server }
-                                        val mediaRequest = if (manifest != null && activeServer != null) {
-                                            activeServer.publicationMediaRequest(
-                                                bookId = manifest.bookId,
-                                                revisionId = manifest.revisionId,
-                                                manifestJson = manifest.manifestJson,
-                                                entryIndex = event.index,
-                                            )
-                                        } else {
-                                            null
-                                        }
-                                        if (mediaRequest != null) {
-                                            speechSession?.controller?.stop(clearReader = true)
-                                            webViewRef?.pauseAutoReading()
-                                            activeMediaRequest = mediaRequest
-                                        } else {
-                                            toastMessage = mediaPlayFailedText
-                                        }
-                                    }
-                                    is ReaderBridgeEvent.SelectionChanged -> {
-                                        if (event.selection != null) {
-                                            activeIdeaHit = null
-                                            webViewRef?.setFocusedAnnotation(null)
-                                            chromeVisible = false
-                                        }
-                                        activeSelection = event.selection
-                                    }
-                                    is ReaderBridgeEvent.IdeaHit -> {
-                                        activeSelection = null
-                                        chromeVisible = false
-                                        activeIdeaHit = event.event
-                                    }
-                                    is ReaderBridgeEvent.BookmarkStateChanged -> {
-                                        bookmarkState = event.state
-                                    }
-                                    is ReaderBridgeEvent.BookmarkActionResult -> {
-                                        if (event.requestId != bookmarkRequestSeq) return@PublicationWebView
-                                        val action = event.action ?: return@PublicationWebView
-                                        if (action.id != null) {
-                                            marks.firstOrNull { it.id == action.id && it.type == ReaderMarkType.BOOKMARK }?.let {
-                                                requestDeleteMark(it)
-                                            }
-                                        } else if (action.cfi != null && action.text != null) {
-                                            val newMark = ReaderMark(
-                                                id = UUID.randomUUID().toString(),
-                                                type = ReaderMarkType.BOOKMARK,
-                                                cfiRange = action.cfi,
-                                                cfiAnchor = action.cfi,
-                                                text = action.text,
-                                                chapter = action.chapter,
-                                                chapterHref = action.chapterHref,
-                                                contextText = action.contextText,
-                                                style = ReaderHighlightStyle.UNDERLINE.rawValue,
-                                                color = ReaderHighlightColor.YELLOW.rawValue,
-                                                revisionId = session.content.revisionId,
-                                                locationAvailable = true,
-                                            )
-                                            mutateAnnotation(write = { annotationCommands.saveMark(newMark, creating = true) })
-                                        }
-                                    }
-                                    is ReaderBridgeEvent.SyncRestored -> onConsumeRemoteSync(gen, event.updatedAtMs)
-                                    is ReaderBridgeEvent.AppearanceResolved -> {
-                                        val fields = JSONObject(latestAppearance.toCanonicalDeviceConfigJson()).getJSONObject("global")
-                                        for (field in event.layout.keys()) fields.put(field, event.layout.get(field))
-                                        resolvedAppearance = ReaderAppearanceConfig.fromSettings(fields)
-                                        resolvedScrolling = event.layout.optBoolean("scrolling", false) && !fixedLayout
-                                        val unavailableArray = event.layout.optJSONArray("unavailableFontIds")
-                                        unavailableFontIds = if (unavailableArray != null) {
-                                            buildSet {
-                                                for (i in 0 until unavailableArray.length()) {
-                                                    unavailableArray.optString(i).takeIf(String::isNotBlank)?.let(::add)
-                                                }
-                                            }
-                                        } else {
-                                            emptySet()
-                                        }
-                                        if (event.themeState != null) resolvedThemeState = event.themeState
-                                        presetSnapshot = event.presetSnapshot
-                                    }
-                                    is ReaderBridgeEvent.AppearancePatchResolved -> {
-                                        onApplyThemePatch(gen, event.forBook, event.fields)
-                                    }
-                                    ReaderBridgeEvent.ReopenForAppearance -> transformRemount++
-                                    ReaderBridgeEvent.Navigated -> {
-                                        navFailureDialog = false
-                                        navRetryAvailable = false
-                                    }
-                                    ReaderBridgeEvent.NavigationFailed -> {
-                                        navFailureDialog = true
-                                        navRetryAvailable = true
-                                    }
-                                    is ReaderBridgeEvent.OpenFailed -> {
-                                        ready = false
-                                        localFailure = event.reason?.takeIf { it.isNotBlank() }
-                                            ?: readerErrorFallback
-                                    }
-                                    ReaderBridgeEvent.Unsupported -> {
-                                        ready = false
-                                        localFailure = readerUnavailableFallback
-                                    }
-                                    ReaderBridgeEvent.RenderProcessGone -> {
-                                        ready = false
-                                        onRenderProcessGone(gen)
+                                    TapZone.RIGHT -> webViewRef?.turn(if (rtl) PageDirection.PREVIOUS else PageDirection.NEXT)
+                                    TapZone.CENTER -> if (activeTrial == null) chromeVisible = !chromeVisible
+                                }
+                            }
+                        }
+                        is ReaderBridgeEvent.NavigationHistory -> {
+                            canGoBack = event.canGoBack
+                            canGoForward = event.canGoForward
+                        }
+                        is ReaderBridgeEvent.SearchUpdate -> {
+                            if (event.generation != searchGeneration) return@bridge
+                            if (event.matches.isNotEmpty()) {
+                                val added = event.matches.filter { it.cfi !in searchMatchIds }
+                                if (added.isNotEmpty()) {
+                                    searchMatchIds = searchMatchIds + added.map { it.cfi }
+                                    searchMatches = searchMatches + added
+                                }
+                            }
+                            if (event.progress != null) searchProgress = event.progress
+                            if (event.searchHistory != null) {
+                                searchHistory = event.searchHistory
+                                saveSearchHistory(session.content.bookKey, event.searchHistory)
+                            }
+                            if (event.status != null) {
+                                searchOffline = event.status == "offline"
+                                searchFailed = event.status == "partial" || event.status == "canceled" || event.status == "offline"
+                                searchTruncated = event.status == "truncated"
+                                searching = false
+                            }
+                        }
+                        is ReaderBridgeEvent.SearchMatchResult -> {
+                            if (event.requestId != searchNavRequestSeq || event.generation != searchGeneration) return@bridge
+                            searchNavigationPending = false
+                            if (event.ok) {
+                                selectedSearchMatchId = event.cfi
+                                if (searchNavOpensNavigator) {
+                                    searchNavigatorVisible = true
+                                    chromeVisible = false
+                                }
+                            } else {
+                                toastMessage = searchJumpFailedText
+                            }
+                        }
+                        is ReaderBridgeEvent.FootnoteState -> {
+                            footnoteOpen = event.open
+                        }
+                        is ReaderBridgeEvent.InlineMediaFailed -> {
+                            toastMessage = mediaPlayFailedText
+                        }
+                        is ReaderBridgeEvent.OpenPublicationMedia -> {
+                            val manifest = pubSource as? app.bookdock.android.reader.PublicationSource.ManifestStream
+                            val activeServer = manifest?.let { serverForSession(it.account) ?: it.server }
+                            val mediaRequest = if (manifest != null && activeServer != null) {
+                                activeServer.publicationMediaRequest(
+                                    bookId = manifest.bookId,
+                                    revisionId = manifest.revisionId,
+                                    manifestJson = manifest.manifestJson,
+                                    entryIndex = event.index,
+                                )
+                            } else {
+                                null
+                            }
+                            if (mediaRequest != null) {
+                                speechSession?.controller?.stop(clearReader = true)
+                                webViewRef?.pauseAutoReading()
+                                activeMediaRequest = mediaRequest
+                            } else {
+                                toastMessage = mediaPlayFailedText
+                            }
+                        }
+                        is ReaderBridgeEvent.SelectionChanged -> {
+                            if (event.selection != null) {
+                                activeIdeaHit = null
+                                webViewRef?.setFocusedAnnotation(null)
+                                chromeVisible = false
+                            }
+                            activeSelection = event.selection
+                        }
+                        is ReaderBridgeEvent.IdeaHit -> {
+                            activeSelection = null
+                            chromeVisible = false
+                            activeIdeaHit = event.event
+                        }
+                        is ReaderBridgeEvent.BookmarkStateChanged -> {
+                            bookmarkState = event.state
+                        }
+                        is ReaderBridgeEvent.BookmarkActionResult -> {
+                            if (event.requestId != bookmarkRequestSeq) return@bridge
+                            val action = event.action ?: return@bridge
+                            if (action.id != null) {
+                                marks.firstOrNull { it.id == action.id && it.type == ReaderMarkType.BOOKMARK }?.let {
+                                    requestDeleteMark(it)
+                                }
+                            } else if (action.cfi != null && action.text != null) {
+                                val newMark = ReaderMark(
+                                    id = UUID.randomUUID().toString(),
+                                    type = ReaderMarkType.BOOKMARK,
+                                    cfiRange = action.cfi,
+                                    cfiAnchor = action.cfi,
+                                    text = action.text,
+                                    chapter = action.chapter,
+                                    chapterHref = action.chapterHref,
+                                    contextText = action.contextText,
+                                    style = ReaderHighlightStyle.UNDERLINE.rawValue,
+                                    color = ReaderHighlightColor.YELLOW.rawValue,
+                                    revisionId = session.content.revisionId,
+                                    locationAvailable = true,
+                                )
+                                mutateAnnotation(write = { annotationCommands.saveMark(newMark, creating = true) })
+                            }
+                        }
+                        is ReaderBridgeEvent.SyncRestored -> onConsumeRemoteSync(gen, event.updatedAtMs)
+                        is ReaderBridgeEvent.AppearanceResolved -> {
+                            val fields = JSONObject(latestAppearance.toCanonicalDeviceConfigJson()).getJSONObject("global")
+                            for (field in event.layout.keys()) fields.put(field, event.layout.get(field))
+                            resolvedAppearance = ReaderAppearanceConfig.fromSettings(fields)
+                            resolvedScrolling = event.layout.optBoolean("scrolling", false) && !fixedLayout
+                            val unavailableArray = event.layout.optJSONArray("unavailableFontIds")
+                            unavailableFontIds = if (unavailableArray != null) {
+                                buildSet {
+                                    for (i in 0 until unavailableArray.length()) {
+                                        unavailableArray.optString(i).takeIf(String::isNotBlank)?.let(::add)
                                     }
                                 }
-                            },
-                        ).also { webViewRef = it }
+                            } else {
+                                emptySet()
+                            }
+                            if (event.themeState != null) resolvedThemeState = event.themeState
+                            presetSnapshot = event.presetSnapshot
+                        }
+                        is ReaderBridgeEvent.AppearancePatchResolved -> {
+                            onApplyThemePatch(gen, event.forBook, event.fields)
+                        }
+                        ReaderBridgeEvent.ReopenForAppearance -> transformRemount++
+                        ReaderBridgeEvent.Navigated -> {
+                            navFailureDialog = false
+                            navRetryAvailable = false
+                        }
+                        ReaderBridgeEvent.NavigationFailed -> {
+                            navFailureDialog = true
+                            navRetryAvailable = true
+                        }
+                        is ReaderBridgeEvent.OpenFailed -> {
+                            ready = false
+                            localFailure = event.reason?.takeIf { it.isNotBlank() }
+                                ?: readerErrorFallback
+                        }
+                        ReaderBridgeEvent.Unsupported -> {
+                            ready = false
+                            localFailure = readerUnavailableFallback
+                        }
+                        ReaderBridgeEvent.RenderProcessGone -> {
+                            ready = false
+                            onRenderProcessGone(gen)
+                        }
+                    }
+                }
+                AndroidView(
+                    factory = { ctx ->
+                        val parked = ResidentReaderSlot.take(ctx, session.content.bookKey, pubSource, session.resumeProgress)
+                        if (parked != null) {
+                            reused = true
+                            parked.view.resumeFromPark(session.generation, bridgeListener)
+                            webViewRef = parked.view
+                            parked.view.post {
+                                if (webViewRef === parked.view) {
+                                    bridgeListener(session.generation, parked.ready)
+                                    bridgeListener(session.generation, parked.position)
+                                }
+                            }
+                            parked.view
+                        } else {
+                            PublicationWebView(
+                                context = ctx,
+                                sessionGeneration = session.generation,
+                                title = session.title,
+                                source = pubSource,
+                                remoteStore = remoteStore,
+                                loadThemeResource = loadThemeResource,
+                                initialProgress = session.resumeProgress,
+                                initialAppearance = appearance,
+                                resolveReplacementRules = session.resolveReplacementRules,
+                                initialThemeSource = effectiveThemeSource,
+                                systemDark = systemDark,
+                                serverSearchEnabled = !session.offlineMode,
+                                initialSearchHistory = searchHistory,
+                                onEvent = bridgeListener,
+                            ).also { webViewRef = it }
+                        }
                     },
                     modifier = Modifier.fillMaxSize(),
                     onReset = null,
                     onRelease = { wv ->
                         if (webViewRef === wv) webViewRef = null
-                        wv.cancelPendingNetworkRequests()
-                        wv.stopLoading()
-                        wv.destroy()
+                        val park = exitParkIntent
+                        exitParkIntent = null
+                        if (park != null && park.view === wv) {
+                            ResidentReaderSlot.park(park)
+                        } else {
+                            wv.cancelPendingNetworkRequests()
+                            wv.stopLoading()
+                            wv.destroy()
+                        }
                     },
                 )
             }
@@ -1674,7 +1776,7 @@ fun ReaderScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        BookdockSecondaryButton(onClick = onClose) {
+                        BookdockSecondaryButton(onClick = ::requestExit) {
                             Text(
                                 text = stringResource(R.string.action_close),
                                 fontSize = 14.5.sp,
@@ -1785,14 +1887,14 @@ fun ReaderScreen(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
-                            .clickable(enabled = !timerLocked, role = Role.Button, onClick = onClose)
+                            .clickable(enabled = pendingManualTime == null, role = Role.Button, onClick = ::requestExit)
                             .semantics { contentDescription = closeLabel },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
                             contentDescription = null,
-                            tint = if (timerLocked) colors.inkTertiary.copy(alpha = 0.45f) else colors.ink,
+                            tint = colors.ink,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -2779,9 +2881,14 @@ fun ReaderScreen(
             mode = ArchiveTimeFormMode.ManualConfirm(
                 session = pendingSession,
                 onSave = { adjusted ->
-                    onCommitManualReadingTime(session.content, adjusted, pendingSession)
+                    onCommitManualReadingTime(session.content, adjusted, pendingSession).onSuccess {
+                        timerPrefs.removeManualDraft(pendingSession.id)
+                        manualTimer = null
+                    }
                 },
                 onDiscard = {
+                    timerPrefs.removeManualDraft(pendingSession.id)
+                    manualTimer = null
                     pendingManualTime = null
                 },
             ),

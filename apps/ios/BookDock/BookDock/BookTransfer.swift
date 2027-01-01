@@ -78,7 +78,7 @@ final class BookTransfer {
         let requestID = previous?.requestID ?? UUID().uuidString
         // Loading device records settles expired drafts before capturing the transfer digest.
         let records = try DeviceReadingRecords(content: book.content).load()
-        if previous == nil && records.automaticDraft != nil { throw TransferError.automaticReadingPending }
+        if previous == nil && (records.automaticDraft != nil || records.manualDraft != nil) { throw TransferError.automaticReadingPending }
         let payload = try transferPayload(book, records: records, requestID: requestID, account: account)
         let ideaImages = records.marks.filter { $0.type == .note }.map { $0.images ?? [] }
         guard ideaImages.allSatisfy({ $0.count <= NativeDomain.limits.transferImagesPerNote }), ideaImages.reduce(0, { $0 + $1.count }) <= NativeDomain.limits.transferImages else {
@@ -87,7 +87,7 @@ final class BookTransfer {
         let fileHash = try await Task.detached { try Self.fileHash(source) }.value
         let digest = try Self.digest(payload, source: fileHash, cover: hasCover ? Self.fileHash(cover) : nil)
         var entry = previous ?? Pending(requestID: requestID, digest: digest)
-        if entry.digest != digest || records.automaticDraft != nil || !removeDeviceCopy {
+        if entry.digest != digest || records.automaticDraft != nil || records.manualDraft != nil || !removeDeviceCopy {
             // Either submission may win a retry with edited data, so never purge its local copy.
             entry.preserveDeviceCopy = true
         }
@@ -119,7 +119,7 @@ final class BookTransfer {
         let latest = try DeviceLibrary.book(id)
         let latestCover = FileManager.default.fileExists(atPath: cover.path) ? try Self.fileHash(cover) : nil
         let latestRecords = try DeviceReadingRecords(content: latest.content).load()
-        let unchanged = try latestRecords.automaticDraft == nil &&
+        let unchanged = try latestRecords.automaticDraft == nil && latestRecords.manualDraft == nil &&
             (Self.digest(transferPayload(latest, records: latestRecords, requestID: requestID, account: account),
                              source: Self.fileHash(source), cover: latestCover) == digest)
         var removed = false

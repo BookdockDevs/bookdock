@@ -381,7 +381,7 @@ internal fun ArchiveTimeFormSheet(
                         onDismiss()
                     }
                 },
-                trailingText = stringResource(if (saving) R.string.loading else R.string.action_save),
+                trailingText = stringResource(R.string.action_save),
                 trailingEnabled = canSave,
                 onTrailingClick = ::submit,
             )

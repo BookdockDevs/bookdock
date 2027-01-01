@@ -223,6 +223,7 @@ struct ReaderToolbarSettingsView: View {
 }
 
 struct ReaderMoreSettingsView: View {
+    @State private var manualGrace = ManualReadingDraft.graceMinutes
     @State private var automaticTimingEnabled: Bool
     @State private var chromePrefs: ReaderChromePreferences
     private let persists: Bool
@@ -257,6 +258,17 @@ struct ReaderMoreSettingsView: View {
                         onAutomaticTimingChanged(enabled)
                     }
                 ))
+                Picker(bookDockText("手动计时宽限期"), selection: $manualGrace) {
+                    ForEach(ManualReadingDraft.choices, id: \.self) { minutes in
+                        Text(bookDockText("\(minutes) 分钟")).tag(minutes)
+                    }
+                }
+                .pickerStyle(.menu)
+                .onChange(of: manualGrace) { _, value in
+                    if persists { UserDefaults.standard.set(value, forKey: ManualReadingDraft.graceKey) }
+                }
+            } footer: {
+                Text(bookDockText("离开阅读器后暂停计时，宽限期内返回可继续，超时自动保存。主动暂停不受此限制。"))
             }
 
             Section {

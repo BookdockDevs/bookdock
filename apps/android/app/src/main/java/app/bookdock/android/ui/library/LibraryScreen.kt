@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package app.bookdock.android.ui.library
 
 import kotlinx.coroutines.flow.Flow
@@ -50,9 +52,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -588,7 +590,7 @@ fun LibraryScreen(
     val canOrganizePersonal = !state.viewingTrash && state.activeLibrary == null
     val topBarHazeState = rememberHazeState()
     val pullToRefreshState = rememberPullToRefreshState()
-    val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusTopPadding = app.bookdock.android.ui.stableStatusTopPadding()
     val contentUnderBar by remember(gridState) {
         derivedStateOf { gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0 }
     }
@@ -653,8 +655,7 @@ fun LibraryScreen(
                     .nestedScroll(headerNestedScrollConnection),
             ) {
                 when {
-                    !state.catalogInitialized ||
-                        ((if (state.viewingTrash) state.loadingTrash && !state.trashResolved else (state.loadingCatalog && !state.hasCatalogSnapshot) || state.serverSearchLoading) && visibleBooks.isEmpty()) -> {
+                    state.awaitingLibraryContent(visibleBooks.isNotEmpty()) -> {
                         Box(modifier = Modifier.fillMaxSize().padding(top = headerHeightDp)) {
                             when (effectiveViewMode) {
                                 LibraryViewMode.LIST -> BookdockSkeleton(SkeletonLayout.BOOKS)
@@ -702,7 +703,7 @@ fun LibraryScreen(
                         }
                     }
                     effectiveViewMode == LibraryViewMode.GALLERY -> {
-                        val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                        val navBottomPadding = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
                         androidx.compose.runtime.key(state.connectedAccount?.scopeKey, state.activeLibrary?.id) {
                             LibraryGalleryView(
                                 books = visibleBooks,
@@ -744,7 +745,7 @@ fun LibraryScreen(
                     }
                     effectiveViewMode == LibraryViewMode.LIST -> {
                         val isEditorial = state.libraryListDensity == LibraryListDensity.EDITORIAL && !state.viewingTrash
-                        val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                        val navBottomPadding = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
                         LazyColumn(
                             state = listState,
                             contentPadding = PaddingValues(
@@ -829,7 +830,7 @@ fun LibraryScreen(
                         } else {
                             if (isThreeFour) 18.dp else 20.dp
                         }
-                        val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                        val navBottomPadding = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
                         LazyVerticalGrid(
                             columns = columns,
                             state = gridState,

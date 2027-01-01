@@ -117,6 +117,17 @@ final class RemoteReadingStore: ObservableObject {
         var operations: [Operation] = []
         var lastReadAt: Int?
         var automaticDraft: AutomaticReadingDraft?
+        var manualDraft: ManualReadingDraft?
+        var nextTimerExpiry: Int? { [automaticDraft?.expiresAt, manualDraft?.expiresAt].compactMap { $0 }.min() }
+
+        @MainActor mutating func settleManualDraft() {
+            guard let draft = manualDraft else { return }
+            let time = draft.time
+            if time.durationSeconds > 0, let revision = time.revisionId, !operations.contains(where: { $0.id == time.id }) {
+                operations.append(Operation(id: time.id, revision: revision, change: .time(time, time.timezone ?? TimeZone.current.identifier)))
+            }
+            manualDraft = nil
+        }
         var annotationDeletions: [String: AnnotationDeletion]?
         var observedRevision: String?
 
@@ -577,6 +588,21 @@ final class RemoteReadingStore: ObservableObject {
         return (base, pending)
     }
 
+    func manualDraft(for content: ReadingContent) throws -> ManualReadingDraft? {
+        var book = try state(bookID(for: content))
+        if let draft = book.manualDraft, draft.shouldSettle(revision: content.revisionID, now: AutomaticReadingTimer.now) {
+            book.settleManualDraft()
+            try save(book)
+        }
+        return book.manualDraft
+    }
+
+    func saveManualDraft(_ draft: ManualReadingDraft?, for content: ReadingContent) throws {
+        var book = try state(bookID(for: content))
+        book.manualDraft = draft
+        try save(book, notify: false)
+    }
+
     func automaticDraft(for content: ReadingContent) throws -> AutomaticReadingDraft? {
         var book = try state(bookID(for: content))
         if let draft = book.automaticDraft,
@@ -747,17 +773,22 @@ final class RemoteReadingStore: ObservableObject {
         var earliestExpiry: Int?
         var pendingIDs = Set<String>()
         for loaded in loadedStates {
-            if let expiry = loaded.automaticDraft?.expiresAt {
+            if let expiry = loaded.nextTimerExpiry {
                 if expiry <= AutomaticReadingTimer.now {
                     // Re-read the latest on-disk state on MainActor before settling so we never clobber concurrent writes.
                     var fresh = try state(loaded.bookID)
-                    if let freshExpiry = fresh.automaticDraft?.expiresAt {
-                        if freshExpiry <= AutomaticReadingTimer.now {
+                    let now = AutomaticReadingTimer.now
+                    if let freshExpiry = fresh.nextTimerExpiry, freshExpiry <= now {
+                        if let deadline = fresh.automaticDraft?.expiresAt, deadline <= now {
                             fresh.settleAutomaticDraft(deviceID: Self.timerDeviceID)
-                            try save(fresh)
-                        } else {
-                            earliestExpiry = min(earliestExpiry ?? .max, freshExpiry)
                         }
+                        if let deadline = fresh.manualDraft?.expiresAt, deadline <= now {
+                            fresh.settleManualDraft()
+                        }
+                        try save(fresh)
+                    }
+                    if let expiry = fresh.nextTimerExpiry {
+                        earliestExpiry = min(earliestExpiry ?? .max, expiry)
                     }
                     if fresh.operations.contains(where: { $0.rejection == nil }) {
                         pendingIDs.insert(fresh.bookID)
@@ -1083,7 +1114,7 @@ final class RemoteReadingStore: ObservableObject {
         } else {
             dirtyBookIDs?.remove(state.bookID)
         }
-        if let expiry = state.automaticDraft?.expiresAt {
+        if let expiry = state.nextTimerExpiry {
             nextDraftExpiry = min(nextDraftExpiry ?? .max, expiry)
         }
         if notify {

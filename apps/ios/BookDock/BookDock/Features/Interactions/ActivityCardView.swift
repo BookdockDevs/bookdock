@@ -394,14 +394,10 @@ private struct ActivityGroupSection: View {
 
             if expanded {
                 if loading && children.isEmpty {
-                    HStack {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text(bookDockText("正在加载…"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel(bookDockText("正在加载"))
+                        .padding(.vertical, 4)
                 } else if let errorMessage, children.isEmpty {
                     HStack(spacing: 8) {
                         Text(errorMessage)

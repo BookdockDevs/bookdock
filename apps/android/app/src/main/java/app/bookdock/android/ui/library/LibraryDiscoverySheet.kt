@@ -3,7 +3,8 @@ package app.bookdock.android.ui.library
 import app.bookdock.android.data.server.ServerException
 import app.bookdock.android.ui.loadFailureMessage
 import androidx.compose.ui.platform.LocalContext
-import app.bookdock.android.ui.components.BookdockDelayedLoading
+import app.bookdock.android.ui.components.BookdockSkeleton
+import app.bookdock.android.ui.components.SkeletonLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -400,22 +401,7 @@ fun LibraryDiscoverySheet(
                     BookdockGroupedCard {
                         when {
                             loading && !loaded -> {
-                                BookdockDelayedLoading {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        Text(
-                                            text = stringResource(R.string.loading),
-                                            fontSize = 14.sp,
-                                            color = colors.inkSecondary,
-                                        )
-                                    }
-                                }
+                                BookdockSkeleton(SkeletonLayout.DIRECTORY)
                             }
                             loadError != null && libraries.isEmpty() -> {
                                 Column(

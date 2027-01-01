@@ -659,7 +659,6 @@
     <string name="book_edit_metadata">Edit Info</string>
     <string name="book_metadata_saved">Book info saved</string>
     <string name="metadata_edit_title">Edit Book Info</string>
-    <string name="metadata_saving">Saving…</string>
     <string name="metadata_section_version">Version</string>
     <string name="metadata_section_basic">Basic Info</string>
     <string name="metadata_section_taxonomy">Category &amp; Tags</string>
@@ -915,6 +914,12 @@
     <string name="archive_current_month">This Month</string>
     <string name="archive_current_year">This Year</string>
     <string name="reader_more_settings_title">More Settings</string>
+    <string name="reader_manual_grace">Manual timer grace period</string>
+    <string name="reader_manual_grace_hint">Leaving the reader suspends the timer. Return within this period to resume or the record is saved automatically. Explicit pauses never expire.</string>
+    <string name="reader_grace_1">1 minute</string>
+    <string name="reader_grace_5">5 minutes</string>
+    <string name="reader_grace_10">10 minutes</string>
+    <string name="reader_grace_30">30 minutes</string>
     <string name="reader_auto_reading_timer">Automatic reading timer</string>
     <string name="archive_goals_save_failed">Couldn’t save reading goals</string>
     <string name="reader_single_hand_mode">One-handed mode</string>

@@ -661,6 +661,9 @@ extension ReadingScreen {
             return
         }
         guard ReadingTimerFocus.acquire(timerFocusID, manual: true, pause: {}) else { return }
+        manualSessionID = UUID().uuidString
+        manualFragments = []
+        manualSegmentStart = AutomaticReadingTimer.now
         manualStartAnchor = controls.position
         timerStart = Date()
         timerUptime = ProcessInfo.processInfo.systemUptime
@@ -668,9 +671,14 @@ extension ReadingScreen {
         timerIsPaused = false
         timeZone = .current
         timerClaimAt = AutomaticReadingTimer.now
-        renewTimerClaim(force: true)
+        renewTimerClaim(force: true, explicit: true)
+        checkpointManualTimer()
+        startManualActivity()
+    }
+
+    private func startManualActivity() {
         let identity = liveActivityBookIdentity
-        let startedAt = timerStart ?? Date()
+        let startedAt = Date().addingTimeInterval(-currentManualElapsedSeconds())
         ReadingLiveActivityController.shared.startManual(
             bookTitle: publication.title,
             bookAuthor: publication.author,
@@ -686,15 +694,21 @@ extension ReadingScreen {
         let nowUptime = ProcessInfo.processInfo.systemUptime
         if timerIsPaused {
             timerIsPaused = false
+            manualSegmentStart = max(AutomaticReadingTimer.now, manualFragments.last?.endedAt ?? 0)
             timerUptime = nowUptime
             timerStart = Date().addingTimeInterval(-timerAccumulatedSeconds)
+            timerClaimAt = AutomaticReadingTimer.now
+            renewTimerClaim(force: true, explicit: true)
+            if !ReadingLiveActivityController.shared.isActive { startManualActivity() }
         } else {
-            if let uptime = timerUptime {
-                timerAccumulatedSeconds = min(86_400, timerAccumulatedSeconds + max(0, nowUptime - uptime))
-            }
+            let elapsed = currentManualElapsedSeconds()
+            manualFragments = measuredManualFragments(elapsed)
+            timerAccumulatedSeconds = elapsed
             timerIsPaused = true
             timerUptime = nil
+            releaseTimerClaim()
         }
+        checkpointManualTimer()
         ReadingLiveActivityController.shared.updateManual(
             accumulatedSeconds: Int(timerAccumulatedSeconds),
             isPaused: timerIsPaused,
@@ -702,27 +716,119 @@ extension ReadingScreen {
         )
     }
 
-    func stopTimer() {
-        guard let started = timerStart else { return }
-        let seconds = Int(currentManualElapsedSeconds())
+    private func measuredManualFragments(_ elapsed: TimeInterval) -> [ReadingTimeFragment] {
+        let delta = Int(elapsed * 1000) - Int(timerAccumulatedSeconds * 1000)
+        guard delta > 0 else { return manualFragments }
+        return manualFragments + [ReadingTimeFragment(startedAt: manualSegmentStart, endedAt: manualSegmentStart + delta)]
+    }
+
+    private func manualDraft(suspending: Bool) -> ManualReadingDraft? {
+        guard timerStart != nil else { return nil }
+        let elapsed = currentManualElapsedSeconds()
+        let seconds = Int(elapsed)
+        let fragments = measuredManualFragments(elapsed)
+        let start = fragments.first?.startedAt ?? manualSegmentStart
+        let from = manualStartAnchor
+        let to = controls.position
+        let ordered = from?.fraction.flatMap { low in to?.fraction.map { low <= $0 } } ?? false
+        let time = ReaderTime(id: manualSessionID, startedAt: start, endedAt: fragments.last?.endedAt ?? start,
+            durationSeconds: seconds, date: ReaderTime.dateString(start, in: timeZone), timezone: timeZone.identifier,
+            source: "manual", revisionId: publication.content.revisionID, fragments: fragments,
+            startCfi: ordered ? from?.cfi : nil, endCfi: ordered ? to?.cfi : nil,
+            startFraction: ordered ? from?.fraction : nil, endFraction: ordered ? to?.fraction : nil)
+        return ManualReadingDraft(owner: suspending || timerIsPaused ? nil : ManualReadingDraft.processID,
+            deadline: timerIsPaused ? nil : AutomaticReadingTimer.now + ManualReadingDraft.graceMinutes * 60_000,
+            elapsed: elapsed, startAnchor: from, time: time)
+    }
+
+    @discardableResult
+    private func persistManualDraft(_ draft: ManualReadingDraft?) -> Bool {
+        do {
+            if isRemote {
+                guard let remoteStore else { throw ServerError.status(401) }
+                try remoteStore.saveManualDraft(draft, for: publication.content)
+            } else {
+                records = try deviceRecords.apply(.manualDraft(draft))
+            }
+            return true
+        } catch {
+            showToast(BookDockServer.userFacingMessage(for: error), style: .error)
+            return false
+        }
+    }
+
+    func checkpointManualTimer() {
+        if let draft = manualDraft(suspending: false) { persistManualDraft(draft) }
+    }
+
+    func restoreManualTimer() {
+        guard timerStart == nil, scenePhase == .active else { return }
+        do {
+            let saved: ManualReadingDraft?
+            if isRemote {
+                saved = try remoteStore?.manualDraft(for: publication.content)
+            } else {
+                saved = try deviceRecords.load().manualDraft
+            }
+            guard let saved, let start = saved.time.startedAt,
+                  ReadingTimerFocus.acquire(timerFocusID, manual: true, pause: {}) else { return }
+            manualSessionID = saved.time.id
+            manualFragments = saved.time.fragments ?? []
+            manualSegmentStart = max(AutomaticReadingTimer.now, manualFragments.last?.endedAt ?? 0)
+            manualStartAnchor = saved.startAnchor
+            timeZone = saved.time.timezone.flatMap { TimeZone(identifier: $0) } ?? .current
+            timerAccumulatedSeconds = saved.elapsed
+            timerIsPaused = saved.paused
+            timerStart = Date(timeIntervalSince1970: Double(start) / 1000)
+            guard !timerIsPaused else { return }
+            timerStart = Date().addingTimeInterval(-saved.elapsed)
+            timerUptime = ProcessInfo.processInfo.systemUptime
+            timerClaimAt = AutomaticReadingTimer.now
+            // Cancel expiry before a background scan can settle a resumed session.
+            persistManualDraft(ManualReadingDraft(owner: ManualReadingDraft.processID,
+                deadline: AutomaticReadingTimer.now + ManualReadingDraft.graceMinutes * 60_000,
+                elapsed: saved.elapsed, startAnchor: saved.startAnchor, time: saved.time))
+            renewTimerClaim(force: true)
+            startManualActivity()
+        } catch {
+            showToast(BookDockServer.userFacingMessage(for: error), style: .error)
+        }
+    }
+
+    func suspendManualTimer() {
+        guard !timerIsPaused, let draft = manualDraft(suspending: true) else { return }
+        if persistManualDraft(draft) {
+            resetManualClock()
+        } else {
+            toggleManualTimerPause()
+        }
+    }
+
+    private func resetManualClock() {
         timerStart = nil
+        manualFragments = []
         timerUptime = nil
         timerAccumulatedSeconds = 0
         timerIsPaused = false
+        manualStartAnchor = nil
         ReadingTimerFocus.release(timerFocusID)
         releaseTimerClaim()
         ReadingLiveActivityController.shared.endAllImmediately()
-        let from = manualStartAnchor
-        manualStartAnchor = nil
-        guard seconds > 0 else { return }
-        let start = Int(started.timeIntervalSince1970 * 1_000)
-        let to = controls.position
-        let ordered = from?.fraction.flatMap { low in to?.fraction.map { low <= $0 } } ?? false
-        pendingTime = ReaderTime(id: UUID().uuidString, startedAt: start, endedAt: start + seconds * 1_000,
-            durationSeconds: seconds, date: ReaderTime.dateString(start, in: timeZone), timezone: timeZone.identifier,
-            source: "manual", revisionId: publication.content.revisionID,
-            startCfi: ordered ? from?.cfi : nil, endCfi: ordered ? to?.cfi : nil,
-            startFraction: ordered ? from?.fraction : nil, endFraction: ordered ? to?.fraction : nil)
+    }
+
+    func clearManualTimer() {
+        if persistManualDraft(nil) { resetManualClock() }
+    }
+
+    func stopTimer() {
+        guard timerStart != nil else { return }
+        if !timerIsPaused { toggleManualTimerPause() }
+        ReadingLiveActivityController.shared.endAllImmediately()
+        guard let time = manualDraft(suspending: false)?.time, time.durationSeconds > 0 else {
+            clearManualTimer()
+            return
+        }
+        pendingTime = time
     }
 
     func saveTime(_ time: ReaderTime) {
@@ -730,6 +836,7 @@ extension ReadingScreen {
         let finish = finishAfterSavingTime
         run {
             try await commitManualTime(time, original: original)
+            clearManualTimer()
             pendingTime = nil
             finishAfterSavingTime = false
             if finish { try await markReadingFinished() }
@@ -775,6 +882,7 @@ extension ReadingScreen {
     }
 
     func close() {
+        suspendManualTimer()
         pauseAutomatic()
         releaseTimerClaim()
         ReadingLiveActivityController.shared.endAllImmediately()
@@ -867,7 +975,7 @@ extension ReadingScreen {
         }
     }
 
-    func renewTimerClaim(force: Bool = false) {
+    func renewTimerClaim(force: Bool = false, explicit: Bool = false) {
         guard isRemote, let server, let activityAt = timerClaimAt, timerStart != nil || automaticTimer.isRunning else { return }
         let now = AutomaticReadingTimer.now
         guard force || now - lastClaimRequestAt >= 10_000 else { return }
@@ -878,12 +986,15 @@ extension ReadingScreen {
         let deviceID = RemoteReadingStore.timerDeviceID
         Task { @MainActor in
             do {
-                let granted = try await server.claimReadingTimer(deviceID: deviceID, activityAt: activityAt, manual: manual)
+                let granted = try await server.claimReadingTimer(deviceID: deviceID, activityAt: activityAt, manual: manual, explicit: explicit)
                 guard generation == leaseGeneration else {
                     if granted && timerClaimAt == nil { try? await server.releaseReadingTimer(deviceID: deviceID, activityAt: activityAt) }
                     return
                 }
-                if !granted && !manual { pauseAutomatic() }
+                if !granted {
+                    if manual && !timerIsPaused { toggleManualTimerPause() }
+                    else if !manual { pauseAutomatic() }
+                }
             } catch let error as ServerError where !manual && generation == leaseGeneration && [401, 403].contains(error.httpStatus ?? 0) {
                 pauseAutomatic()
             } catch {}

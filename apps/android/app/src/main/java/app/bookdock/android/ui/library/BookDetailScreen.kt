@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -483,7 +482,7 @@ fun BookDetailScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(scrollState)
-                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = app.bookdock.android.ui.stableStatusTopPadding())
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(top = 48.dp, bottom = 36.dp),
                 contentAlignment = Alignment.TopCenter,
@@ -1240,7 +1239,7 @@ fun BookDetailScreen(
                         Modifier
                     },
                 )
-                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = app.bookdock.android.ui.stableStatusTopPadding())
                 .onGloballyPositioned { coords ->
                     viewportTop = coords.positionInRoot().y + coords.size.height
                 },

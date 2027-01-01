@@ -4,6 +4,10 @@ All notable changes to Bookdock are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Android and iOS now follow the Web reader’s manual timer behavior. Leaving the reader suspends timing for a configurable grace period, and closing the save dialog keeps the timer paused for later. The iOS Live Activity can still keep timing in the background.
+
 ### Fixed
 
 - The Web reader keeps your view steady when synced progress points to text already on screen or arrives after you have continued reading.

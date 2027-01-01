@@ -54,7 +54,7 @@ extension AppModel {
                                          records: entry.records, undatedSeconds: entry.durationSeconds))
         }
         deviceArchiveEntries = entries
-        deviceTimerExpiry = records.compactMap { $0.automaticDraft?.expiresAt }.min()
+        deviceTimerExpiry = records.compactMap { $0.nextTimerExpiry }.min()
         let today = Self.today
         let local = try DeviceReadingStatistics.summary(statisticsBooks, today: today)
         readingSummary = try deviceCatalog.mergeReadingSummary(remote: serverReadingSummary, device: local)

@@ -238,7 +238,7 @@ internal fun BookArchiveDataSection(
             }
             BookdockMenuDivider()
             BookdockDialogAction(
-                text = stringResource(if (submitting) R.string.loading else R.string.action_save),
+                text = stringResource(R.string.action_save),
                 enabled = !submitting && runCatching { LocalDate.parse(dateText.trim()) }.isSuccess,
                 emphasized = true,
                 onClick = {
@@ -277,7 +277,7 @@ internal fun BookArchiveDataSection(
             message = err,
         ) {
             BookdockDialogAction(
-                text = stringResource(if (busy) R.string.loading else R.string.action_delete),
+                text = stringResource(R.string.action_delete),
                 destructive = true,
                 enabled = !busy,
                 onClick = {
@@ -304,7 +304,7 @@ internal fun BookArchiveDataSection(
             message = err,
         ) {
             BookdockDialogAction(
-                text = stringResource(if (busy) R.string.loading else R.string.action_delete),
+                text = stringResource(R.string.action_delete),
                 destructive = true,
                 enabled = !busy,
                 onClick = {

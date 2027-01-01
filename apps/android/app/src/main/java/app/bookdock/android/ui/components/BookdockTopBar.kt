@@ -14,11 +14,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -146,7 +144,7 @@ fun BookdockCollapsingTopBar(
         modifier = modifier
             .fillMaxWidth()
             .then(frostModifier)
-            .windowInsetsPadding(WindowInsets.statusBars),
+            .padding(top = app.bookdock.android.ui.stableStatusTopPadding()),
     ) {
         Box(
             modifier = Modifier

@@ -24,6 +24,29 @@ enum ReadingTimerFocus {
     }
 }
 
+struct ManualReadingDraft: Codable {
+    static let graceKey = "manualTimerGraceMinutes"
+    static let choices = [1, 5, 10, 30]
+    static var graceMinutes: Int {
+        let value = UserDefaults.standard.integer(forKey: graceKey)
+        return choices.contains(value) ? value : 5
+    }
+
+    // Only the live process owns a running clock. After a crash use the last measured checkpoint.
+    static let processID = UUID()
+    let owner: UUID?
+    let deadline: Int?
+    let elapsed: TimeInterval
+    let startAnchor: ReaderAnchor?
+    let time: ReaderTime
+
+    var expiresAt: Int? { owner == Self.processID ? nil : deadline }
+    var paused: Bool { deadline == nil }
+    func shouldSettle(revision: String, now: Int) -> Bool {
+        time.revisionId != revision || (expiresAt.map { $0 <= now } ?? false)
+    }
+}
+
 struct ReadingTimeFragment: Codable, Equatable {
     let startedAt: Int
     let endedAt: Int

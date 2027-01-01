@@ -1,7 +1,12 @@
 package app.bookdock.android.reader
 
+import app.bookdock.android.model.ReadingContent
 import app.bookdock.android.model.ReadingSession
+import app.bookdock.android.model.ReadingTimeFragment
+import app.bookdock.android.model.decodeFragmentsJson
 import app.bookdock.android.model.epochMillisToIsoDate
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
@@ -42,7 +47,9 @@ data class ManualReadingTimerState(
     val startAnchor: ManualTimerAnchor? = null,
     val revisionId: String? = null,
     val bookId: String,
-    val claimActivityAt: Long = startedAtMs,
+    val id: String = UUID.randomUUID().toString(),
+    val segmentStartMs: Long = startedAtMs,
+    val fragments: List<ReadingTimeFragment> = emptyList(),
 ) {
     val accumulatedSeconds: Int
         get() = (accumulatedMs / 1000L).toInt()
@@ -62,7 +69,7 @@ data class ManualReadingTimerState(
             copy(
                 isPaused = false,
                 startUptimeMs = nowUptimeMs,
-                startedAtMs = nowWallMs - accumulatedMs,
+                segmentStartMs = max(nowWallMs, fragments.lastOrNull()?.endedAt ?: startedAtMs),
             )
         } else {
             val nextAccumulated = elapsedMs(nowUptimeMs)
@@ -70,8 +77,14 @@ data class ManualReadingTimerState(
                 isPaused = true,
                 startUptimeMs = null,
                 accumulatedMs = nextAccumulated,
+                fragments = measuredFragments(nextAccumulated),
             )
         }
+    }
+
+    private fun measuredFragments(totalMs: Long): List<ReadingTimeFragment> {
+        val delta = totalMs - accumulatedMs
+        return if (delta <= 0L) fragments else fragments + ReadingTimeFragment(segmentStartMs, segmentStartMs + delta)
     }
 
     fun clearStartAnchor(): ManualReadingTimerState =
@@ -84,11 +97,12 @@ data class ManualReadingTimerState(
     fun finish(
         nowUptimeMs: Long,
         endAnchor: ManualTimerAnchor?,
-        sessionId: String = UUID.randomUUID().toString(),
+        sessionId: String = id,
     ): ReadingSession? {
         val seconds = elapsedSeconds(nowUptimeMs)
         if (seconds <= 0) return null
-        val start = startedAtMs
+        val measured = measuredFragments(elapsedMs(nowUptimeMs))
+        val start = measured.firstOrNull()?.startedAt ?: startedAtMs
         val fromFraction = startAnchor?.fraction?.takeIf { it.isFinite() }
         val toFraction = endAnchor?.fraction?.takeIf { it.isFinite() }
         val ordered = fromFraction != null && toFraction != null && fromFraction <= toFraction
@@ -98,7 +112,8 @@ data class ManualReadingTimerState(
             source = "manual",
             date = epochMillisToIsoDate(start, timeZone),
             startedAt = start,
-            endedAt = start + seconds * 1000L,
+            endedAt = measured.lastOrNull()?.endedAt ?: (start + seconds * 1000L),
+            fragments = measured,
             durationSeconds = seconds,
             timezone = timeZone.id,
             revisionId = revisionId,
@@ -122,5 +137,69 @@ data class ManualReadingTimerState(
                 candidate.timezone == original.timezone &&
                 candidate.startFraction == original.startFraction &&
                 candidate.endFraction == original.endFraction
+    }
+}
+
+/** A missing deadline means explicit pause. Never persist a boot-relative clock. */
+data class ManualTimerDraft(
+    val key: String,
+    val userId: String?,
+    val scopeKey: String?,
+    val timer: ManualReadingTimerState,
+    val end: ManualTimerAnchor,
+    val expiresAt: Long?,
+) {
+    fun restore(now: Long, uptime: Long): ManualReadingTimerState? = when {
+        expiresAt == null -> timer
+        now >= expiresAt -> null
+        else -> timer.togglePause(uptime, now)
+    }
+
+    fun toJson() = JSONObject().apply {
+        put("key", key)
+        put("user", userId)
+        put("scope", scopeKey)
+        put("id", timer.id)
+        put("book", timer.bookId)
+        put("revision", timer.revisionId)
+        put("start", timer.startedAtMs)
+        put("elapsed", timer.accumulatedMs)
+        put("fragments", JSONArray().apply { timer.fragments.forEach { put(it.toJson()) } })
+        put("zone", timer.timeZone.id)
+        put("from", timer.startAnchor?.fraction)
+        put("fromCfi", timer.startAnchor?.cfi)
+        put("to", end.fraction)
+        put("toCfi", end.cfi)
+        put("expires", expiresAt)
+    }
+
+    companion object {
+        fun capture(
+            content: ReadingContent, timer: ManualReadingTimerState, end: ManualTimerAnchor,
+            now: Long, uptime: Long, graceMinutes: Int,
+        ): ManualTimerDraft {
+            val account = (content as? ReadingContent.Server)?.account
+            return ManualTimerDraft(
+                content.bookKey, account?.userId, account?.scopeKey,
+                if (timer.isPaused) timer else timer.togglePause(uptime, now), end,
+                if (timer.isPaused) null else now + graceMinutes * 60_000L,
+            )
+        }
+
+        fun fromJson(json: JSONObject): ManualTimerDraft = with(json) {
+            fun optional(key: String) = if (isNull(key)) null else getString(key)
+            fun anchor(key: String) = ManualTimerAnchor(optional(key + "Cfi"), optDouble(key).takeIf { it.isFinite() })
+            ManualTimerDraft(
+                getString("key"), optional("user"), optional("scope"),
+                ManualReadingTimerState(
+                    startedAtMs = getLong("start"), startUptimeMs = null,
+                    accumulatedMs = getLong("elapsed"), isPaused = true,
+                    fragments = decodeFragmentsJson(getJSONArray("fragments").toString()),
+                    timeZone = ZoneId.of(getString("zone")), startAnchor = anchor("from"),
+                    revisionId = getString("revision"), bookId = getString("book"), id = getString("id"),
+                ),
+                anchor("to"), if (isNull("expires")) null else getLong("expires"),
+            )
+        }
     }
 }

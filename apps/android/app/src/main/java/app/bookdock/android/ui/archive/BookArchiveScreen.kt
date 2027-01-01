@@ -9,12 +9,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -190,7 +188,7 @@ internal fun BookArchiveScreen(
             .nestedScroll(headerScroll)
             .fillMaxSize()
             .background(colors.groupedCanvas)
-            .windowInsetsPadding(WindowInsets.statusBars),
+            .padding(top = app.bookdock.android.ui.stableStatusTopPadding()),
     ) {
         Box(
             modifier = Modifier
@@ -489,7 +487,7 @@ internal fun BookArchiveScreen(
             message = err ?: stringResource(msgRes),
         ) {
             BookdockDialogAction(
-                text = stringResource(if (busy) R.string.loading else when (scopeValue) {
+                text = stringResource(when (scopeValue) {
                     "time" -> R.string.archive_delete_time
                     "notes" -> R.string.archive_delete_notes
                     else -> R.string.archive_delete_all

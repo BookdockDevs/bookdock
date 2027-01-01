@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.ui.theme.BookdockTheme
 
-internal enum class SkeletonLayout { BOOKS, GALLERY, PROFILE, ACTIVITY, REVIEW, DISCUSSION, NOTES, READER_DATA, METRICS, METRIC_GRID, CHART }
+internal enum class SkeletonLayout { DIRECTORY, BOOKS, GALLERY, PROFILE, ACTIVITY, REVIEW, DISCUSSION, NOTES, READER_DATA, METRICS, METRIC_GRID, CHART }
 
 @Composable
 internal fun BookdockSkeleton(layout: SkeletonLayout, modifier: Modifier = Modifier) {
@@ -36,6 +36,18 @@ internal fun BookdockSkeleton(layout: SkeletonLayout, modifier: Modifier = Modif
             verticalArrangement = Arrangement.spacedBy(if (cards) 12.dp else 16.dp),
         ) {
             when (layout) {
+                SkeletonLayout.DIRECTORY -> {
+                    repeat(3) { index ->
+                        Row(
+                            Modifier.fillMaxWidth().height(32.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            block(Modifier.size(18.dp), round = true)
+                            block(Modifier.fillMaxWidth(if (index == 1) .55f else .35f).height(14.dp))
+                        }
+                    }
+                }
                 SkeletonLayout.READER_DATA -> {
                     Row(
                         Modifier.fillMaxWidth().background(colors.surface, BookdockShapeTokens.card).padding(16.dp),

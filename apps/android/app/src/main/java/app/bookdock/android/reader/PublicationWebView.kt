@@ -8,6 +8,8 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
@@ -235,9 +237,9 @@ sealed interface ReaderBridgeEvent {
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
 class PublicationWebView(
     context: Context,
-    private val sessionGeneration: Long,
+    sessionGeneration: Long,
     private val title: String,
-    private val source: PublicationSource,
+    internal val source: PublicationSource,
     private val remoteStore: RemoteReadingStore?,
     private val loadThemeResource: suspend (String, String, Boolean) -> PublicationEntryBytes?,
     private val initialProgress: ReadingProgress?,
@@ -248,8 +250,13 @@ class PublicationWebView(
     @Volatile
     private var serverSearchEnabled: Boolean = false,
     private val initialSearchHistory: List<String> = emptyList(),
-    private val onEvent: (Long, ReaderBridgeEvent) -> Unit,
+    onEvent: (Long, ReaderBridgeEvent) -> Unit,
 ) : WebView(context) {
+
+    // Mutable so a parked instance can serve a new reader session (ResidentReaderSlot):
+    // the generation guards stale bridge events, the listener rewires to the new screen.
+    @Volatile private var activeGeneration = sessionGeneration
+    @Volatile private var eventListener: ((Long, ReaderBridgeEvent) -> Unit)? = onEvent
 
     private var documentStarted = false
     private var publicationInsets = Insets.NONE
@@ -314,6 +321,7 @@ class PublicationWebView(
     private val publicationRequests = SupervisorJob()
     private val entryRequests = ConcurrentHashMap<Long, Job>()
     private var activeSearchJob: Job? = null
+    private val createdAtElapsed = SystemClock.elapsedRealtime()
     @Volatile
     private var activeSearchGeneration: Int = 0
 
@@ -381,6 +389,8 @@ class PublicationWebView(
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                // A parked instance must not survive its renderer; drop it before emitting.
+                ResidentReaderSlot.releaseIfMatches(this@PublicationWebView)
                 emit(ReaderBridgeEvent.RenderProcessGone)
                 return true
             }
@@ -429,6 +439,7 @@ class PublicationWebView(
                         waiter.complete(data.optBoolean("ok", false))
                     }
                     "start" -> {
+                        Log.i(TAG, "start received gen=$activeGeneration +${SystemClock.elapsedRealtime() - createdAtElapsed}ms since view creation")
                         ViewCompat.getRootWindowInsets(this@PublicationWebView)?.let(::updatePublicationInsets)
                         reply.postMessage(buildStartPayload().toString())
                         documentStarted = true
@@ -457,7 +468,25 @@ class PublicationWebView(
                     "release-publication-entry" -> {
                         entryRequests.remove(data.optLong("requestId"))?.cancel()
                     }
+                    "boot-timing" -> {
+                        val stages = data.optJSONArray("stages")?.let { arr ->
+                            buildList {
+                                for (i in 0 until arr.length()) {
+                                    val stage = arr.optJSONArray(i) ?: continue
+                                    add("${stage.optString(0)}=${stage.optLong(1, -1L)}ms")
+                                }
+                            }
+                        }.orEmpty()
+                        Log.i(
+                            TAG,
+                            "boot timing gen=$activeGeneration total=${data.optLong("total", -1L)}ms " +
+                                "sinceViewCreation=${SystemClock.elapsedRealtime() - createdAtElapsed}ms stages=[${
+                                    stages.joinToString(" ")
+                                }]",
+                        )
+                    }
                     "ready" -> {
+                        Log.i(TAG, "ready gen=$activeGeneration +${SystemClock.elapsedRealtime() - createdAtElapsed}ms since view creation")
                         val arr = data.optJSONArray("chapters")
                         val chapters = buildList {
                             if (arr != null) {
@@ -780,8 +809,12 @@ class PublicationWebView(
     }
 
     private fun emit(event: ReaderBridgeEvent) {
+        val generation = activeGeneration
+        val listener = eventListener ?: return
         post {
-            if (publicationRequests.isActive) onEvent(sessionGeneration, event)
+            if (publicationRequests.isActive && listener === eventListener && generation == activeGeneration) {
+                listener(generation, event)
+            }
         }
     }
 
@@ -984,6 +1017,25 @@ class PublicationWebView(
         activeSearchJob = null
         publicationRequests.cancel()
         entryRequests.clear()
+    }
+
+    // Keep the publication scope alive for reuse, but detach the previous screen.
+    internal fun prepareForPark() {
+        activeSearchJob?.cancel()
+        activeSearchJob = null
+        entryRequests.values.forEach { it.cancel() }
+        entryRequests.clear()
+        eventListener = null
+        evaluateJavascript("window.bookdockReader?.park?.()", null)
+        onPause()
+    }
+
+    /** Reattaches a parked view to a new reader session without reloading the page. */
+    internal fun resumeFromPark(generation: Long, listener: (Long, ReaderBridgeEvent) -> Unit) {
+        activeGeneration = generation
+        eventListener = listener
+        onResume()
+        setPrefetchActive(true)
     }
 
     fun turn(direction: PageDirection) {
@@ -1339,9 +1391,10 @@ class PublicationWebView(
         return buf
     }
 
-    private companion object {
-        const val HOST = "appassets.androidplatform.net"
-        const val ORIGIN = "https://$HOST"
+    internal companion object {
+        private const val TAG = "BookdockReader"
+        internal const val HOST = "appassets.androidplatform.net"
+        internal const val ORIGIN = "https://$HOST"
         val ORIGIN_URI = ORIGIN.toUri()
 
         fun parseManifestEntryPaths(manifestJson: String): List<String> = try {

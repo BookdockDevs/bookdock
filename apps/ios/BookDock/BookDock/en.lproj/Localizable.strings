@@ -1533,7 +1533,6 @@
 "暂无相关动态" = "No matching activity";
 "书库动态将在这里展示" = "Library activity will appear here";
 "当前筛选条件下还没有动态。" = "Try another filter";
-"正在加载…" = "Loading…";
 "展开本次操作（%lld 项）" = "Expand this operation (%lld items)";
 "%lld 项" = "%lld items";
 "%@ 等" = "%@ and others";
@@ -1866,6 +1865,8 @@
 "第一项显示在右上角，其余收进更多菜单。" = "The first action stays in the top-right bar; the rest move into the More menu.";
 "计时运行中仍会显示。" = "Still shown while a timer is running.";
 "至少保留一项。" = "Keep at least one action.";
+"手动计时宽限期" = "Manual timer grace period";
+"离开阅读器后暂停计时，宽限期内返回可继续，超时自动保存。主动暂停不受此限制。" = "Leaving the reader suspends the timer. Return within this period to resume or the record is saved automatically. Explicit pauses never expire.";
 "更多设置" = "More Settings";
 "开始日期" = "Started";
 "每千字耗时" = "Per 1k Words";

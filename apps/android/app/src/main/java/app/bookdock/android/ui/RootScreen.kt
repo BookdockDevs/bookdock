@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package app.bookdock.android.ui
 
 import kotlinx.coroutines.CoroutineScope
@@ -25,11 +27,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -245,6 +247,7 @@ fun RootScreen(
     viewModel: AppViewModel,
     appLanguage: AppLanguage,
     onSetAppLanguage: (AppLanguage) -> Unit,
+    onLibraryFrame: (Boolean) -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
     var selectedTab by rememberSaveable { mutableStateOf(RootTab.LIBRARY) }
@@ -269,7 +272,7 @@ fun RootScreen(
     val archiveDispatcher = rememberNavigationEventDispatcherOwner(enabled = selectedTab == RootTab.ARCHIVE)
     val settingsDispatcher = rememberNavigationEventDispatcherOwner(enabled = selectedTab == RootTab.SETTINGS)
     val focusManager = LocalFocusManager.current
-    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBarBottom = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
     var librarySelectingBooks by remember { mutableStateOf(false) }
     BackHandler(
         enabled = currentRoute == ROUTE_TABS && selectedTab != RootTab.LIBRARY && state.activeReader == null,
@@ -334,6 +337,14 @@ fun RootScreen(
     }
 
     val visibleBooks = rememberVisibleBooks(state)
+    val libraryReady = libraryActive && state.activeReader == null &&
+        !state.awaitingLibraryContent(visibleBooks.isNotEmpty())
+    LaunchedEffect(libraryReady, visibleBooks.isNotEmpty()) {
+        if (libraryReady) {
+            androidx.compose.runtime.withFrameNanos { }
+            onLibraryFrame(visibleBooks.isNotEmpty())
+        }
+    }
     val recentCandidate = remember(visibleBooks, state.connectedAccount, state.activeLibrary, state.sourceFilter, state.viewingTrash) {
         state.recentWarmupCandidate(visibleBooks)
     }
@@ -2094,7 +2105,7 @@ internal fun BookdockBottomBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars)
+                .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
                 .height(50.dp)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,

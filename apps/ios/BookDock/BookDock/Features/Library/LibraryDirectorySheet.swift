@@ -122,7 +122,16 @@ struct LibraryDirectorySheet: View {
 
                 if directoryLoading {
                     Section {
-                        ProgressView(bookDockText("正在加载…"))
+                        VStack(alignment: .leading, spacing: 26) {
+                            ForEach(0..<3, id: \.self) { index in
+                                HStack(spacing: 12) {
+                                    SkeletonBlock(width: 18, height: 18, cornerRadius: 9)
+                                    SkeletonBlock(width: index == 1 ? 144 : 96, height: 14, cornerRadius: 4)
+                                }
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(bookDockText("正在加载"))
                     }
                 } else if let directoryError {
                     Section {

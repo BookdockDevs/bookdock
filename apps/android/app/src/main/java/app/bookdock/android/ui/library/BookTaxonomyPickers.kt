@@ -32,7 +32,6 @@ import androidx.compose.material.icons.outlined.Label
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -66,6 +65,8 @@ import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockShapeTokens
+import app.bookdock.android.ui.components.BookdockSkeleton
+import app.bookdock.android.ui.components.SkeletonLayout
 import app.bookdock.android.ui.theme.BookdockTheme
 
 internal const val TAXONOMY_MAX_NAME_LENGTH = 100
@@ -340,25 +341,7 @@ internal fun BookCategoryDraftPickerPage(
             }
 
             if (loading) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.inkSecondary,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.loading),
-                        fontSize = 13.5.sp,
-                        color = colors.inkSecondary,
-                    )
-                }
+                BookdockSkeleton(SkeletonLayout.DIRECTORY)
             } else if (!errorMessage.isNullOrBlank()) {
                 BookdockGroupedCard {
                     Row(
@@ -828,25 +811,7 @@ internal fun BookTagDraftPickerPage(
             }
 
             if (loading) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.inkSecondary,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.loading),
-                        fontSize = 13.5.sp,
-                        color = colors.inkSecondary,
-                    )
-                }
+                BookdockSkeleton(SkeletonLayout.DIRECTORY)
             } else if (!errorMessage.isNullOrBlank()) {
                 BookdockGroupedCard {
                     Row(

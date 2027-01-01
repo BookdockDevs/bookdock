@@ -157,6 +157,9 @@ struct ReadingScreen: View {
     @State var queuedPopoverAction: PopoverFollowUp?
     @State var remoteIdeas: [ReaderIdea] = []
     @State var queuedDraft: MarkDraft?
+    @State var manualSessionID = UUID().uuidString
+    @State var manualFragments: [ReadingTimeFragment] = []
+    @State var manualSegmentStart = 0
     @State var timerStart: Date?
     @State var timerUptime: TimeInterval?
     @State var timerAccumulatedSeconds: TimeInterval = 0
@@ -864,6 +867,7 @@ struct ReadingScreen: View {
         .task(id: endOfBookStateKey) { syncEndOfBookState() }
         .onAppear {
             readerVisible = true
+            restoreManualTimer()
             ReaderOrientationLock.setPortraitLocked(chromePrefs.portraitLock)
             controls.command("setPrefetchActive", scenePhase == .active)
             ReaderAI.shared.setLocalBookToolExecutor(for: publication.content) { [weak controls] name, arguments, readingScope in
@@ -877,6 +881,7 @@ struct ReadingScreen: View {
         .onDisappear {
             syncedPositionTask?.cancel()
             if let server, isRemote { remoteStore?.scheduleProgressFlush(using: server, immediately: true) }
+            suspendManualTimer()
             readerVisible = false
             ReaderAI.shared.setLocalBookToolExecutor(for: publication.content, nil)
             controls.speech.stop()
@@ -895,11 +900,12 @@ struct ReadingScreen: View {
                 stopTimer()
             }
         }
-        .task(id: automaticTimingEnabled || isRemote) {
-            guard automaticTimingEnabled || isRemote else { return }
+        .task(id: automaticTimingEnabled || isRemote || timerStart != nil) {
+            guard automaticTimingEnabled || isRemote || timerStart != nil else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(5)) } catch { break }
                 updateAutomaticTimer()
+                if timerStart != nil && !timerIsPaused { checkpointManualTimer() }
                 renewTimerClaim()
             }
         }
@@ -1083,8 +1089,11 @@ struct ReadingScreen: View {
             if phase == .background, let server, isRemote {
                 remoteStore?.scheduleProgressFlush(using: server, immediately: true)
             }
-            if phase != .active, timerStart != nil, !ReadingLiveActivityController.shared.isActive {
-                stopTimer()
+            if phase == .active, readerVisible {
+                restoreManualTimer()
+            } else if phase != .active, timerStart != nil {
+                if ReadingLiveActivityController.shared.isActive { checkpointManualTimer() }
+                else { suspendManualTimer() }
             }
         }
         .task(id: initialized && scenePhase == .active ? readingConnectionGeneration : nil) {
@@ -1341,6 +1350,7 @@ struct ReadingScreen: View {
                         saveTime(adjusted)
                     },
                     onDiscard: {
+                        clearManualTimer()
                         pendingTime = nil
                         finishAfterSavingTime = false
                     }
@@ -1404,7 +1414,7 @@ struct ReadingScreen: View {
             ReaderTopBar(
                 busy: busy,
                 timerRunning: timerStart != nil,
-                timerLocked: timerStart != nil || pendingTime != nil,
+                timerLocked: pendingTime != nil,
                 canBookmark: controls.ready && controls.bookmarkState?.canToggle == true,
                 bookmarkActive: bookmarkActive,
                 autoReadingStatus: controls.autoReadingState?.status ?? .idle,

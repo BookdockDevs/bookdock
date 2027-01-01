@@ -1420,6 +1420,9 @@ function publishAppearance(layout, resolved) {
 }
 
 async function startReading(init) {
+  const bootStart = performance.now()
+  const bootStages = []
+  const markBootStage = name => bootStages.push([name, Math.round(performance.now() - bootStart)])
   try {
     bookFormat = init.format || 'epub'
     if (init.labels) labels = { ...labels, ...init.labels }
@@ -1448,7 +1451,15 @@ async function startReading(init) {
     }, { hideMarginalsAtEnd: false, allowSingleLineAtPageBreak: true })
 
     appearanceController.warmOpeningFont(resolvedAppearance.layout.fontFamily)
+    // The host resolves rules from disk while the publication opens; start the round trip
+    // first so both proceed in parallel. The await below still freezes the rules before
+    // Foliate loads any chapter or transforms the TOC.
+    const openingRules = init.resolveReplacementRules ? new Promise(resolve => {
+      receiveOpeningRules = resolve
+      send('resolve-replacement-rules')
+    }) : null
     const book = await openPublicationSource(init)
+    markBootStage('publication-open')
     activeBook = book
     isFixedLayout = book.rendition?.layout === 'pre-paginated'
     if (!isFixedLayout && typeof createEpubChapterMetrics === 'function') {
@@ -1458,22 +1469,21 @@ async function startReading(init) {
         // Fallback to per-section word counting inside reader-appearance.js.
       }
     }
-    // The host can resolve this from disk even if the network refresh is still running.
-    // Freeze the rules before Foliate loads any chapter or transforms the TOC.
-    const replacements = init.resolveReplacementRules ? await new Promise(resolve => {
-      receiveOpeningRules = resolve
-      send('resolve-replacement-rules')
-    }) : []
+    const replacements = openingRules ? await openingRules : []
+    markBootStage('replacement-rules')
     window.publicationInput.replacements = Array.isArray(replacements) ? replacements : []
     await attachBookTransforms(book, { cleanReading, chineseConversion, replacements })
+    markBootStage('markup-transforms')
 
     await view.open(book)
+    markBootStage('view-open')
 
     const applied = await appearanceController.apply(
       { source: themeSource, systemDark: Boolean(init.systemDark), reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches },
       false,
     )
     if (applied?.layout) publishAppearance(applied.layout, resolvedAppearance)
+    markBootStage('appearance')
     updateReaderPrefetch()
 
     for (const name of ['wheel', 'touchstart', 'touchmove', 'touchend', 'touchcancel']) {
@@ -1728,6 +1738,7 @@ async function startReading(init) {
     } else {
       await view.init({ showTextStart: true })
     }
+    markBootStage('first-page-render')
 
     if (!view.lastLocation?.cfi || view.getBoundingClientRect().height === 0) {
       throw new Error('No readable page')
@@ -1740,6 +1751,7 @@ async function startReading(init) {
     ready = true
     updateReaderPrefetch()
     void appearanceController?.refresh?.()?.catch?.(() => {})
+    send('boot-timing', { stages: bootStages, total: Math.round(performance.now() - bootStart) })
     send('ready', {
       chapters,
       fixedLayout: isFixedLayout,
@@ -1867,6 +1879,16 @@ globalThis.bookdockReader = {
   search: (query, generation) => runSearch(query, generation),
   clearSearch: generation => clearSearchState(generation, true),
   setSearchHighlightsVisible,
+  // Called when the host parks this page for same-book residency: stop everything that
+  // consumes timers or state, but keep the book, position and annotations alive.
+  park() {
+    this.setPrefetchActive(false)
+    void autoReading?.stop()
+    if (speechActive) stopSpeech(false)
+    clearSearchState(searchGeneration + 1, true)
+    this.clearSelection()
+    closeFootnoteOverlay()
+  },
   setServerSearchEnabled(enabled) {
     if (window.publicationInput) window.publicationInput.serverSearch = Boolean(enabled)
   },

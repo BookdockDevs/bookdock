@@ -22,6 +22,7 @@ import app.bookdock.android.model.ReaderThemePalette
 import app.bookdock.android.model.ReaderThemeSource
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ThemeMode
+import app.bookdock.android.reader.ManualTimerDraft
 import org.json.JSONObject
 
 /**
@@ -508,6 +509,31 @@ class DevicePreferences(context: Context) {
     }
 
     // Device-local runtime state (checkpoints & retry queue), separate from SQLite domain tables.
+    var manualGraceMinutes: Int
+        get() = prefs.getInt("manualGraceMinutes", 5).takeIf { it in listOf(1, 5, 10, 30) } ?: 5
+        set(value) = prefs.edit { putInt("manualGraceMinutes", value) }
+
+    fun manualDrafts(): List<ManualTimerDraft> = prefs.getStringSet("manualTimerIds", emptySet()).orEmpty().mapNotNull { id ->
+        val raw = prefs.getString("manualTimer.$id", null) ?: return@mapNotNull null
+        // Preserve unreadable entries without blocking recovery of other books.
+        runCatching { ManualTimerDraft.fromJson(JSONObject(raw)) }.getOrNull()
+    }
+
+    fun saveManualDraft(draft: ManualTimerDraft) {
+        val id = draft.timer.id
+        prefs.edit {
+            putStringSet("manualTimerIds", prefs.getStringSet("manualTimerIds", emptySet()).orEmpty() + id)
+            putString("manualTimer.$id", draft.toJson().toString())
+        }
+    }
+
+    fun removeManualDraft(id: String) {
+        prefs.edit {
+            putStringSet("manualTimerIds", prefs.getStringSet("manualTimerIds", emptySet()).orEmpty() - id)
+            remove("manualTimer.$id")
+        }
+    }
+
     fun loadTimerDraftsJson(): String? = prefs.getString(KEY_TIMER_DRAFTS_JSON, null)
 
     fun saveTimerDraftsJson(raw: String?) {

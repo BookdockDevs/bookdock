@@ -854,12 +854,12 @@ extension BookDockServer {
         }
     }
 
-    func claimReadingTimer(deviceID: String, activityAt: Int, manual: Bool) async throws -> Bool {
+    func claimReadingTimer(deviceID: String, activityAt: Int, manual: Bool, explicit: Bool = false) async throws -> Bool {
         guard let accountID else { throw ServerError.status(401) }
         struct Claim: Decodable { let granted: Bool }
         let claim: Claim = try await readingMutation("POST", ["reading-records", "claim"], [
             "expectedUserId": accountID, "deviceId": deviceID, "activityAt": activityAt,
-            "mode": manual ? "manual" : "auto", "explicit": manual
+            "mode": manual ? "manual" : "auto", "explicit": explicit
         ])
         return claim.granted
     }

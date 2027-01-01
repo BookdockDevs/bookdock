@@ -657,7 +657,6 @@
     <string name="book_edit_metadata">编辑信息</string>
     <string name="book_metadata_saved">已保存书籍信息</string>
     <string name="metadata_edit_title">编辑书籍信息</string>
-    <string name="metadata_saving">保存中…</string>
     <string name="metadata_section_version">版本</string>
     <string name="metadata_section_basic">基础信息</string>
     <string name="metadata_section_taxonomy">分类与标签</string>
@@ -912,6 +911,12 @@
     <string name="archive_current_month">本月</string>
     <string name="archive_current_year">今年</string>
     <string name="reader_more_settings_title">更多设置</string>
+    <string name="reader_manual_grace">手动计时宽限期</string>
+    <string name="reader_manual_grace_hint">离开阅读器后暂停计时，宽限期内返回可继续，超时自动保存。主动暂停不受此限制。</string>
+    <string name="reader_grace_1">1 分钟</string>
+    <string name="reader_grace_5">5 分钟</string>
+    <string name="reader_grace_10">10 分钟</string>
+    <string name="reader_grace_30">30 分钟</string>
     <string name="reader_auto_reading_timer">自动阅读计时</string>
     <string name="archive_goals_save_failed">保存阅读目标失败</string>
     <string name="reader_single_hand_mode">单手模式</string>

@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -92,6 +93,9 @@ internal fun ReaderMoreSettingsSubpage(
     onBack: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
+    val context = LocalContext.current
+    val prefs = remember(context) { app.bookdock.android.data.device.DevicePreferences(context) }
+    var grace by remember { mutableStateOf(prefs.manualGraceMinutes) }
     SubpageScaffold(
         title = stringResource(R.string.reader_more_settings_title),
         onBack = onBack,
@@ -102,7 +106,26 @@ internal fun ReaderMoreSettingsSubpage(
                 checked = automaticTimerEnabled,
                 onCheckedChange = onAutomaticTimerChange,
             )
+            BookdockInsetDivider(startIndent = 14.dp)
+            ChoiceSettingRow(
+                title = stringResource(R.string.reader_manual_grace),
+                options = listOf(
+                    "1" to R.string.reader_grace_1, "5" to R.string.reader_grace_5,
+                    "10" to R.string.reader_grace_10, "30" to R.string.reader_grace_30,
+                ),
+                selectedKey = grace.toString(),
+                onSelect = {
+                    grace = it.toInt()
+                    prefs.manualGraceMinutes = grace
+                },
+            )
         }
+        Text(
+            text = stringResource(R.string.reader_manual_grace_hint),
+            fontSize = 12.sp,
+            color = colors.inkSecondary,
+            modifier = Modifier.padding(horizontal = 10.dp),
+        )
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             BookdockGroupedCard(shape = BookdockShapeTokens.card) {
                 ToggleSettingRow(

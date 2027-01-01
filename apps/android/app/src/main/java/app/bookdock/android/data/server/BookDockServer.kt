@@ -3776,12 +3776,13 @@ class BookDockServer internal constructor(
         deviceId: String,
         activityAt: Long,
         manual: Boolean = false,
+        explicit: Boolean = false,
     ): Boolean =
         withContext(Dispatchers.IO) {
             val body = JSONObject().put("expectedUserId", userId).put("deviceId", deviceId)
                 .put("activityAt", activityAt)
                 .put("mode", if (manual) "manual" else "auto")
-                .put("explicit", manual)
+                .put("explicit", explicit)
             val data = postJson(apiUrl("reading-records", "claim"), body.toString()).optJSONObject("data")
             data?.opt("granted") as? Boolean ?: throw ServerException.InvalidResponse()
         }
