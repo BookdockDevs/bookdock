@@ -19,6 +19,12 @@ function getTagFilterValue(tag: TagItem): string {
 interface OverflowTagListProps {
   tags: TagItem[]
   maxVisible?: number
+  /**
+   * When provided by a layout measurer (e.g. DetailChipRow), render exactly
+   * this many tags inline and fold the rest into `+n`, bypassing the fixed
+   * `maxVisible` heuristic.
+   */
+  exactVisibleCount?: number
   onTagClick?: (tag: string) => void
   prefix?: string
   size?: 'sm' | 'md'
@@ -27,6 +33,7 @@ interface OverflowTagListProps {
 export default function OverflowTagList({
   tags,
   maxVisible = 4,
+  exactVisibleCount,
   onTagClick,
   prefix = '#',
   size = 'md',
@@ -37,10 +44,15 @@ export default function OverflowTagList({
 
   if (!tags?.length) return null
 
+  const hasExactCount = exactVisibleCount !== undefined
   // If tags are within threshold (e.g. <= 5 when maxVisible is 4),
   // showing 5 tags is better than 4 tags + "+1" (which takes identical space).
-  const isOverflow = tags.length > maxVisible + 1
-  const visibleTags = isOverflow ? tags.slice(0, maxVisible) : tags
+  const isOverflow = hasExactCount
+    ? exactVisibleCount < tags.length
+    : tags.length > maxVisible + 1
+  const visibleTags = isOverflow
+    ? tags.slice(0, hasExactCount ? Math.max(0, exactVisibleCount) : maxVisible)
+    : tags
   const overflowCount = tags.length - visibleTags.length
 
   const chipHeightClass = size === 'sm' ? 'min-h-[24px]' : 'min-h-7'
@@ -77,7 +89,7 @@ export default function OverflowTagList({
             aria-label={`${_('library.allTags')} (${tags.length})`}
             title={`${_('library.allTags')} (${tags.length})`}
             onClick={(e) => menu.toggleFromButton(e, 'below')}
-            className={`inline-flex ${chipHeightClass} items-center justify-center gap-0.5 rounded-md ${chipPadClass} text-xs font-medium transition-colors select-none ${
+            className={`inline-flex ${chipHeightClass} shrink-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-md ${chipPadClass} text-xs font-medium transition-colors select-none ${
               menu.open
                 ? 'bg-stone-200 text-stone-900 dark:bg-stone-700 dark:text-stone-100'
                 : 'bg-stone-100/90 text-stone-600 hover:bg-stone-200/90 hover:text-stone-900 dark:bg-stone-800/90 dark:text-stone-300 dark:hover:bg-stone-700 dark:hover:text-stone-100'

@@ -390,6 +390,12 @@ struct BookDetailView: View {
         if let isbn = meta.isbn, !isbn.isEmpty {
             rows.append(InfoRow(id: "isbn", label: "ISBN", value: isbn, copyable: true))
         }
+        if !isSharedBook, let source = resolvedServerDetail?.book.source ?? book.serverBook?.source {
+            let unavailable = resolvedServerDetail?.book.sourceUnavailable ?? book.serverBook?.sourceUnavailable ?? false
+            let libraryName = source.libraryName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let value = (!unavailable && !libraryName.isEmpty) ? libraryName : bookDockText("来源已不可用")
+            rows.append(InfoRow(id: "sourceLibrary", label: bookDockText("来源书库"), value: value, copyable: false))
+        }
         if let createdAt = book.createdAt {
             rows.append(InfoRow(id: "createdAt", label: bookDockText("添加时间"), value: formatISODate(createdAt), copyable: false))
         }

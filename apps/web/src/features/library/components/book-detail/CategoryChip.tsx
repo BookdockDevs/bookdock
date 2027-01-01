@@ -54,8 +54,10 @@ export default function CategoryChip({ libraryId, categories: choices, categoryP
     <>
       <FilterChip
         buttonRef={anchorRef}
-        icon={<TaxonomyIcon kind="category" size={13} className="text-stone-400" />}
+        icon={<TaxonomyIcon kind="category" size={13} className="shrink-0 text-stone-400" />}
         label={label}
+        title={label}
+        maxWidthClass="max-w-[11rem]"
         onClick={onFilter}
         onContextMenu={canEdit ? (event) => {
           event.preventDefault()

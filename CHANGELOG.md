@@ -12,6 +12,7 @@ All notable changes to Bookdock are documented here.
 - The Web book detail view reuses loaded details for 60 seconds, matching the mobile apps.
 - The Web reader now prepares a book while you pause on its detail page or hover a card, and keeps that prepared opening reusable for 20 seconds.
 - Revalidating an already open Web reader now reads only book metadata and progress, instead of reloading the full publication state on focus or reconnect.
+- Moved the source library out of the Web book detail header into the metadata grid (clickable to open the shared library and refreshed when a library is renamed), and added it to the More Info section on iOS and Android. On wide screens, the Web book detail header keeps status, category, and tag chips on a single line with overflowing tags folded into `+n`.
 
 ### Fixed
 
@@ -21,6 +22,7 @@ All notable changes to Bookdock are documented here.
 - Book reviews now accept titles up to 200 characters and bodies up to 100,000 characters, matching the editor limits instead of rejecting longer input at the server.
 - The Web app now loads the latest app shell on a normal page load or refresh after an update, instead of serving the previous build from the offline service worker cache; hashed assets remain cached for offline use.
 - Downloading or copying a book cover now fetches the current image instead of a browser-cached earlier cover after the artwork changes, and unversioned cover requests revalidate instead of caching immutable responses.
+- Web metadata lookup now lets you apply a result that only adds tags or fills an empty category without updating the cover, and no longer overwrites an existing category unless "Replace existing" is selected, matching iOS and Android.
 
 ## [0.8.20] - 2026-12-27
 
@@ -1790,6 +1792,7 @@ All notable changes to Bookdock are documented here.
 - Web 书籍详情页现在会在 60 秒内复用已加载的详情，与移动端一致。
 - Web 阅读器会在你停留于书籍详情页或悬浮书籍卡片时预先准备开书请求，并在 20 秒内复用这次结果。
 - 已打开 Web 阅读器的重校验现在只读取书籍元数据和阅读进度，不再在切回窗口或重连时重新加载整套出版物数据。
+- 将收藏书籍的「来源书库」从 Web 详情顶部标签行移至底部信息区（点击可跳转对应书库，共享书库改名后自动同步），并在 iOS 和 Android 详情的「更多信息」中同步展示；Web 详情宽屏下的状态、分类与标签行现在保持单行，超出标签自动收进 `+n`。
 
 #### 修复
 
@@ -1799,6 +1802,7 @@ All notable changes to Bookdock are documented here.
 - 书评现在支持最长 200 字符的标题和 100,000 字符的正文，与编辑器上限一致，不再因旧上限在服务端拒绝较长内容。
 - Web 发版后普通打开页面或刷新现在会加载最新的前端壳，不再从离线 Service Worker 缓存返回旧构建；带哈希的静态资源仍保留离线缓存。
 - 修改封面后，下载或复制封面现在会获取当前图片，不再拿到浏览器缓存的旧封面；未带版本参数的封面请求改为重新验证，不再按永久缓存返回。
+- Web 元数据刮削现在支持仅新增标签或补全空分类时直接点击「应用」，无需更新封面；未勾选「替换已有信息」时也不再覆盖已有分类，与 iOS、Android 行为一致。
 
 ### [0.8.20] - 2026-12-27
 

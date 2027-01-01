@@ -645,6 +645,8 @@ data class AppUiState(
                     base.readStatus ?: detail.readStatus
                 },
                 source = detail.source ?: base.source,
+                sourceLibraryName = if (detail.source != null) detail.sourceLibraryName else base.sourceLibraryName,
+                sourceUnavailable = detail.sourceUnavailable || base.sourceUnavailable,
                 readable = detail.readable,
                 descriptionOverridden = detail.descriptionOverridden,
                 rawBookmetaJson = detail.rawBookmetaJson ?: base.rawBookmetaJson,

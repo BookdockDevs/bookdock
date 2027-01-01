@@ -365,6 +365,8 @@
     <string name="detail_metric_size">Size</string>
     <string name="detail_info_publisher">Publisher</string>
     <string name="detail_info_isbn">ISBN</string>
+    <string name="detail_info_source_library">Source Library</string>
+    <string name="detail_info_source_unavailable">Source no longer available</string>
     <string name="detail_info_added_at">Date Added</string>
     <string name="detail_info_filename">Original File</string>
     <string name="library_directory">Collection</string>

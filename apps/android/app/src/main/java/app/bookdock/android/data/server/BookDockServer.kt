@@ -4208,6 +4208,8 @@ class BookDockServer internal constructor(
                     else -> null
                 },
                 source = obj.optJSONObject("source")?.stringOrNull("libraryBookVersionId"),
+                sourceLibraryName = obj.optJSONObject("source")?.stringOrNull("libraryName"),
+                sourceUnavailable = obj.optBoolean("sourceUnavailable", false),
                 descriptionOverridden = obj.has("descriptionOverride") && !obj.isNull("descriptionOverride"),
                 rawBookmetaJson = bookmeta?.toString(),
             )

@@ -267,6 +267,8 @@
 "名称" = "Name";
 "书籍数量" = "Book count";
 "添加时间" = "Date added";
+"来源书库" = "Source library";
+"来源已不可用" = "Source no longer available";
 "更新时间" = "Date updated";
 "今日 %@ · 累计 %@" = "Today %@ · Total %@";
 "返回个人书库" = "Back to personal library";

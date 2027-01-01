@@ -648,7 +648,7 @@ export default function BookDetailDialog({ book, work: workContext = null, readO
                       type="button"
                       onClick={() => setDraft((prev) => (prev ? { ...prev, description: '' } : prev))}
                       disabled={saving}
-                      className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-normal text-amber-700 transition-colors hover:bg-amber-100 disabled:opacity-60 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
+                      className="text-[11px] font-normal text-stone-500 transition-colors hover:text-stone-900 hover:underline disabled:opacity-60 dark:text-stone-400 dark:hover:text-stone-200"
                     >
                       {_('library.descriptionOverrideRestore')}
                     </button>
@@ -685,6 +685,8 @@ export default function BookDetailDialog({ book, work: workContext = null, readO
                   draft={draft}
                   limited={false}
                   hasCover={Boolean(pendingCoverFile || displayBook.coverKey || displayBook.format === 'epub')}
+                  currentCategory={categoryPath}
+                  currentTags={tagSel}
                   initialProvider={metadataLookup.provider}
                   autoSearch={metadataLookup.autoSearch}
                   onClose={() => setMetadataLookup({ open: false })}

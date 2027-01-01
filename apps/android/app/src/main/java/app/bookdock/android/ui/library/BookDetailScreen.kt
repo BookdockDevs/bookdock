@@ -431,6 +431,15 @@ fun BookDetailScreen(
         if (isbn != null) {
             add(DetailInfoRow(stringResource(R.string.detail_info_isbn), isbn, copyable = true))
         }
+        if (item is LibraryBookItem.Server && !isSharedBook && (item.book.ideaLibraryId != null || item.book.source != null)) {
+            val sourceName = item.book.sourceLibraryName?.takeIf { it.isNotBlank() }
+            val sourceValue = if (sourceName != null && !item.book.sourceUnavailable) {
+                sourceName
+            } else {
+                stringResource(R.string.detail_info_source_unavailable)
+            }
+            add(DetailInfoRow(stringResource(R.string.detail_info_source_library), sourceValue))
+        }
         if (item.addedAtMs > 0L) {
             val formattedDate = remember(item.addedAtMs) {
                 SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(item.addedAtMs))

@@ -29,6 +29,7 @@
 - Editing a review now saves image additions and removals from the editor without reloading the review first, and reviews accept titles up to 200 characters and bodies up to 100,000 characters.
 - Book covers in the profile reading card now use a soft shadow.
 - Qidian metadata lookup now fills tags from reader tags and uses larger 600px cover images.
+- Collected books from shared libraries now show their source library in the More Info section of book details.
 
 ### 中文
 
@@ -57,6 +58,7 @@
 - 编辑书评时现在会按编辑器中的增删直接保存图片引用，无需先重新加载原书评；书评支持最长 200 字符的标题和 100,000 字符的正文。
 - 档案个人页阅读卡片中的书籍封面改用柔和阴影。
 - 起点元数据查询现在会从读者标签填充标签，并使用更清晰的 600px 封面。
+- 从共享书库收藏的书籍现在会在书籍详情的「更多信息」中显示来源书库。
 
 ## [1.0.0]
 

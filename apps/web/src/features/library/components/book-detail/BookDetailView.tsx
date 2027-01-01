@@ -25,6 +25,7 @@ import BookCover from '../BookCover'
 import BookShareIconPaths from '../BookShareIconPaths'
 import CategoryChip from './CategoryChip'
 import DetailActions, { type DetailAction } from './DetailActions'
+import DetailChipRow from './DetailChipRow'
 import DetailCoverEditor from './DetailCoverEditor'
 import DetailHeader from './DetailHeader'
 import DescriptionSection from './DescriptionSection'
@@ -34,7 +35,6 @@ import { buildMetaRows } from './meta-rows'
 import MetadataFieldDialog from './MetadataFieldDialog'
 import type { EditableMetadataField } from './metadata-field'
 import type { MoreActionsMenuItem } from './MoreActionsMenu'
-import OverflowTagList from './OverflowTagList'
 import RatingBadge from './RatingBadge'
 import ReadStatusChip from './ReadStatusChip'
 import ReadingProgress from './ReadingProgress'
@@ -270,6 +270,8 @@ export default function BookDetailView({
       format: displayBook.format,
       size: displayBook.size,
       wordCount: detail?.meta?.wordCount,
+      source: displayBook.source,
+      sourceUnavailable: displayBook.sourceUnavailable ?? book.sourceUnavailable,
       createdAt: displayBook.createdAt,
       updatedAt: displayBook.updatedAt,
       fileName: detail?.meta?.fileName,
@@ -277,6 +279,10 @@ export default function BookDetailView({
     {
       t: _,
       onFilterSeries: (series) => goToFilter({ series }),
+      onOpenSourceLibrary: (libraryId) => {
+        onClose()
+        void navigate({ to: '/', search: { libraryId } })
+      },
       onEdit: metadataEdit,
     },
   )
@@ -376,41 +382,25 @@ export default function BookDetailView({
         onEditTitle={metadataEdit('title', _('library.sortBy.title'))}
         onEditAuthors={metadataEdit('authors', _('library.sortBy.author'))}
         chips={(
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            <ReadStatusChip book={displayBook} readOnly={readOnly} onFilter={() => goToFilter({ status: displayBook.readStatus })} />
-            {displayBook.source && (
-              // 7.7: where a collected card came from. A deleted source keeps
-              // its id, so the chip degrades to "unavailable" instead of
-              // pretending the book was uploaded here.
-              <span
-                className="inline-flex min-h-7 items-center gap-1.5 rounded-md border border-stone-200/80 bg-stone-50/80 px-2 py-0.5 text-xs font-medium text-stone-600 dark:border-stone-700/80 dark:bg-stone-800/80 dark:text-stone-300"
-                title={displayBook.source.libraryName ? _('library.fromLibrary', { name: displayBook.source.libraryName }) : _('library.sourceUnavailable')}
-              >
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-stone-400 dark:text-stone-500" aria-hidden="true">
-                  <rect x="3" y="3" width="7" height="18" rx="1" />
-                  <rect x="14" y="3" width="7" height="18" rx="1" />
-                </svg>
-                <span className="truncate max-w-[12rem]">
-                  {displayBook.source.libraryName || _('library.sourceUnavailable')}
-                </span>
-              </span>
+          <DetailChipRow
+            leading={(
+              <>
+                <ReadStatusChip book={displayBook} readOnly={readOnly} onFilter={() => goToFilter({ status: displayBook.readStatus })} />
+                {displayBook.categoryPath !== undefined && (
+                  <CategoryChip
+                    libraryId={categoryLibraryId}
+                    categories={categoryChoices}
+                    categoryPath={displayBook.categoryPath}
+                    editable={!readOnly}
+                    onFilter={() => goToFilter({ category: displayBook.categoryPath ? classificationValueKey('category', displayBook.categoryPath) : 'none' })}
+                    onChange={(value) => void changeCategory(value.categoryPath)}
+                  />
+                )}
+              </>
             )}
-            {displayBook.categoryPath !== undefined && (
-              <CategoryChip
-                libraryId={categoryLibraryId}
-                categories={categoryChoices}
-                categoryPath={displayBook.categoryPath}
-                editable={!readOnly}
-                onFilter={() => goToFilter({ category: displayBook.categoryPath ? classificationValueKey('category', displayBook.categoryPath) : 'none' })}
-                onChange={(value) => void changeCategory(value.categoryPath)}
-              />
-            )}
-            <OverflowTagList
-              tags={memberTags}
-              maxVisible={4}
-              onTagClick={(tag) => goToFilter({ tag })}
-            />
-          </div>
+            tags={memberTags}
+            onTagClick={(tag) => goToFilter({ tag })}
+          />
         )}
         reading={<ReadingProgress progress={displayBook.progress} lastReadAt={displayBook.lastReadAt} />}
         actions={(

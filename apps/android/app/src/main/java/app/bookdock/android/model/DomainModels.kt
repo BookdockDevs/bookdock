@@ -163,6 +163,8 @@ data class ServerBook(
     val seriesIndex: Double? = null,
     val subjects: List<String> = emptyList(),
     val source: String? = null,
+    val sourceLibraryName: String? = null,
+    val sourceUnavailable: Boolean = false,
     val descriptionOverridden: Boolean = false,
     val rawBookmetaJson: String? = null,
 ) {

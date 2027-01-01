@@ -69,6 +69,8 @@ export function FilterChip({
   icon,
   prefix,
   muted = false,
+  title,
+  maxWidthClass,
   onClick,
   onContextMenu,
   buttonRef,
@@ -77,6 +79,8 @@ export function FilterChip({
   icon?: ReactNode
   prefix?: string
   muted?: boolean
+  title?: string
+  maxWidthClass?: string
   onClick: () => void
   /** A chip that can also be edited in place (the category chip). */
   onContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void
@@ -87,10 +91,11 @@ export function FilterChip({
     <button
       ref={buttonRef}
       type="button"
+      title={title}
       aria-label={label}
       onClick={onClick}
       onContextMenu={onContextMenu}
-      className={`inline-flex min-h-7 items-center gap-1.5 rounded-md px-2 py-0.5 text-xs transition-colors ${
+      className={`inline-flex min-h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-0.5 text-xs transition-colors ${
         muted
           ? 'border border-dashed border-stone-300 text-stone-400 hover:border-stone-400 hover:text-stone-600 dark:border-stone-600 dark:hover:border-stone-500 dark:hover:text-stone-300'
           : 'bg-stone-100/90 text-stone-600 hover:bg-stone-200/90 hover:text-stone-900 dark:bg-stone-800/90 dark:text-stone-300 dark:hover:bg-stone-700 dark:hover:text-stone-100'
@@ -98,7 +103,7 @@ export function FilterChip({
     >
       {icon}
       {prefix && <span aria-hidden="true" className="opacity-60 font-mono text-[11px]">{prefix}</span>}
-      <span>{label}</span>
+      <span className={maxWidthClass ? `truncate ${maxWidthClass}` : undefined}>{label}</span>
     </button>
   )
 }

@@ -628,9 +628,11 @@ class CatalogSync internal constructor(private val rootDir: File) {
                     if (book.ideaLibraryId != null) put("libraryId", book.ideaLibraryId)
                     val listingId = book.ideaListingId ?: book.source
                     if (listingId != null) put("libraryBookVersionId", listingId)
+                    if (book.sourceLibraryName != null) put("libraryName", book.sourceLibraryName)
                 },
             )
         }
+        if (book.sourceUnavailable) put("sourceUnavailable", true)
         if (book.libraryVersionLinkId != null) put("libraryVersionLinkId", book.libraryVersionLinkId)
         if (book.libraryBookId != null) put("libraryBookId", book.libraryBookId)
         if (book.defaultVersionLinkId != null) put("defaultVersionLinkId", book.defaultVersionLinkId)

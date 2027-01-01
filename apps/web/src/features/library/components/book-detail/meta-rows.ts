@@ -14,6 +14,8 @@ export interface MetaRowValues {
   format: string
   size: number | null
   wordCount?: number | null
+  source?: { libraryId: string; libraryName?: string | null } | null
+  sourceUnavailable?: boolean
   createdAt: number
   updatedAt: number
   fileName?: string | null
@@ -23,6 +25,8 @@ export interface MetaRowOptions {
   t: (key: string, variables?: Record<string, string | number>) => string
   /** Series rows turn into a filter for that series. */
   onFilterSeries?: (series: string) => void
+  /** Source library rows navigate to the shared library when still reachable. */
+  onOpenSourceLibrary?: (libraryId: string) => void
   /** Returns undefined for a field this caller may not edit. */
   onEdit?: (field: EditableMetadataField, label: string) => (() => void) | undefined
 }
@@ -36,8 +40,8 @@ const groupDigits = (value: number): string => new Intl.NumberFormat(i18n.langua
  * the two callbacks it can honour; a caller that cannot edit a field simply
  * passes an `onEdit` that answers undefined for it.
  */
-export function buildMetaRows(values: MetaRowValues, { t, onFilterSeries, onEdit }: MetaRowOptions): MetaRow[] {
-  const { bookmeta, format, size, wordCount, createdAt, updatedAt, fileName } = values
+export function buildMetaRows(values: MetaRowValues, { t, onFilterSeries, onOpenSourceLibrary, onEdit }: MetaRowOptions): MetaRow[] {
+  const { bookmeta, format, size, wordCount, source, sourceUnavailable, createdAt, updatedAt, fileName } = values
   const edit = (field: EditableMetadataField, label: string) => onEdit?.(field, label)
   const rows: MetaRow[] = []
 
@@ -72,6 +76,15 @@ export function buildMetaRows(values: MetaRowValues, { t, onFilterSeries, onEdit
       label: t('library.wordCount'),
       value: formatWordCount(wordCount, i18n.language, t),
       hint: t('library.tocRuleWords', { count: groupDigits(wordCount) }),
+    })
+  }
+  if (source) {
+    const libraryName = source.libraryName?.trim()
+    const available = Boolean(libraryName) && !sourceUnavailable
+    rows.push({
+      label: t('library.sourceLibrary'),
+      value: available ? libraryName! : t('library.sourceUnavailable'),
+      onClick: available && onOpenSourceLibrary ? () => onOpenSourceLibrary(source.libraryId) : undefined,
     })
   }
   rows.push({ label: t('library.addedAt'), value: formatDate(createdAt), hint: formatDateTime(createdAt) })

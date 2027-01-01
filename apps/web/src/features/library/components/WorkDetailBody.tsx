@@ -26,6 +26,7 @@ import { getHiddenCause } from '../hidden-status'
 import BookCover from './BookCover'
 import BookShareIconPaths from './BookShareIconPaths'
 import DetailActions, { type DetailAction } from './book-detail/DetailActions'
+import DetailChipRow from './book-detail/DetailChipRow'
 import CategoryChip from './book-detail/CategoryChip'
 import DetailHeader from './book-detail/DetailHeader'
 import DetailCoverEditor from './book-detail/DetailCoverEditor'
@@ -40,7 +41,6 @@ import RatingBadge from './book-detail/RatingBadge'
 import ReadingProgress from './book-detail/ReadingProgress'
 import { ActionIcon } from './book-detail/ui'
 import DeleteVersionsDialog from './DeleteVersionsDialog'
-import OverflowTagList from './book-detail/OverflowTagList'
 import WorkEditDialog from './WorkEditDialog'
 import CatalogUploadSheet from './CatalogUploadSheet'
 
@@ -492,20 +492,19 @@ export default function WorkDetailBody({
         onEditTitle={metadataEdit('title', _('library.sortBy.title'))}
         onEditAuthors={metadataEdit('authors', _('library.sortBy.author'))}
         chips={(
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            <CategoryChip
-              libraryId={library.id}
-              categoryPath={work.categoryPath}
-              editable={canManage}
-              onFilter={() => goToFilter({ category: work.categoryPath ? classificationValueKey('category', work.categoryPath) : 'none', categoryScope: work.categoryPath?.length === 1 ? 'subtree' : 'direct' })}
-              onChange={(value) => void changeCategory(value.categoryPath)}
-            />
-            <OverflowTagList
-              tags={work.tags}
-              maxVisible={4}
-              onTagClick={(tag) => goToFilter({ tag })}
-            />
-          </div>
+          <DetailChipRow
+            leading={(
+              <CategoryChip
+                libraryId={library.id}
+                categoryPath={work.categoryPath}
+                editable={canManage}
+                onFilter={() => goToFilter({ category: work.categoryPath ? classificationValueKey('category', work.categoryPath) : 'none', categoryScope: work.categoryPath?.length === 1 ? 'subtree' : 'direct' })}
+                onChange={(value) => void changeCategory(value.categoryPath)}
+              />
+            )}
+            tags={work.tags}
+            onTagClick={(tag) => goToFilter({ tag })}
+          />
         )}
         reading={<ReadingProgress progress={progress} lastReadAt={lastReadAt} />}
         actions={(

@@ -297,5 +297,92 @@ describe('metadata lookup draft', () => {
     fireEvent.click(screen.getByRole('button', { name: '应用' }))
     await vi.waitFor(() => expect(apply).toHaveBeenCalledWith(expect.anything(), undefined, { category: '武侠', tags: ['江湖'] }))
   })
+
+  it('enables apply when scraped classification adds a category without text changes', async () => {
+    const apply = vi.fn()
+    api.apiPost.mockResolvedValueOnce({
+      data: [{
+        id: '/works/OL1W',
+        provider: 'openlibrary',
+        title: draft.title,
+        authors: [],
+        description: draft.description,
+        category: '科幻小说',
+        tags: ['硬科幻'],
+        sourceUrl: 'https://openlibrary.org/works/OL1W',
+      }],
+    })
+    renderDialog(<MetadataLookupDialog draft={draft} limited={false} hasCover currentCategory={null} currentTags={new Set(['硬科幻'])} onApply={apply} onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }))
+    fireEvent.click(await screen.findByRole('button', { name: /My title/ }))
+    expect(screen.getByRole('button', { name: '应用' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '应用' }))
+    await vi.waitFor(() => expect(apply).toHaveBeenCalledWith(expect.anything(), undefined, { category: '科幻小说' }))
+  })
+
+  it('enables apply when scraped classification adds only tags without text changes', async () => {
+    const apply = vi.fn()
+    api.apiPost.mockResolvedValueOnce({
+      data: [{
+        id: '/works/OL1W',
+        provider: 'openlibrary',
+        title: draft.title,
+        authors: [],
+        description: draft.description,
+        category: '科幻小说',
+        tags: ['硬科幻', '太空歌剧'],
+        sourceUrl: 'https://openlibrary.org/works/OL1W',
+      }],
+    })
+    renderDialog(<MetadataLookupDialog draft={draft} limited={false} hasCover currentCategory={['科幻小说']} currentTags={new Set(['硬科幻'])} onApply={apply} onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }))
+    fireEvent.click(await screen.findByRole('button', { name: /My title/ }))
+    expect(screen.getByRole('button', { name: '应用' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '应用' }))
+    await vi.waitFor(() => expect(apply).toHaveBeenCalledWith(expect.anything(), undefined, { tags: ['硬科幻', '太空歌剧'] }))
+  })
+
+  it('keeps apply disabled when scraped classification matches the current category and tags', async () => {
+    api.apiPost.mockResolvedValueOnce({
+      data: [{
+        id: '/works/OL1W',
+        provider: 'openlibrary',
+        title: draft.title,
+        authors: [],
+        description: draft.description,
+        category: '科幻小说',
+        tags: ['硬科幻'],
+        sourceUrl: 'https://openlibrary.org/works/OL1W',
+      }],
+    })
+    renderDialog(<MetadataLookupDialog draft={draft} limited={false} hasCover currentCategory={['科幻小说']} currentTags={new Set(['硬科幻'])} onApply={vi.fn()} onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }))
+    fireEvent.click(await screen.findByRole('button', { name: /My title/ }))
+    expect(screen.getByRole('button', { name: '应用' })).toBeDisabled()
+  })
+
+  it('does not overwrite an existing category unless replacement is enabled', async () => {
+    const apply = vi.fn()
+    api.apiPost.mockResolvedValueOnce({
+      data: [{
+        id: '/works/OL1W',
+        provider: 'openlibrary',
+        title: draft.title,
+        authors: [],
+        description: draft.description,
+        category: '科幻小说',
+        tags: ['硬科幻'],
+        sourceUrl: 'https://openlibrary.org/works/OL1W',
+      }],
+    })
+    renderDialog(<MetadataLookupDialog draft={draft} limited={false} hasCover currentCategory={['文学']} currentTags={new Set(['硬科幻'])} onApply={apply} onClose={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }))
+    fireEvent.click(await screen.findByRole('button', { name: /My title/ }))
+    expect(screen.getByRole('button', { name: '应用' })).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('替换已有信息'))
+    expect(screen.getByRole('button', { name: '应用' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '应用' }))
+    await vi.waitFor(() => expect(apply).toHaveBeenCalledWith(expect.anything(), undefined, expect.objectContaining({ category: '科幻小说' })))
+  })
 })
 

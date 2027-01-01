@@ -470,6 +470,8 @@ export default function WorkEditDialog({ work, libraryId, version, onClose }: Wo
           }}
           limited={false}
           hasCover={activeMayHaveArtwork}
+          currentCategory={categoryPath}
+          currentTags={tagNames}
           initialProvider={metadataLookup.provider}
           autoSearch={metadataLookup.autoSearch}
           onClose={() => setMetadataLookup({ open: false })}

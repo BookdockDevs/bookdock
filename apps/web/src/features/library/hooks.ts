@@ -685,6 +685,8 @@ function useLibraryMutation<TVars extends { libraryId?: string } | Record<string
       void queryClient.invalidateQueries({ queryKey: ['libraries'] })
       if (vars.libraryId) {
         void queryClient.invalidateQueries({ queryKey: ['libraries', vars.libraryId] })
+        void queryClient.invalidateQueries({ queryKey: ['books'] })
+        void queryClient.invalidateQueries({ queryKey: ['book'] })
         void queryClient.invalidateQueries({ queryKey: ['notifications'] })
         void queryClient.invalidateQueries({ queryKey: ['reviews'] })
         void queryClient.invalidateQueries({ queryKey: ['archive'] })

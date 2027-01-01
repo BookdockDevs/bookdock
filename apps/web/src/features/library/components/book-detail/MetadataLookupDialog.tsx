@@ -47,10 +47,37 @@ interface MetadataLookupDialogProps {
   draft: MetaDraft
   limited: boolean
   hasCover: boolean
+  currentCategory?: string[] | null
+  currentTags?: Set<string>
   initialProvider?: MetadataProviderId
   autoSearch?: boolean
   onApply: (draft: MetaDraft, cover?: File, classification?: MetadataClassificationResult) => void
   onClose: () => void
+}
+
+// Compute the classification that onApply will actually write, so the Apply
+// button and the apply handler cannot drift apart. Category replaces the whole
+// path and follows `replace`, matching iOS and Android; tags are additive.
+function classificationToApply(
+  selected: MetadataCandidate,
+  replace: boolean,
+  currentCategory?: string[] | null,
+  currentTags?: Set<string>,
+): MetadataClassificationResult | undefined {
+  const category = selected.category?.trim()
+  const overwriteCategory = Boolean(category)
+    && JSON.stringify([category]) !== JSON.stringify(currentCategory ?? null)
+    && (replace || !currentCategory?.length)
+  const existingTags = new Set(Array.from(currentTags ?? [], (tag) => tag.trim()).filter(Boolean))
+  const hasNewTags = Boolean(selected.tags?.some((tag) => {
+    const name = tag.trim()
+    return name && !existingTags.has(name)
+  }))
+  if (!overwriteCategory && !hasNewTags) return undefined
+  return {
+    category: overwriteCategory ? selected.category : undefined,
+    tags: hasNewTags ? selected.tags : undefined,
+  }
 }
 
 
@@ -148,6 +175,8 @@ export default function MetadataLookupDialog({
   draft,
   limited,
   hasCover,
+  currentCategory,
+  currentTags,
   initialProvider,
   autoSearch = false,
   onApply,
@@ -360,6 +389,9 @@ export default function MetadataLookupDialog({
   const changes = (Object.entries(values).filter(
     ([key, value]) => typeof value === 'string' && value.trim() && (key === 'description' ? value !== draft.description : value.trim() !== draft[key as keyof MetaDraft]?.trim()) && (replace || !draft[key as keyof MetaDraft]?.trim()),
   ) as [string, string][])
+  const nextClassification = selected
+    ? classificationToApply(selected, replace, currentCategory, currentTags)
+    : undefined
 
   async function apply() {
     if (!selected || loading || applying) return
@@ -387,13 +419,9 @@ export default function MetadataLookupDialog({
           if (active.current) notify.error(_('metadataLookup.coverError'))
         }
       }
-      const hasClassification = Boolean(selected.category || selected.tags?.length)
-      const classification: MetadataClassificationResult | undefined = hasClassification
-        ? { category: selected.category, tags: selected.tags }
-        : undefined
       if (active.current) {
-        if (classification) {
-          onApply({ ...draft, ...Object.fromEntries(changes) }, cover, classification)
+        if (nextClassification) {
+          onApply({ ...draft, ...Object.fromEntries(changes) }, cover, nextClassification)
         } else {
           onApply({ ...draft, ...Object.fromEntries(changes) }, cover)
         }
@@ -462,7 +490,11 @@ export default function MetadataLookupDialog({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <Button
-              disabled={loading || applying || !selected || (changes.length === 0 && !(updateCover && selected.coverUrl))}
+              disabled={loading || applying || !selected || (
+                changes.length === 0
+                && !(updateCover && selected.coverUrl)
+                && !nextClassification
+              )}
               onClick={() => void apply()}
             >
               {applying && (

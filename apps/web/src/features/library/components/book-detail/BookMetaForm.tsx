@@ -201,11 +201,11 @@ export default function BookMetaForm({
 
       <div>
         <label htmlFor={`${idBase}-description`} className={labelClass}>
-          <span className="flex min-w-0 items-center gap-2">
-            {_('library.descriptionSection')}
+          <span>{_('library.descriptionSection')}</span>
+          <span className="flex shrink-0 items-center gap-3">
             {descriptionNote}
+            <span className="text-[11px] font-normal text-stone-400 dark:text-stone-500">{values.description.length} / 4000</span>
           </span>
-          <span className="shrink-0 text-[11px] font-normal text-stone-400 dark:text-stone-500">{values.description.length} / 4000</span>
         </label>
         <div className="relative">
           <textarea

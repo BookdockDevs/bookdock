@@ -323,17 +323,22 @@ describe('BookDetailDialog classification editor', () => {
     expect(useToastStore.getState().toasts).toHaveLength(0)
   })
 
-  it('keeps personal status, source, category and tags together without update or collection notices', () => {
+  it('keeps personal status, category and tags in the header row and moves source library to the metadata grid', () => {
     membershipTags = ['小说']
     bookDetail = { data: { ...book, categoryPath: ['Fiction'], tags: ['小说'], kind: 'shared', ownsSource: true, hasUnreadUpdate: true, source: { libraryId: 'lib_city', libraryBookVersionId: 'lbv1', libraryName: 'City' } } }
     renderDialog()
-    const row = screen.getByRole('button', { name: '在读' }).parentElement!.parentElement!
-    expect(row.textContent).toContain('在读CityFiction#小说')
+    const row = screen.getByRole('button', { name: '在读' }).parentElement!.parentElement!.parentElement!
+    expect(row.textContent).toBe('在读Fiction#小说')
     expect(row).not.toContainElement(screen.getByText('有更新'))
+    expect(screen.getByText('来源书库')).toBeInTheDocument()
+    const sourceBtn = screen.getByRole('button', { name: 'City' })
+    expect(row).not.toContainElement(sourceBtn)
     // The private detail never offers a collection action any more.
     expect(screen.queryByRole('button', { name: '已在书库中' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Fiction' }))
     expect(navigateMock).toHaveBeenCalledWith({ to: '/', search: { category: '["Fiction"]' } })
+    fireEvent.click(sourceBtn)
+    expect(navigateMock).toHaveBeenLastCalledWith({ to: '/', search: { libraryId: 'lib_city' } })
   })
 
   it('saves uncategorized as a null category path', async () => {
@@ -1037,8 +1042,7 @@ describe('BookDetailDialog shared work mode', () => {
     const { onClose } = renderWorkDialog(catalogWork({ categoryPath: ['Fiction'] }))
     const category = screen.getByRole('button', { name: 'Fiction' })
     const tag = screen.getByRole('button', { name: 'classic' })
-    expect(category.parentElement!.children[0]).toBe(category)
-    expect(category.parentElement!.children[1]).toBe(tag)
+    expect(category.compareDocumentPosition(tag) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.queryByText('City', { exact: true })).toBeNull()
     fireEvent.click(category)
     expect(onClose).toHaveBeenCalled()

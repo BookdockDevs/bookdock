@@ -43,6 +43,7 @@ nonisolated struct ServerBook: Codable, Identifiable, Hashable, Sendable {
     var authors: [String]? = nil
     var meta: CatalogMetadata? = nil
     var source: BookSource? = nil
+    var sourceUnavailable: Bool? = nil
 
     var displayAuthor: String? {
         let list = (authors ?? sharedMetadata?.authors ?? meta?.bookmeta?.authors ?? [])
