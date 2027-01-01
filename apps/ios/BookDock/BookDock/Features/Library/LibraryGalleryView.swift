@@ -758,6 +758,7 @@ private struct GalleryCoverCard: View {
             BookCoverView(
                 book: book,
                 server: model.server,
+                tier: .large,
                 heroPlaceholder: true,
                 naturalAspectInFullMode: true,
                 displayMode: model.appPreferences.coverDisplayMode,

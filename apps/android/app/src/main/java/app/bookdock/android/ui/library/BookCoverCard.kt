@@ -74,6 +74,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.model.CoverDisplayMode
+import app.bookdock.android.model.CoverLoad
+import app.bookdock.android.model.CoverPeek
+import app.bookdock.android.model.CoverTier
 import app.bookdock.android.model.DirectoryKind
 import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.MorandiPalette
@@ -114,6 +117,8 @@ fun BookCoverView(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     dense: Boolean = false,
+    /// Explicit tier for surfaces whose display size is not encoded by `compact`/`dense`.
+    tier: CoverTier? = null,
     heroPlaceholder: Boolean = false,
     naturalAspectInFullMode: Boolean = false,
     cornerRadius: androidx.compose.ui.unit.Dp? = null,
@@ -132,11 +137,12 @@ fun BookCoverView(
     val palette = remember(paletteSeed, customPaletteId) {
         MorandiPalette.palette(paletteSeed, customPaletteId)
     }
-    val targetPixelSize = when {
-        compact -> 180
-        dense -> 360
-        else -> 540
+    val coverTier = tier ?: when {
+        compact -> CoverTier.SMALL
+        dense -> CoverTier.MEDIUM
+        else -> CoverTier.LARGE
     }
+    val targetPixelSize = coverTier.decodeMaxPixels
     val hasCoverBytes = coverBytes != null && coverBytes.isNotEmpty()
     // Byte arrays have no stable Coil key. Keep size-specific entries so a shelf
     // thumbnail can bridge the first detail frame without limiting its final resolution.
@@ -145,7 +151,7 @@ fun BookCoverView(
         if (memoryKey == null) return@remember null
         val cache = context.imageLoader.memoryCache ?: return@remember null
         val image = cache[MemoryCache.Key(memoryKey)]?.image
-            ?: if (heroShadowColor != null) cache[MemoryCache.Key("cover:360:$coverIdentity")]?.image else null
+            ?: if (heroShadowColor != null) cache[MemoryCache.Key("cover:${CoverTier.MEDIUM.decodeMaxPixels}:$coverIdentity")]?.image else null
         (image as? BitmapImage)?.let { BitmapPainter(it.bitmap.asImageBitmap()) }
     }
     val imageRequest = remember(context, coverBytes, targetPixelSize, memoryKey) {
@@ -529,8 +535,8 @@ fun BookGridCard(
     isTrashMode: Boolean = false,
     canOrganize: Boolean = true,
     canUploadToServer: Boolean = false,
-    peekCover: (LibraryBookItem) -> ByteArray? = { null },
-    loadCover: suspend (LibraryBookItem) -> ByteArray?,
+    peekCover: CoverPeek = { _, _ -> null },
+    loadCover: CoverLoad,
     onOpen: () -> Unit,
     onOpenDetail: (() -> Unit)? = null,
     onOrganize: ((DirectoryKind) -> Unit)? = null,
@@ -548,13 +554,13 @@ fun BookGridCard(
     val colors = BookdockTheme.colors
     val contextMenu = LocalBookdockContextMenu.current
     val haptic = LocalHapticFeedback.current
-    var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item)) }
+    var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item, CoverTier.MEDIUM)) }
     var menuExpanded by remember { mutableStateOf(false) }
     var coverBounds by remember { mutableStateOf<Rect?>(null) }
 
     LaunchedEffect(coverIdentity) {
         if (coverBytes == null) {
-            coverBytes = loadCover(item)
+            coverBytes = loadCover(item, CoverTier.MEDIUM)
         }
     }
 
@@ -622,6 +628,7 @@ fun BookGridCard(
                                             displayMode = displayMode,
                                             modifier = Modifier.fillMaxSize(),
                                             dense = dense,
+                                            tier = CoverTier.MEDIUM,
                                             showPinnedBadge = item.pinned && !isTrashMode,
                                             showHiddenBadge = isEffectivelyHidden && !isTrashMode,
                                             isHighlighted = isHighlighted,
@@ -651,6 +658,7 @@ fun BookGridCard(
                 displayMode = displayMode,
                 modifier = Modifier.fillMaxWidth(),
                 dense = dense,
+                tier = CoverTier.MEDIUM,
                 showPinnedBadge = item.pinned && !isTrashMode,
                 showHiddenBadge = isEffectivelyHidden && !isTrashMode,
                 isHighlighted = isHighlighted,

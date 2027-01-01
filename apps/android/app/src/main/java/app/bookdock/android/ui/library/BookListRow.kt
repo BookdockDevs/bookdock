@@ -58,6 +58,9 @@ import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.data.server.UploadTransferProgress
 import app.bookdock.android.model.CoverDisplayMode
+import app.bookdock.android.model.CoverLoad
+import app.bookdock.android.model.CoverPeek
+import app.bookdock.android.model.CoverTier
 import app.bookdock.android.model.DirectoryKind
 import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.LibraryListDensity
@@ -96,8 +99,8 @@ fun BookListRow(
     isHiddenEffective: Boolean,
     canOrganize: Boolean,
     canUploadToServer: Boolean,
-    peekCover: (LibraryBookItem) -> ByteArray?,
-    loadCover: suspend (LibraryBookItem) -> ByteArray?,
+    peekCover: CoverPeek,
+    loadCover: CoverLoad,
     onOpen: () -> Unit,
     onOpenDetail: () -> Unit,
     onToggleSelect: () -> Unit,
@@ -116,7 +119,8 @@ fun BookListRow(
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val contextMenu = LocalBookdockContextMenu.current
-    var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item)) }
+    val coverTier = if (density == LibraryListDensity.EDITORIAL) CoverTier.MEDIUM else CoverTier.SMALL
+    var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item, coverTier)) }
     var menuExpanded by remember { mutableStateOf(false) }
     val rowBounds = remember(item.stableId) { ContextMenuAnchorBounds() }
     val anchorKey = "book-row:${item.stableId}"
@@ -124,7 +128,7 @@ fun BookListRow(
 
     LaunchedEffect(coverIdentity) {
         if (coverBytes == null) {
-            coverBytes = loadCover(item)
+            coverBytes = loadCover(item, coverTier)
         }
     }
 
@@ -268,6 +272,7 @@ fun BookListRow(
             displayMode = displayMode,
             compact = density == LibraryListDensity.COMPACT,
             dense = density == LibraryListDensity.EDITORIAL,
+            tier = coverTier,
             isDownloading = isDownloading,
             uploadProgress = uploadProgress,
             modifier = Modifier.width(coverWidth),

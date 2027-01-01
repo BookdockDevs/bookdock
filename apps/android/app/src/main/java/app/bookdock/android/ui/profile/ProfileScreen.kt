@@ -78,6 +78,9 @@ import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.model.ActivityPage
 import app.bookdock.android.model.CoverDisplayMode
+import app.bookdock.android.model.CoverLoad
+import app.bookdock.android.model.CoverPeek
+import app.bookdock.android.model.CoverTier
 import app.bookdock.android.model.DeviceBookReview
 import app.bookdock.android.model.InteractionAuthor
 import app.bookdock.android.model.LibraryBookItem
@@ -129,8 +132,8 @@ fun ProfileScreen(
     peekActivity: (userId: String, filter: PersonalActivityFilter) -> ActivityPage?,
     loadAvatarBytes: suspend (String) -> ByteArray?,
     modifier: Modifier = Modifier,
-    peekCover: ((LibraryBookItem) -> ByteArray?)? = null,
-    loadCover: (suspend (LibraryBookItem) -> ByteArray?)? = null,
+    peekCover: CoverPeek? = null,
+    loadCover: CoverLoad? = null,
     resolveServerBook: ((ProfileReadingBook) -> LibraryBookItem)? = null,
     showcaseCard: (@Composable (item: LibraryBookItem, onTap: () -> Unit) -> Unit)? = null,
     accountScopeKey: String? = null,
@@ -968,8 +971,8 @@ internal fun ShowcaseBookCard(
     author: String,
     progress: Double,
     accountScopeKey: String?,
-    peekCover: ((LibraryBookItem) -> ByteArray?)?,
-    loadCover: (suspend (LibraryBookItem) -> ByteArray?)?,
+    peekCover: CoverPeek?,
+    loadCover: CoverLoad?,
     onClick: (() -> Unit)? = null,
     overrideCoverBytes: ByteArray? = null,
 ) {
@@ -977,11 +980,11 @@ internal fun ShowcaseBookCard(
     val clamped = progress.coerceIn(0.0, 100.0)
     val coverIdentity = item.coverIdentity(accountScopeKey)
     var loadedCoverBytes by remember(item.stableId, coverIdentity, overrideCoverBytes != null) {
-        mutableStateOf(if (overrideCoverBytes != null) null else peekCover?.invoke(item))
+        mutableStateOf(if (overrideCoverBytes != null) null else peekCover?.invoke(item, CoverTier.SMALL))
     }
     LaunchedEffect(item.stableId, coverIdentity, overrideCoverBytes != null) {
         if (overrideCoverBytes == null && loadedCoverBytes == null && loadCover != null) {
-            loadedCoverBytes = runCatching { loadCover(item) }.getOrNull()
+            loadedCoverBytes = runCatching { loadCover(item, CoverTier.SMALL) }.getOrNull()
         }
     }
     val coverBytes = overrideCoverBytes ?: loadedCoverBytes
@@ -1008,6 +1011,7 @@ internal fun ShowcaseBookCard(
                 coverBytes = coverBytes,
                 displayMode = CoverDisplayMode.CROP_2X3,
                 compact = true,
+                tier = CoverTier.SMALL,
                 coverIdentity = coverIdentity,
                 modifier = Modifier
                     .width(48.dp)

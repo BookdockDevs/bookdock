@@ -49,7 +49,7 @@ import { readingTimestampBounds } from '../../lib/reading-range'
 import { aggregateDurationFacts, countReadingDays, getDurationFacts } from '../reading-records/duration-facts'
 import { clearReadingLedgerInTx, hasReadingTimeInTx, rebuildReadingProjection } from '../reading-records/reading-ledger.service'
 import { excludedReadingBookVersionIds } from '../reading-records/reading-visibility'
-import { coverThumbnailKey } from '../../lib/cover'
+import { type CoverSize, coverVariantKeys } from '../../lib/cover'
 import { getStorage } from '../../storage'
 import { toRes } from '../annotations/annotations.service'
 import { ideaRevision } from '../annotations/idea-access'
@@ -59,7 +59,7 @@ import { assertSourceWorkReadable, projectReview, sourceWorkOf } from '../review
 
 type ReviewRow = typeof bookReviews.$inferSelect
 
-export async function getArchiveCover(userId: string, bookVersionId: string) {
+export async function getArchiveCover(userId: string, bookVersionId: string, size: CoverSize = 'medium') {
   const db = getDb()
   if (pendingBookDataDeletionVersionIds(db, userId).includes(bookVersionId)) throw new AppError('BOOK_NOT_FOUND')
   const archive = db.select().from(readingArchives).where(and(eq(readingArchives.userId, userId), eq(readingArchives.bookVersionId, bookVersionId))).get()
@@ -72,12 +72,12 @@ export async function getArchiveCover(userId: string, bookVersionId: string) {
     if (!(error instanceof AppError) || !['BOOK_NOT_FOUND', 'BOOK_FILE_MISSING', 'FORBIDDEN'].includes(error.code)) throw error
   }
   if (readable) {
-    const current = await getBookCoverContent(userId, bookVersionId)
+    const current = await getBookCoverContent(userId, bookVersionId, { size })
     if (!current) throw new AppError('BOOK_NOT_FOUND')
     return current
   }
   if (!archive.coverKey) throw new AppError('BOOK_NOT_FOUND')
-  const archived = await getBookCoverContentByKey(archive.coverKey, 'thumb')
+  const archived = await getBookCoverContentByKey(archive.coverKey, size)
   if (!archived) throw new AppError('BOOK_NOT_FOUND')
   return archived
 }
@@ -1146,8 +1146,9 @@ export async function deleteBookArchive(
   if (deletedCoverKey && !blobKeyReferenced(deletedCoverKey)) {
     const storage = getStorage()
     if (await storage.exists(deletedCoverKey)) await storage.delete(deletedCoverKey)
-    const thumbKey = coverThumbnailKey(deletedCoverKey)
-    if (await storage.exists(thumbKey)) await storage.delete(thumbKey)
+    for (const variantKey of coverVariantKeys(deletedCoverKey)) {
+      if (await storage.exists(variantKey)) await storage.delete(variantKey)
+    }
     deleteBlobRowIfUnreferenced(deletedCoverKey)
   }
 

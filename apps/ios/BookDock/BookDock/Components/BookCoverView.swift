@@ -3,6 +3,35 @@ import ImageIO
 import SwiftUI
 import UIKit
 
+/// Server cover derivative tiers (width caps in pixels), mirroring
+/// `COVER_TIER_WIDTH` in apps/server/src/lib/cover.ts. Cover responses are
+/// cached as immutable, so a tier's pixels never change in place.
+enum CoverTier: String {
+    case small
+    case medium
+    case large
+
+    var width: CGFloat {
+        switch self {
+        case .small: return 240
+        case .medium: return 480
+        case .large: return 960
+        }
+    }
+
+    /// Longest-edge decode bound for a 2:3 portrait cover at this tier width.
+    var maxPixelSize: CGFloat { width * 1.5 }
+
+    /// Older servers ignore unknown `size` tiers and answer with the medium
+    /// derivative. Refuse to persist those bytes under a larger tier's disk key,
+    /// otherwise the low-resolution copy would outlive a server upgrade because
+    /// the cache key only tracks the cover version.
+    func acceptsServerImageWidth(_ pixelWidth: Int) -> Bool {
+        guard self == .large else { return true }
+        return pixelWidth > Int(CoverTier.medium.width)
+    }
+}
+
 final class DiskImageCache: @unchecked Sendable {
     static let shared = DiskImageCache()
 
@@ -162,7 +191,7 @@ final class CoverImageCache {
     }
 
     func load(cacheKey: String, fallbackKey: String?, bookID: String, server: BookDockServer, account: ServerAccount,
-              archive: Bool, maxPixelSize: CGFloat) async -> LoadResult {
+              archive: Bool, tier: CoverTier, maxPixelSize: CGFloat) async -> LoadResult {
         if let cached = image(for: cacheKey, maxPixelSize: maxPixelSize) { return .image(cached) }
         let flightKey = memoryKey(for: cacheKey, maxPixelSize: maxPixelSize)
 
@@ -183,7 +212,7 @@ final class CoverImageCache {
                 guard !Task.isCancelled, server.account == account else { return .failed }
                 let data: Data?
                 do {
-                    data = try await server.fetchCoverData(for: bookID, archive: archive)
+                    data = try await server.fetchCoverData(for: bookID, archive: archive, tier: tier)
                 } catch {
                     return .failed
                 }
@@ -193,7 +222,9 @@ final class CoverImageCache {
                     DiskImageCache.decodeThumbnail(data: data, maxPixelSize: maxPixelSize)
                 }.value
                 guard !Task.isCancelled, server.account == account, let decoded else { return .failed }
-                DiskImageCache.shared.store(data, for: cacheKey)
+                if tier.acceptsServerImageWidth(decoded.cgImage?.width ?? 0) {
+                    DiskImageCache.shared.store(data, for: cacheKey)
+                }
                 self?.store(decoded, for: cacheKey, maxPixelSize: maxPixelSize)
                 return .image(decoded)
             }
@@ -355,6 +386,8 @@ struct BookCoverView: View {
     let server: BookDockServer?
     var compact = false
     var dense = false
+    /// Explicit tier for surfaces whose display size is not encoded by `compact`/`dense`.
+    var tier: CoverTier? = nil
     var showsCompactPlaceholder = false
     var heroPlaceholder = false
     var naturalAspectInFullMode = false
@@ -410,8 +443,10 @@ struct BookCoverView: View {
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
-        let key = namespace + ReadingContent.hash(keyParts + [version])
-        let legacyKey = book.coverVersion == nil ? namespace + ReadingContent.hash(keyParts + [coverKey]) : nil
+        let tierComponent: [String] = coverTier == .medium ? [] : [coverTier.rawValue]
+        let key = namespace + ReadingContent.hash(keyParts + [version] + tierComponent)
+        // The legacy fallback holds medium-tier bytes, so only medium requests may read it.
+        let legacyKey = book.coverVersion == nil && coverTier == .medium ? namespace + ReadingContent.hash(keyParts + [coverKey]) : nil
         return ServerCoverRequest(scope: scope, cacheKey: key, legacyCacheKey: legacyKey,
                                   sizedKey: CoverImageCache.shared.memoryKey(for: key, maxPixelSize: targetPixelSize))
     }
@@ -421,8 +456,12 @@ struct BookCoverView: View {
         return DeviceCoverRequest(bookID: device.id, archive: archiveCover, maxPixelSize: targetPixelSize, update: deviceCoverUpdate)
     }
 
+    private var coverTier: CoverTier {
+        tier ?? (compact ? .small : (dense ? .medium : .large))
+    }
+
     private var targetPixelSize: CGFloat {
-        compact ? 180 : (dense ? 360 : 540)
+        coverTier.maxPixelSize
     }
 
     private func displayedImage(for request: ServerCoverRequest?) -> UIImage? {
@@ -676,7 +715,7 @@ struct BookCoverView: View {
         }
         let result = await CoverImageCache.shared.load(
             cacheKey: request.cacheKey, fallbackKey: request.legacyCacheKey, bookID: scope.bookID,
-            server: server, account: scope.account, archive: scope.archive, maxPixelSize: targetPixelSize
+            server: server, account: scope.account, archive: scope.archive, tier: coverTier, maxPixelSize: targetPixelSize
         )
         guard !Task.isCancelled, server.account == scope.account else { return }
         switch result {

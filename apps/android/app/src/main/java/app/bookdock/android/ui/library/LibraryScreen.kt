@@ -154,6 +154,8 @@ import app.bookdock.android.model.BookExportTarget
 import app.bookdock.android.model.BookSortField
 import app.bookdock.android.model.BookSortOrder
 import app.bookdock.android.model.CoverDisplayMode
+import app.bookdock.android.model.CoverLoad
+import app.bookdock.android.model.CoverPeek
 import app.bookdock.android.model.DirectoryKind
 import app.bookdock.android.model.DirectoryOrderGroup
 import app.bookdock.android.model.DirectoryRow
@@ -198,8 +200,8 @@ fun LibraryScreen(
     visibleBooks: List<LibraryBookItem>,
     active: Boolean,
     gridState: LazyGridState = rememberLazyGridState(),
-    peekCover: (LibraryBookItem) -> ByteArray? = { null },
-    loadCover: suspend (LibraryBookItem) -> ByteArray?,
+    peekCover: CoverPeek = { _, _ -> null },
+    loadCover: CoverLoad,
     onImportUris: (List<Uri>) -> Unit,
     onUploadUris: (List<Uri>, String) -> Unit = { _, _ -> },
     onAnswerUpload: (Boolean) -> Unit = {},

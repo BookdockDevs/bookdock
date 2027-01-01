@@ -40,6 +40,7 @@ struct BookGridCard: View {
                     book: book,
                     server: model.server,
                     dense: dense,
+                    tier: .medium,
                     displayMode: model.appPreferences.coverDisplayMode,
                     showsPinnedBadge: pinned && !isSelecting,
                     showsHiddenBadge: hidden
@@ -328,6 +329,7 @@ struct BookListRow: View {
                     server: model.server,
                     compact: density == .compact,
                     dense: density == .editorial,
+                    tier: density == .compact ? .small : .medium,
                     showsCompactPlaceholder: density != .editorial,
                     displayMode: model.appPreferences.coverDisplayMode,
                     contentAlignment: .center

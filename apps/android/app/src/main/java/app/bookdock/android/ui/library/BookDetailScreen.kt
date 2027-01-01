@@ -1,5 +1,8 @@
 package app.bookdock.android.ui.library
 
+import app.bookdock.android.model.CoverLoad
+import app.bookdock.android.model.CoverPeek
+import app.bookdock.android.model.CoverTier
 import app.bookdock.android.model.archiveWordMetric
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -221,8 +224,8 @@ fun BookDetailScreen(
     onShareLink: (() -> Unit)? = null,
     onExportCover: (suspend (ByteArray) -> Pair<java.io.File, String>?)? = null,
     loadFullCover: suspend (LibraryBookItem.Server) -> ByteArray? = { null },
-    peekCover: (LibraryBookItem) -> ByteArray? = { null },
-    loadCover: suspend (LibraryBookItem) -> ByteArray?,
+    peekCover: CoverPeek = { _, _ -> null },
+    loadCover: CoverLoad,
     onRetryLoadDetail: () -> Unit = {},
     onShowToast: (String) -> Unit = {},
     onOpenBook: () -> Unit,
@@ -263,7 +266,7 @@ fun BookDetailScreen(
         label = "detailNavTitleAlpha",
     )
 
-    var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item)) }
+    var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item, CoverTier.LARGE)) }
     var coverAccent by remember(coverIdentity) { mutableStateOf(coverAccentCache[coverIdentity]) }
     var menuExpanded by remember { mutableStateOf(false) }
     var versionMenuExpanded by remember { mutableStateOf(false) }
@@ -292,7 +295,7 @@ fun BookDetailScreen(
     }
 
     LaunchedEffect(coverIdentity) {
-        val bytes = coverBytes ?: loadCover(item)
+        val bytes = coverBytes ?: loadCover(item, CoverTier.LARGE)
         if (bytes != null) warmCoverAccent(coverIdentity, bytes)
         coverAccent = coverAccentCache[coverIdentity]
         coverBytes = bytes

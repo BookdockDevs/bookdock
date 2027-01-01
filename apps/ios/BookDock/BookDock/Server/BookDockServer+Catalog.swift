@@ -242,14 +242,14 @@ extension BookDockServer {
         try await get(["libraries", libraryID, "books", workID])
     }
 
-    func coverData(for bookID: String, archive: Bool = false) async -> Data? {
-        try? await fetchCoverData(for: bookID, archive: archive)
+    func coverData(for bookID: String, archive: Bool = false, tier: CoverTier = .medium) async -> Data? {
+        try? await fetchCoverData(for: bookID, archive: archive, tier: tier)
     }
 
-    func fetchCoverData(for bookID: String, archive: Bool) async throws -> Data? {
+    func fetchCoverData(for bookID: String, archive: Bool, tier: CoverTier = .medium) async throws -> Data? {
         guard accountID != nil else { return nil }
         let route = archive ? ["archive", "books", bookID, "cover"] : ["books", bookID, "cover"]
-        let query = archive ? [] : [URLQueryItem(name: "size", value: "thumb")]
+        let query = [URLQueryItem(name: "size", value: tier.rawValue)]
         let request = try request(route, query: query)
         let (data, response) = try await requestScheduler.data(for: request, priority: .background, using: session)
         guard let http = response as? HTTPURLResponse else { throw ServerError.invalidResponse }

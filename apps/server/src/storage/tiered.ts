@@ -14,6 +14,7 @@ import { config } from '../config'
 import { getDb } from '../db/client'
 import { blobs, instance, storageConnections, storageTransferTasks } from '../db/schema'
 import { createId } from '../lib/id'
+import { isCoverVariantStorageKey } from '../lib/cover'
 import { decryptPassword } from '../lib/secrets'
 
 export class TieredStorageDriver implements StorageDriver {
@@ -41,7 +42,9 @@ export class TieredStorageDriver implements StorageDriver {
   private isLocalAsset(key: string): boolean {
     // Personal source packages are tiny local-only code artifacts; they have
     // no cold-data value and should never round-trip to the remote tier.
+    // Derived cover thumbnails are regenerable and not registered in `blobs`.
     return key.startsWith('covers/') || key.startsWith('cover/') || key.startsWith('content/') || key.startsWith('sources/')
+      || isCoverVariantStorageKey(key)
   }
 
   private getRemoteFilePath(key: string): string {

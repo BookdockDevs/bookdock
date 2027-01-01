@@ -329,7 +329,7 @@ fun RootScreen(
     val archiveCover: app.bookdock.android.ui.archive.ArchiveCover = { stat, book, modifier ->
         app.bookdock.android.ui.archive.ArchiveCoverImage(
             stat, book, modifier, state.connectedAccount?.scopeKey,
-            viewModel::peekCoverBytes, viewModel::loadArchiveCover,
+            { item -> viewModel.peekCoverBytes(item) }, viewModel::loadArchiveCover,
         )
     }
     val shelfMenu = rememberShelfMenu(viewModel, state.directorySession)
@@ -614,7 +614,7 @@ fun RootScreen(
                             peekActivity = viewModel::peekPersonalActivity,
                             loadAvatarBytes = viewModel::loadAvatarByKey,
                             peekCover = viewModel::peekCoverBytes,
-                            loadCover = { item -> viewModel.loadCoverBytes(item) },
+                            loadCover = viewModel::loadCoverBytes,
                             resolveServerBook = { readingBook ->
                                 state.resolveBookByStableId("server:${readingBook.id}")
                                     ?: LibraryBookItem.Server(
@@ -1056,7 +1056,7 @@ fun RootScreen(
                         StorageManagementScreen(
                             state = state,
                             peekCover = viewModel::peekCoverBytes,
-                            loadCover = { item -> viewModel.loadCoverBytes(item) },
+                            loadCover = viewModel::loadCoverBytes,
                             onRefresh = { viewModel.refreshStorageSummary(force = false) },
                             onClearServerCaches = viewModel::clearServerBookCaches,
                             onMoveDeviceBooksToTrash = viewModel::moveDeviceBooksToTrash,
@@ -1215,7 +1215,7 @@ fun RootScreen(
                                 onExportCover = { viewModel.exportCoverToCache(detailItem, it) },
                                 loadFullCover = viewModel::fullCover,
                                 peekCover = viewModel::peekCoverBytes,
-                                loadCover = { item -> viewModel.loadCoverBytes(item) },
+                                loadCover = viewModel::loadCoverBytes,
                                 onRetryLoadDetail = { viewModel.openBookDetail(detailBase) },
                                 onShowToast = viewModel::showToast,
                                 onOpenBook = { viewModel.openBook(detailItem) },
@@ -1503,7 +1503,7 @@ fun RootScreen(
                         active = libraryActive && state.activeReader == null,
                         gridState = libraryGridState,
                         peekCover = viewModel::peekCoverBytes,
-                        loadCover = { item -> viewModel.loadCoverBytes(item) },
+                        loadCover = viewModel::loadCoverBytes,
                         onImportUris = viewModel::importDeviceUris,
                         onUploadUris = viewModel::uploadLibraryUris,
                         onAnswerUpload = viewModel::answerUploadConfirmation,
@@ -1977,7 +1977,7 @@ fun RootScreen(
                     remoteStore = viewModel.remoteStore,
                     serverForSession = viewModel::currentServer,
                     onScheduleAnnotationFlush = viewModel::schedulePendingFlush,
-                    loadCover = { item -> viewModel.loadCoverBytes(item) },
+                    loadCover = viewModel::loadCoverBytes,
                     onUpdateAppearance = viewModel::updateAppearance,
                     onApplyThemePatch = viewModel::applyThemePatch,
                     onSelectPreset = viewModel::selectReaderPreset,

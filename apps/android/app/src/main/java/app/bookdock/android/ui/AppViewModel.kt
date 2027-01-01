@@ -1,6 +1,7 @@
 package app.bookdock.android.ui
 
 import app.bookdock.android.model.ArchiveSummary
+import app.bookdock.android.model.CoverTier
 import app.bookdock.android.data.server.ArchiveHome
 import app.bookdock.android.data.server.ArchiveHomeStore
 import java.time.LocalDate
@@ -24,6 +25,7 @@ import app.bookdock.android.model.LibraryListDensity
 import app.bookdock.android.model.LibraryViewMode
 import app.bookdock.android.model.ReaderMark
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -2789,14 +2791,16 @@ class AppViewModel(context: Context) {
     }
 
     private fun evictCoverCacheFor(item: LibraryBookItem) {
-        val oldKey = item.coverIdentity(_state.value.connectedAccount?.scopeKey)
-        missingCovers.remove(oldKey)
-        coverCache.remove(oldKey)
-        app.bookdock.android.ui.library.evictCoverAccent(oldKey)
         val scope = _state.value.connectedAccount?.scopeKey
-        if (scope != null && !item.isDevice) {
-            val diskFile = File(File(coverDiskCacheRoot, scope), "${sha256Hex(oldKey).take(24)}.bin")
-            runCatching { diskFile.delete() }
+        app.bookdock.android.ui.library.evictCoverAccent(item.coverIdentity(scope))
+        for (tier in CoverTier.values()) {
+            val key = item.coverIdentity(scope, tier)
+            missingCovers.remove(key)
+            coverCache.remove(key)
+            if (scope != null && !item.isDevice) {
+                val diskFile = File(File(coverDiskCacheRoot, scope), "${sha256Hex(key).take(24)}.bin")
+                runCatching { diskFile.delete() }
+            }
         }
     }
 
@@ -3527,7 +3531,7 @@ class AppViewModel(context: Context) {
         val server = activeServer ?: return null
         val account = server.account ?: return null
         val bytes = try {
-            server.fetchCoverBytes(item.book.id, item.book.coverUrl, original = true)
+            server.fetchCoverBytes(item.book.id, item.book.coverUrl, CoverTier.ORIGINAL)
         } catch (_: IOException) {
             null
         }
@@ -8951,14 +8955,14 @@ class AppViewModel(context: Context) {
         return bytes
     }
 
-    fun peekCoverBytes(item: LibraryBookItem): ByteArray? =
-        coverCache.get(item.coverIdentity(_state.value.connectedAccount?.scopeKey))
+    fun peekCoverBytes(item: LibraryBookItem, tier: CoverTier = CoverTier.MEDIUM): ByteArray? =
+        coverCache.get(item.coverIdentity(_state.value.connectedAccount?.scopeKey, tier))
 
-    suspend fun loadCoverBytes(item: LibraryBookItem): ByteArray? {
+    suspend fun loadCoverBytes(item: LibraryBookItem, tier: CoverTier = CoverTier.MEDIUM): ByteArray? {
         val account = _state.value.connectedAccount
         val server = activeServer
         val accountScope = account?.scopeKey
-        val cacheKey = item.coverIdentity(accountScope)
+        val cacheKey = item.coverIdentity(accountScope, tier)
         return withContext(Dispatchers.IO) {
             coverCache.get(cacheKey)?.let { return@withContext it }
             missingCovers.get(cacheKey)?.let { until ->
@@ -8981,7 +8985,7 @@ class AppViewModel(context: Context) {
                             scope.async(Dispatchers.IO) {
                                 try {
                                     val fetched = try {
-                                        server.fetchCoverBytes(item.book.id, item.book.coverUrl)
+                                        server.fetchCoverBytes(item.book.id, item.book.coverUrl, tier)
                                     } catch (e: ServerException.Api) {
                                         if (e.httpStatus == 404 && server.account == account && activeServer === server) {
                                             missingCovers.put(cacheKey, android.os.SystemClock.elapsedRealtime() + 60_000L)
@@ -8989,7 +8993,9 @@ class AppViewModel(context: Context) {
                                         null
                                     }
                                     if (server.account != account || activeServer !== server) return@async null
-                                    if (fetched != null && fetched.isNotEmpty() && diskFile != null) {
+                                    if (fetched != null && fetched.isNotEmpty() && diskFile != null &&
+                                        tier.acceptsServerWidth(bitmapWidth(fetched))
+                                    ) {
                                         runCatching {
                                             diskFile.parentFile?.mkdirs()
                                             val tmp = File(diskFile.parentFile, "${diskFile.name}.tmp")
@@ -9016,6 +9022,12 @@ class AppViewModel(context: Context) {
             }
             bytes
         }
+    }
+
+    private fun bitmapWidth(bytes: ByteArray): Int {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        return options.outWidth
     }
 
     private fun avatarCacheKey(account: ServerAccount, avatarKey: String?, avatarUrl: String?): String? {

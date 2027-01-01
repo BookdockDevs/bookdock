@@ -2039,8 +2039,9 @@ class BookDockServer internal constructor(
         }
     }
 
-    suspend fun fetchArchiveCover(bookId: String, importedUrl: String?): ByteArray? {
-        val url = if (importedUrl.isNullOrBlank()) apiUrl("archive", "books", bookId, "cover")
+    suspend fun fetchArchiveCover(bookId: String, importedUrl: String?, tier: app.bookdock.android.model.CoverTier = app.bookdock.android.model.CoverTier.MEDIUM): ByteArray? {
+        val url = if (importedUrl.isNullOrBlank()) apiUrl("archive", "books", bookId, "cover").newBuilder()
+            .setQueryParameter("size", tier.wire).build()
             else apiUrl("reading-imports", "cover-proxy").newBuilder().addQueryParameter("url", importedUrl).build()
         return try {
             readerRequests.read(CoverRead(url), ReaderRequestScheduler.Priority.BACKGROUND) {
@@ -2051,14 +2052,14 @@ class BookDockServer internal constructor(
         }
     }
 
-    suspend fun fetchCoverBytes(bookId: String, coverUrl: String?, original: Boolean = false): ByteArray? {
+    suspend fun fetchCoverBytes(bookId: String, coverUrl: String?, tier: app.bookdock.android.model.CoverTier = app.bookdock.android.model.CoverTier.MEDIUM): ByteArray? {
         val url = if (!coverUrl.isNullOrBlank() && coverUrl.startsWith("/")) {
             baseUrl.resolve(coverUrl) ?: apiUrl("books", bookId, "cover")
         } else {
             apiUrl("books", bookId, "cover")
         }
         return try {
-            val target = if (original) url.newBuilder().setQueryParameter("size", "original").build() else url
+            val target = url.newBuilder().setQueryParameter("size", tier.wire).build()
             readerRequests.read(CoverRead(target), ReaderRequestScheduler.Priority.BACKGROUND) {
                 executeReaderRaw(Request.Builder().url(target).get().build()) { response -> response.body?.bytes() }
             }

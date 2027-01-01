@@ -9,7 +9,7 @@ import { getDb } from '../../db/client'
 import { blobKeyReferenced } from '../../db/blob-refs'
 import { cleanContentBlobs } from '../../lib/content-file-lifecycle'
 import { avatarVariantKeys } from '../../lib/avatar'
-import { coverThumbnailKey } from '../../lib/cover'
+import { coverVariantKeys } from '../../lib/cover'
 import { deleteProgressFile } from '../../lib/progress-file'
 import {
   blobs,
@@ -284,9 +284,8 @@ export async function deleteUser(actorId: string, targetId: string, password?: s
     if (!blobKeyReferenced(key) && (await storage.exists(key))) {
       await storage.delete(key)
       deletedBlobKeys.add(key)
-      const thumbKey = coverThumbnailKey(key)
-      if (thumbKey !== key && (await storage.exists(thumbKey))) {
-        await storage.delete(thumbKey)
+      for (const variantKey of coverVariantKeys(key)) {
+        if (await storage.exists(variantKey)) await storage.delete(variantKey)
       }
     }
   }

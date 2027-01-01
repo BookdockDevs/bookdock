@@ -55,6 +55,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.model.CoverDisplayMode
+import app.bookdock.android.model.CoverLoad
+import app.bookdock.android.model.CoverPeek
+import app.bookdock.android.model.CoverTier
 import app.bookdock.android.model.DeviceBook
 import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.ServerBook
@@ -88,8 +91,8 @@ private sealed interface StorageSelectionKey {
 @Composable
 fun StorageManagementScreen(
     state: AppUiState,
-    peekCover: (LibraryBookItem) -> ByteArray? = { null },
-    loadCover: suspend (LibraryBookItem) -> ByteArray? = { null },
+    peekCover: CoverPeek = { _, _ -> null },
+    loadCover: CoverLoad = { _, _ -> null },
     onRefresh: () -> Unit,
     onClearServerCaches: (List<String>) -> Unit,
     onMoveDeviceBooksToTrash: (List<DeviceBook>) -> Unit,
@@ -514,18 +517,18 @@ private fun StorageEntryRow(
     title: String,
     author: String?,
     detail: String,
-    peekCover: (LibraryBookItem) -> ByteArray?,
-    loadCover: suspend (LibraryBookItem) -> ByteArray?,
+    peekCover: CoverPeek,
+    loadCover: CoverLoad,
     selecting: Boolean,
     selected: Boolean,
     onToggleSelect: () -> Unit,
     onRemoveSingle: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
-    var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(coverItem)) }
+    var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(coverItem, CoverTier.SMALL)) }
     LaunchedEffect(coverIdentity) {
         if (coverBytes == null) {
-            coverBytes = loadCover(coverItem)
+            coverBytes = loadCover(coverItem, CoverTier.SMALL)
         }
     }
 
@@ -558,6 +561,7 @@ private fun StorageEntryRow(
             coverBytes = coverBytes,
             displayMode = CoverDisplayMode.FULL_BOTTOM,
             compact = true,
+            tier = CoverTier.SMALL,
             modifier = Modifier.width(44.dp),
         )
         Column(

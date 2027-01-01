@@ -448,7 +448,7 @@ describe('BookDetailDialog cover draft', () => {
     expect(apiSave).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    expect(screen.getByRole('img')).toHaveAttribute('src', '/api/v1/books/book-1/cover?v=auto')
+    expect(screen.getByRole('img')).toHaveAttribute('src', '/api/v1/books/book-1/cover?v=auto&size=large')
   })
 
   it('defers cover removal until save', async () => {

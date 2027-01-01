@@ -87,6 +87,7 @@ export default function BookCoverEditor({
         <BookCover
           book={book}
           coverSrc={coverRemovalPending ? null : pendingCoverFile ? coverPreviewUrl : coverSrc}
+          coverTier="large"
           coverPaletteId={coverPaletteId}
           spine={false}
           coverFit="full"

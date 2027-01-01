@@ -19,6 +19,7 @@ import * as storage from '../../storage'
 import type { StorageDriver } from '../../storage/driver'
 import { errorHandler } from '../../middleware/error'
 import { createId } from '../../lib/id'
+import { coverVariantKey, coverVariantKeys } from '../../lib/cover'
 import { executeUndoReceipt } from '../../lib/undo'
 import { convertTxtToEpub, TXT_EPUB_ARTIFACT_VERSION } from '../../lib/txt-to-epub'
 import { readProgressFile, writeProgressFile } from '../../lib/progress-file'
@@ -598,6 +599,29 @@ describe('lazy EPUB cover repair', () => {
     expect(metadata.format).toBe('webp')
     expect(metadata.width).toBe(480)
     expect(metadata.height).toBe(720)
+  })
+
+  it('derives small and large tiers lazily under separate variant keys', async () => {
+    const realJpg = await sharp({
+      create: { width: 1200, height: 1800, channels: 3, background: { r: 30, g: 120, b: 200 } },
+    }).jpeg().toBuffer()
+
+    const coverKey = 'blobs/co/tiered.cover.jpg'
+    const book = seedBook(db, userId, { coverKey })
+    mem.files.set(coverKey, realJpg)
+
+    const small = await getBookCoverContent(userId, book.id, { size: 'small' })
+    const large = await getBookCoverContent(userId, book.id, { size: 'large' })
+    const legacy = await getBookCoverContent(userId, book.id, { size: 'thumb' })
+
+    expect(small?.contentType).toBe('image/webp')
+    expect((await sharp(small!.data).metadata()).width).toBe(240)
+    expect(large?.contentType).toBe('image/webp')
+    expect((await sharp(large!.data).metadata()).width).toBe(960)
+    // The legacy `thumb` alias keeps resolving to the medium thumbnail.
+    expect((await sharp(legacy!.data).metadata()).width).toBe(480)
+    expect(mem.files.has(coverVariantKey(coverKey, 'small')!)).toBe(true)
+    expect(mem.files.has(coverVariantKey(coverKey, 'large')!)).toBe(true)
   })
 })
 describe('POST /api/v1/books upload membership', () => {
@@ -1518,8 +1542,9 @@ describe('deleteBook blob reference protection', () => {
     const orphanFile = 'blobs/or/orphan.epub'
     const orphanCover = 'blobs/or/orphan.cover.jpg'
     const orphanThumb = 'blobs/or/orphan.thumb.webp'
+    const orphanVariants = coverVariantKeys(orphanCover)
     const sharedStaged = 'blobs/or/shared.epub'
-    for (const key of [orphanFile, orphanCover, orphanThumb, sharedStaged]) {
+    for (const key of [orphanFile, orphanCover, orphanThumb, ...orphanVariants, sharedStaged]) {
       mem.files.set(key, Buffer.from('staged'))
     }
     db.insert(schema.blobs).values({ key: sharedStaged, size: 6, kind: 'book', createdAt: Date.now() }).run()
@@ -1530,6 +1555,7 @@ describe('deleteBook blob reference protection', () => {
     expect(mem.files.has(orphanFile)).toBe(false)
     expect(mem.files.has(orphanCover)).toBe(false)
     expect(mem.files.has(orphanThumb)).toBe(false)
+    for (const key of orphanVariants) expect(mem.files.has(key)).toBe(false)
     expect(mem.files.has(sharedStaged)).toBe(true)
   })
 })

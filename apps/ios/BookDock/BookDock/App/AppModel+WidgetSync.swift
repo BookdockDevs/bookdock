@@ -203,6 +203,7 @@ extension AppModel {
                     server: server,
                     account: account,
                     archive: false,
+                    tier: .medium,
                     maxPixelSize: 220
                 )
                 if case .image(let image) = loaded {

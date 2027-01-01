@@ -6,7 +6,7 @@ import { getDb } from '../../db/client'
 import { capturePrivateArchiveSnapshots } from '../../lib/personal-book-archive'
 import { blobKeyReferenced, deleteBlobRowIfUnreferenced } from '../../db/blob-refs'
 import { bookVersions, contentRevisions, instance, libraries, libraryBooks, libraryBookVersions, libraryMemberships } from '../../db/schema'
-import { coverThumbnailKey } from '../../lib/cover'
+import { coverVariantKeys } from '../../lib/cover'
 import { AppError, isUniqueViolation } from '../../middleware/error'
 import { getStorage } from '../../storage'
 import { createId } from '../../lib/id'
@@ -586,8 +586,9 @@ export async function deleteOrphanedBookVersions(versionIds: string[], opts?: { 
     if (blobKeyReferenced(key)) continue
     if (await storage.exists(key)) await storage.delete(key)
     deleteBlobRowIfUnreferenced(key)
-    const thumbKey = coverThumbnailKey(key)
-    if (thumbKey !== key && await storage.exists(thumbKey)) await storage.delete(thumbKey)
+    for (const variantKey of coverVariantKeys(key)) {
+      if (await storage.exists(variantKey)) await storage.delete(variantKey)
+    }
   }
   return doomed
 }

@@ -124,6 +124,8 @@ import app.bookdock.android.data.server.PublicationEntryBytes
 import app.bookdock.android.data.server.ReaderIdea
 import app.bookdock.android.data.server.ReaderAnnotationSnapshot
 import app.bookdock.android.data.server.RemoteReadingStore
+import app.bookdock.android.model.CoverLoad
+import app.bookdock.android.model.CoverTier
 import app.bookdock.android.model.BookNoteSort
 import app.bookdock.android.model.BookmarkState
 import app.bookdock.android.model.LibraryBookItem
@@ -221,7 +223,7 @@ fun ReaderScreen(
     remoteStore: RemoteReadingStore,
     serverForSession: (ServerAccount) -> BookDockServer?,
     onScheduleAnnotationFlush: (ServerAccount) -> Unit,
-    loadCover: suspend (LibraryBookItem) -> ByteArray?,
+    loadCover: CoverLoad,
     onUpdateAppearance: (Long, ReaderAppearanceConfig, ReaderAppearanceConfig) -> Unit,
     onApplyThemePatch: (Long, Boolean, JSONObject) -> Unit,
     onSelectPreset: (Long, String?) -> Unit,
@@ -1234,7 +1236,7 @@ fun ReaderScreen(
 
     LaunchedEffect(session.generation, session.coverItem) {
         val item = session.coverItem
-        coverBytes = if (item != null) loadCover(item) else null
+        coverBytes = if (item != null) loadCover(item, CoverTier.MEDIUM) else null
     }
 
     // Window brightness binding (reads actual system brightness to prevent jump on first drag).

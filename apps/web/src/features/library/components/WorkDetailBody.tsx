@@ -345,7 +345,7 @@ export default function WorkDetailBody({
     coverKey: selected.effective.coverKey,
     title: selected.effective.title,
     format: selected.format,
-    coverSrc: selectedMayHaveArtwork ? `/api/v1/books/${selected.bookVersionId}/cover?size=thumb&v=${encodeURIComponent(selected.effective.coverKey ?? 'auto')}` : null,
+    coverSrc: selectedMayHaveArtwork ? `/api/v1/books/${selected.bookVersionId}/cover?size=large&v=${encodeURIComponent(selected.effective.coverKey ?? 'auto')}` : null,
     coverPaletteKey: selected.effective.coverPaletteKey ?? selected.bookVersionId,
     size: selected.size,
   }

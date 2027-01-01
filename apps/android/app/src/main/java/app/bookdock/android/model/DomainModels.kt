@@ -197,12 +197,15 @@ sealed interface LibraryBookItem {
     val customPaletteId: String?
     val isDevice: Boolean
 
-    fun coverIdentity(accountScope: String?): String = when (this) {
-        is Device -> "$stableId:${book.contentRevision}:${book.hasCover}:${book.coverRevision}:${book.coverPaletteId ?: ""}"
-        is Server -> {
-            val revision = book.coverVersion ?: book.coverKey ?: book.coverUrl ?: book.updatedAtMs ?: book.revisionId
-            "$accountScope:$stableId:${book.libraryVersionLinkId}:$revision"
+    fun coverIdentity(accountScope: String?, tier: CoverTier = CoverTier.MEDIUM): String {
+        val base = when (this) {
+            is Device -> "$stableId:${book.contentRevision}:${book.hasCover}:${book.coverRevision}:${book.coverPaletteId ?: ""}"
+            is Server -> {
+                val revision = book.coverVersion ?: book.coverKey ?: book.coverUrl ?: book.updatedAtMs ?: book.revisionId
+                "$accountScope:$stableId:${book.libraryVersionLinkId}:$revision"
+            }
         }
+        return if (tier == CoverTier.MEDIUM) base else "$base:${tier.wire}"
     }
 
     data class Device(val book: DeviceBook) : LibraryBookItem {

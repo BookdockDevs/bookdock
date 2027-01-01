@@ -47,6 +47,8 @@ export interface BookCoverProps {
   showFormat?: boolean
   className?: string
   coverSrc?: string | null
+  /** Server cover tier for the derived cover URL; omitted/medium keeps the legacy URL. */
+  coverTier?: 'small' | 'medium' | 'large'
   coverPaletteId?: CoverPaletteId | null
   /**
    * Faux binding shading drawn over real artwork. It is a shelf affordance - it
@@ -75,10 +77,10 @@ function displayTitle(title: string): string {
   return trimmed.replace(EXT_RE, '') || trimmed
 }
 
-export default function BookCoverImage({ book, size = 'md', showFormat = true, className, coverSrc, coverPaletteId, spine = true, coverFit: coverFitOverride, frameless = false, artworkClassName, artworkOverlay }: BookCoverProps) {
+export default function BookCoverImage({ book, size = 'md', showFormat = true, className, coverSrc, coverTier = 'medium', coverPaletteId, spine = true, coverFit: coverFitOverride, frameless = false, artworkClassName, artworkOverlay }: BookCoverProps) {
   const source = coverSrc === undefined
     ? (book.coverKey || book.format === 'epub'
-      ? `/api/v1/books/${book.id}/cover?v=${encodeURIComponent(book.coverKey ?? 'auto')}`
+      ? `/api/v1/books/${book.id}/cover?v=${encodeURIComponent(book.coverKey ?? 'auto')}${coverTier !== 'medium' ? `&size=${coverTier}` : ''}`
       : null)
     : coverSrc
   const isLocalBlob = Boolean(source?.startsWith('blob:'))

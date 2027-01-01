@@ -22,7 +22,7 @@ import { recordActivityEvent } from '../../lib/activity-events'
 import { createId } from '../../lib/id'
 import { issueUndoReceipt, sameSnapshotValue } from '../../lib/undo'
 import { getStorage } from '../../storage'
-import { blobKey, coverThumbnailKey, detectImageExtension, generateCoverThumbnail } from '../../lib/cover'
+import { blobKey, coverThumbnailKey, coverVariantKeys, detectImageExtension, generateCoverThumbnail } from '../../lib/cover'
 import { sha256 } from '../../lib/hash'
 import { assertLibraryBrowsable, deleteOrphanedBookVersions, getLibraryTrashSettings, getOwnsSourceVersionIds, getMaintainableVersionLinkIds as getMaintainableLinkIds, isLibraryManager, isLibraryTrashEnabled, requireLibraryManager, requireLibraryOwner, assertCanContribute, resolveContributorRelation } from './library-access'
 import {
@@ -1278,7 +1278,7 @@ export async function updateCatalogBookCover(actorId: string, libraryId: string,
       }
     })
   } catch (err) {
-    for (const key of [coverKey, coverThumbnailKey(coverKey)]) {
+    for (const key of [coverKey, ...coverVariantKeys(coverKey)]) {
       if (await storage.exists(key)) await storage.delete(key)
     }
     throw err
@@ -1407,7 +1407,7 @@ export async function updateCatalogVersionCover(
       syncWorkProjection(tx, libraryId, libraryBookId)
     })
   } catch (err) {
-    for (const key of [coverKey, coverThumbnailKey(coverKey)]) {
+    for (const key of [coverKey, ...coverVariantKeys(coverKey)]) {
       if (await storage.exists(key)) await storage.delete(key)
     }
     throw err
@@ -1499,7 +1499,7 @@ async function stageCoverBlob(file: File) {
 async function discardStagedCover(coverKey: string) {
   const db = getDb()
   const storage = getStorage()
-  for (const key of [coverKey, coverThumbnailKey(coverKey)]) {
+  for (const key of [coverKey, ...coverVariantKeys(coverKey)]) {
     if (db.select({ key: blobs.key }).from(blobs).where(eq(blobs.key, key)).get()) continue
     if (await storage.exists(key)) await storage.delete(key)
   }

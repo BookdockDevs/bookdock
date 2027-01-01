@@ -101,6 +101,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.model.CoverDisplayMode
+import app.bookdock.android.model.CoverLoad
+import app.bookdock.android.model.CoverPeek
+import app.bookdock.android.model.CoverTier
 import app.bookdock.android.model.DirectoryKind
 import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.MorandiPalette
@@ -144,8 +147,8 @@ fun LibraryGalleryView(
     topContentPadding: Dp,
     bottomContentPadding: Dp,
     filterChips: @Composable (() -> Unit)?,
-    peekCover: (LibraryBookItem) -> ByteArray?,
-    loadCover: suspend (LibraryBookItem) -> ByteArray?,
+    peekCover: CoverPeek,
+    loadCover: CoverLoad,
     onOpenBook: (LibraryBookItem) -> Unit,
     onOpenDetail: (LibraryBookItem) -> Unit,
     galleryDetail: suspend (LibraryBookItem) -> app.bookdock.android.model.BookArchiveDetail?,
@@ -703,8 +706,8 @@ private fun GalleryStageCover(
     tiltX: Float,
     tiltY: Float,
     interactionEnabled: Boolean,
-    peekCover: (LibraryBookItem) -> ByteArray?,
-    loadCover: suspend (LibraryBookItem) -> ByteArray?,
+    peekCover: CoverPeek,
+    loadCover: CoverLoad,
     onDominantExtracted: (Color) -> Unit,
     onClick: () -> Unit,
     menuContent: @Composable androidx.compose.foundation.layout.ColumnScope.((() -> Unit) -> Unit) -> Unit,
@@ -715,12 +718,12 @@ private fun GalleryStageCover(
     val haptics = LocalHapticFeedback.current
     val anchorKey = "gallery:${book.stableId}"
     val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
-    var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(book)) }
+    var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(book, CoverTier.LARGE)) }
     var coverBounds by remember { mutableStateOf<Rect?>(null) }
 
     LaunchedEffect(coverIdentity) {
         if (coverBytes == null) {
-            coverBytes = loadCover(book)
+            coverBytes = loadCover(book, CoverTier.LARGE)
         }
         val bytes = coverBytes ?: return@LaunchedEffect
         val color = withContext(Dispatchers.Default) { extractDominantColor(bytes) }
@@ -790,6 +793,7 @@ private fun GalleryStageCover(
                                         customPaletteId = book.customPaletteId,
                                         coverBytes = coverBytes,
                                         displayMode = displayMode,
+                                        tier = CoverTier.LARGE,
                                         heroPlaceholder = true,
                                         naturalAspectInFullMode = true,
                                         cornerRadius = 8.dp,
@@ -847,6 +851,7 @@ private fun GalleryStageCover(
             customPaletteId = book.customPaletteId,
             coverBytes = coverBytes,
             displayMode = displayMode,
+            tier = CoverTier.LARGE,
             heroPlaceholder = true,
             naturalAspectInFullMode = true,
             cornerRadius = 8.dp,

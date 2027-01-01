@@ -43,7 +43,7 @@ import { readingCompatibleRevisions } from '../../lib/reading-coverage'
 import { cleanContentBlobKeys } from '../../lib/content-file-lifecycle'
 import { capturePrivateArchiveSnapshots, deleteOwnedIdeasInTx, deleteOwnedReviewsInTx } from '../../lib/personal-book-archive'
 import { deleteProgressFile, readProgressFile, writeProgressFile } from '../../lib/progress-file'
-import { coverThumbnailKey, detectImageExtension, blobKey, generateCoverThumbnail } from '../../lib/cover'
+import { type CoverSize, blobKey, coverThumbnailKey, coverVariantKey, coverVariantKeys, detectImageExtension, generateCoverThumbnail, generateCoverVariant } from '../../lib/cover'
 import { log } from '../../lib/logger'
 import { bookMetadataSchema, LibrarySearchError, normalizeAuthors, normalizeCategoryPath, normalizeTagNames, type AppendContentCandidate, type BookSaveReq, type AppendContentPreviewRes, type BatchOrganizeReq, type BatchSelectionItem, type BookFormat, type BookMetadata, type BookMembershipReq, type CoverPaletteId, type Chapter, type HiddenReason, type LibraryVersionKind, type PrivateBatchShelfReq, type PrivateBatchUpdateReq, type PublishedLinkInfo, type SearchScope, type TocPreviewChapter, type TocPreviewRes, type TocRulePattern, type TrashSettings } from '@bookdock/shared'
 
@@ -668,7 +668,7 @@ export async function cleanupStagedUpload(upload: { fileKey: string; coverKey: s
   const keys = [upload.fileKey]
   if (upload.coverKey) {
     const registered = db.select({ key: blobs.key }).from(blobs).where(eq(blobs.key, upload.coverKey)).get()
-    if (!registered) keys.push(upload.coverKey, coverThumbnailKey(upload.coverKey))
+    if (!registered) keys.push(upload.coverKey, ...coverVariantKeys(upload.coverKey))
   }
   for (const key of keys) {
     const registered = db.select({ key: blobs.key }).from(blobs).where(eq(blobs.key, key)).get()
@@ -681,7 +681,7 @@ export async function cleanupStagedUpload(upload: { fileKey: string; coverKey: s
 export async function cleanupStagedCover(coverKey: string): Promise<void> {
   const db = getDb()
   const storage = getStorage()
-  for (const key of [coverKey, coverThumbnailKey(coverKey)]) {
+  for (const key of [coverKey, ...coverVariantKeys(coverKey)]) {
     const registered = db.select({ key: blobs.key }).from(blobs).where(eq(blobs.key, key)).get()
     if (registered) continue
     if (await storage.exists(key)) await storage.delete(key)
@@ -3260,16 +3260,28 @@ export async function getBookCover(userId: string | null, bookId: string): Promi
 export async function getBookCoverContent(
   userId: string | null,
   bookId: string,
-  opts?: { size?: 'original' | 'thumb' },
+  opts?: { size?: CoverSize },
 ): Promise<{ data: Buffer; contentType: string; ext: string } | null> {
   const cover = await getBookCover(userId, bookId)
   if (!cover) return null
   return getBookCoverContentByKey(cover.coverKey, opts?.size)
 }
 
+function coverContentType(ext: string): string {
+  return ext === 'png'
+    ? 'image/png'
+    : ext === 'webp'
+      ? 'image/webp'
+      : ext === 'gif'
+        ? 'image/gif'
+        : ext === 'svg'
+          ? 'image/svg+xml'
+          : 'image/jpeg'
+}
+
 export async function getBookCoverContentByKey(
   coverKey: string,
-  size: 'original' | 'thumb' = 'thumb',
+  size: CoverSize = 'medium',
 ): Promise<{ data: Buffer; contentType: string; ext: string } | null> {
   const storage = getStorage()
   if (!(await storage.exists(coverKey))) return null
@@ -3278,39 +3290,28 @@ export async function getBookCoverContentByKey(
 
   if (size === 'original' || ext === 'svg') {
     const data = await bufferFromStream(await storage.get(coverKey))
-    const contentType = ext === 'png'
-      ? 'image/png'
-      : ext === 'webp'
-        ? 'image/webp'
-        : ext === 'gif'
-          ? 'image/gif'
-          : ext === 'svg'
-            ? 'image/svg+xml'
-            : 'image/jpeg'
-    return { data, contentType, ext }
+    return { data, contentType: coverContentType(ext), ext }
   }
 
-  const thumbKey = coverThumbnailKey(coverKey)
-  if (await storage.exists(thumbKey)) {
-    const data = await bufferFromStream(await storage.get(thumbKey))
+  const tier = size === 'thumb' ? 'medium' : size
+  const variantKey = coverVariantKey(coverKey, tier)
+  if (!variantKey) {
+    const data = await bufferFromStream(await storage.get(coverKey))
+    return { data, contentType: coverContentType(ext), ext }
+  }
+  if (await storage.exists(variantKey)) {
+    const data = await bufferFromStream(await storage.get(variantKey))
     return { data, contentType: 'image/webp', ext: 'webp' }
   }
 
   const original = await bufferFromStream(await storage.get(coverKey))
-  const thumb = await generateCoverThumbnail(original, ext)
-  if (thumb) {
-    await storage.put(thumbKey, thumb)
-    return { data: thumb, contentType: 'image/webp', ext: 'webp' }
+  const variant = await generateCoverVariant(original, tier, ext)
+  if (variant) {
+    await storage.put(variantKey, variant)
+    return { data: variant, contentType: 'image/webp', ext: 'webp' }
   }
 
-  const contentType = ext === 'png'
-    ? 'image/png'
-    : ext === 'webp'
-      ? 'image/webp'
-      : ext === 'gif'
-        ? 'image/gif'
-        : 'image/jpeg'
-  return { data: original, contentType, ext }
+  return { data: original, contentType: coverContentType(ext), ext }
 }
 
 export async function removeBookCover(userId: string, bookId: string) {
@@ -4273,9 +4274,8 @@ export async function deleteBook(userId: string, bookId: string, opts?: { delete
       .where(eq(libraryBookVersions.coverKey, coverKey)).get()
     if ((coverRefs?.count ?? 0) === 0 && (versionCoverRefs?.count ?? 0) === 0 && !blobKeyReferenced(coverKey)) {
       if (await storage.exists(coverKey)) await storage.delete(coverKey)
-      const thumbKey = coverThumbnailKey(coverKey)
-      if (await storage.exists(thumbKey)) {
-        await storage.delete(thumbKey)
+      for (const variantKey of coverVariantKeys(coverKey)) {
+        if (await storage.exists(variantKey)) await storage.delete(variantKey)
       }
       db.delete(blobs).where(eq(blobs.key, coverKey)).run()
     }

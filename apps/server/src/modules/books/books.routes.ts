@@ -55,6 +55,7 @@ import { decodeTextBuffer } from '../../formats/txt'
 import { exportEpubBook, exportTxtBook } from './txt-export'
 import { getEditorAccess, getEditorTxtBodies, getEditorTxtOutline, previewEditorTxtRechapter, readEditorEpub, saveEditorEpubContent, saveEditorTxtContent } from './content-editor.service'
 import { checkLocalBookDuplicate, importLocalBookFromClient } from './local-import.service'
+import { resolveCoverSizeParam } from '../../lib/cover'
 
 const booksRoutes = new Hono()
 const appendOptionsSchema = appendContentSchema.pick({ startOffset: true })
@@ -600,7 +601,7 @@ booksRoutes.delete('/:id/permanent', async (c) => {
 booksRoutes.get('/:id/cover', async (c) => {
   const readerId = requestUserId(c)
   const id = c.req.param('id')
-  const size = c.req.query('size') === 'original' ? 'original' : 'thumb'
+  const size = resolveCoverSizeParam(c.req.query('size'))
   const download = c.req.query('download') === '1' || c.req.query('download') === 'true'
   const cover = await getBookCoverContent(readerId, id, { size })
   if (!cover) {

@@ -8,6 +8,7 @@ All notable changes to Bookdock are documented here.
 
 - Android and iOS now follow the Web reader’s manual timer behavior. Leaving the reader suspends timing for a configurable grace period, and closing the save dialog keeps the timer paused for later. The iOS Live Activity can still keep timing in the background.
 - Qidian metadata lookup now returns larger 600px covers and fills book tags from reader tags instead of editorial labels. Existing 300px cover URLs remain supported.
+- The Web book detail view and cover editor now load a higher-resolution cover, while lists and grids keep the smaller cached thumbnails.
 
 ### Fixed
 
@@ -1779,6 +1780,7 @@ All notable changes to Bookdock are documented here.
 
 - Android 和 iOS 现在与 Web 阅读器的手动计时行为一致。离开阅读器后，计时会在可配置的宽限期内暂停；关闭保存面板会保持暂停状态，方便稍后继续。iOS 实时活动仍支持后台计时。
 - 起点元数据查询现在返回更大尺寸的 600px 封面，并从读者标签填充书籍标签，不再使用编辑标签。已有的 300px 封面链接仍然可用。
+- Web 书籍详情页和封面编辑现在加载更高分辨率的封面，列表和网格继续使用较小的缓存缩略图。
 
 #### 修复
 
