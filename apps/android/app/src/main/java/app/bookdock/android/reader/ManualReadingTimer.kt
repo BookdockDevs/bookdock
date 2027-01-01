@@ -35,7 +35,7 @@ data class ManualTimerAnchor(
 )
 
 /**
- * Pure monotonic state machine for foreground manual reading timing.
+ * Pure monotonic state machine for manual reading timing.
  * Mirrors iOS `ReadingScreen+TimerAndSpeech.swift` (`startTimer`, `toggleManualTimerPause`, `stopTimer`).
  */
 data class ManualReadingTimerState(
@@ -149,6 +149,10 @@ data class ManualTimerDraft(
     val end: ManualTimerAnchor,
     val expiresAt: Long?,
 ) {
+    // A sleeping device can delay checkpoints past the grace deadline while the live timer still owns it.
+    fun shouldSettle(now: Long, activeTimerId: String?): Boolean =
+        expiresAt != null && now >= expiresAt && timer.id != activeTimerId
+
     fun restore(now: Long, uptime: Long): ManualReadingTimerState? = when {
         expiresAt == null -> timer
         now >= expiresAt -> null

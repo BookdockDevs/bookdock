@@ -1004,7 +1004,7 @@ class AppViewModel(context: Context) {
     private val timerBody = app.bookdock.android.reader.AutomaticTimerBody()
     private var timerClaim: app.bookdock.android.reader.AutomaticTimerClaim? = null
     private var manualTimerClaim: app.bookdock.android.reader.AutomaticTimerClaim? = null
-    private var manualTimerActive = false
+    private var activeManualTimerId: String? = null
     private val timerSettlement = Mutex()
     private val timerUploads = Mutex()
     private var timerUploadJob: Job? = null
@@ -4132,7 +4132,7 @@ class AppViewModel(context: Context) {
         lastDeviceArchiveAllBooks = emptyList()
         pauseAndFlushReadingTimer()
         releaseManualTimerClaim()
-        manualTimerActive = false
+        activeManualTimerId = null
         trialImages = emptyMap()
         lastThemeDeletion = null
         readingTimer.loadDraft(null)
@@ -4269,7 +4269,7 @@ class AppViewModel(context: Context) {
             ResidentReaderSlot.release()
             if (readingTimerContent is ReadingContent.Server) pauseAndFlushReadingTimer()
             releaseManualTimerClaim()
-            manualTimerActive = false
+            activeManualTimerId = null
             trialImages = emptyMap()
             lastThemeDeletion = null
             resetArchiveDetail()
@@ -5643,13 +5643,13 @@ class AppViewModel(context: Context) {
     }
 
     private fun canRunAutomaticTimer(): Boolean =
-        !manualTimerActive && _state.value.automaticReadingTimer && appForegrounded &&
+        activeManualTimerId == null && _state.value.automaticReadingTimer && appForegrounded &&
             _state.value.activeReader?.let { timerBody.visible(it.generation) } == true
 
-    fun setManualTimerActive(active: Boolean) {
-        if (manualTimerActive == active) return
-        manualTimerActive = active
-        if (active) {
+    fun setActiveManualTimer(id: String?) {
+        if (activeManualTimerId == id) return
+        activeManualTimerId = id
+        if (id != null) {
             timerBody.discardJump()
             val settleKey = _state.value.activeReader?.content?.bookKey ?: readingTimerContent?.bookKey
             parkCurrentTimerDraft(android.os.SystemClock.elapsedRealtime() / 1000.0)
@@ -5967,7 +5967,7 @@ class AppViewModel(context: Context) {
             val reader = _state.value.activeReader?.content
             val sameBook = reader?.bookKey == draft.key
             val revisionChanged = sameBook && reader?.revisionId != draft.timer.revisionId
-            if (!revisionChanged && (draft.expiresAt == null || draft.expiresAt > nowMs)) continue
+            if (!revisionChanged && !draft.shouldSettle(nowMs, activeManualTimerId)) continue
             val session = draft.timer.finish(0L, draft.end)
             if (session != null) {
                 try {

@@ -1032,6 +1032,8 @@
         <item quantity="other">%1$s · %2$d days</item>
     </plurals>
     <string name="archive_confirm_period">Confirm</string>
+    <string name="reader_timer_channel">Reading Timer</string>
+    <string name="reader_timer_end">End</string>
     <string name="reader_timer_start">Start timer</string>
     <string name="reader_timer_pause">Pause timer</string>
     <string name="reader_timer_resume">Resume timer</string>

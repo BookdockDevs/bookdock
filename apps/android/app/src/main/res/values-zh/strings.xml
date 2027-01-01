@@ -1025,6 +1025,8 @@
         <item quantity="other">%1$s · %2$d 天</item>
     </plurals>
     <string name="archive_confirm_period">确定</string>
+    <string name="reader_timer_channel">阅读计时</string>
+    <string name="reader_timer_end">结束</string>
     <string name="reader_timer_start">开始计时</string>
     <string name="reader_timer_pause">暂停计时</string>
     <string name="reader_timer_resume">继续计时</string>

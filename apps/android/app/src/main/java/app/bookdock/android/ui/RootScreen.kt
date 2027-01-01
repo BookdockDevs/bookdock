@@ -1818,7 +1818,7 @@ fun RootScreen(
                     onSingleHandModeChange = viewModel::setReaderSingleHandMode,
                     onPortraitLockChange = viewModel::setReaderPortraitLock,
                     onTimerBodyVisibilityChange = viewModel::setReaderTimerBodyVisible,
-                    onManualTimerActiveChange = viewModel::setManualTimerActive,
+                    onActiveManualTimerChange = viewModel::setActiveManualTimer,
                     onRenewManualTimerClaim = viewModel::renewManualTimerClaim,
                     onReleaseManualTimerClaim = viewModel::releaseManualTimerClaim,
                     onCommitManualReadingTime = viewModel::commitManualReadingTime,

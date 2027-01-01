@@ -73,9 +73,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.platform.LocalContext
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Bundled speech configuration passed into `ReaderScreen` so adding TTS
@@ -174,7 +172,7 @@ fun rememberReaderSpeechSession(
     host: ReaderSpeechHost?,
     readyProvider: () -> Boolean,
     titleProvider: () -> String,
-    coverBytes: ByteArray?,
+    artwork: Bitmap?,
     bridgeProvider: () -> PublicationWebView?,
     chapterProvider: () -> String?,
     anchorKeyProvider: () -> String?,
@@ -206,14 +204,8 @@ fun rememberReaderSpeechSession(
     DisposableEffect(session) {
         onDispose { session?.controller?.dispose() }
     }
-    LaunchedEffect(session, coverBytes) {
-        val target = session ?: return@LaunchedEffect
-        val decoded = if (coverBytes != null && coverBytes.isNotEmpty()) {
-            withContext(Dispatchers.IO) { decodeSpeechArtwork(coverBytes, maxPixelSize = 600) }
-        } else {
-            null
-        }
-        target.controller.updateArtwork(decoded)
+    LaunchedEffect(session, artwork) {
+        session?.controller?.updateArtwork(artwork)
     }
     LaunchedEffect(session?.sheetOpen, session) {
         if (session != null && session.sheetOpen && session.systemVoices.isEmpty()) {
@@ -223,7 +215,7 @@ fun rememberReaderSpeechSession(
     return session
 }
 
-private fun decodeSpeechArtwork(bytes: ByteArray, maxPixelSize: Int): Bitmap? = runCatching {
+internal fun decodeReaderArtwork(bytes: ByteArray, maxPixelSize: Int): Bitmap? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null

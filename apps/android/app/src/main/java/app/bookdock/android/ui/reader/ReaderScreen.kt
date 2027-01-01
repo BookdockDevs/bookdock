@@ -1,12 +1,20 @@
 package app.bookdock.android.ui.reader
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.os.Build
 import android.os.SystemClock
 import android.view.WindowManager
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -143,6 +151,7 @@ import app.bookdock.android.reader.AutoReadingStatus
 import app.bookdock.android.reader.ManualReadingTimerState
 import app.bookdock.android.reader.ManualTimerAnchor
 import app.bookdock.android.reader.ManualTimerDraft
+import app.bookdock.android.reader.ReadingTimerNotification
 import app.bookdock.android.reader.PageDirection
 import app.bookdock.android.reader.PublicationWebView
 import app.bookdock.android.reader.ResidentReaderSlot
@@ -256,7 +265,7 @@ fun ReaderScreen(
     onSingleHandModeChange: (Boolean) -> Unit = {},
     onPortraitLockChange: (Boolean) -> Unit = {},
     onTimerBodyVisibilityChange: (Long, Boolean, Boolean) -> Unit = { _, _, _ -> },
-    onManualTimerActiveChange: (Boolean) -> Unit = {},
+    onActiveManualTimerChange: (String?) -> Unit = {},
     onRenewManualTimerClaim: (ReadingContent, Long, Boolean, () -> Unit) -> Unit = { _, _, _, _ -> },
     onReleaseManualTimerClaim: () -> Unit = {},
     onCommitManualReadingTime: suspend (ReadingContent, ReadingSession, ReadingSession) -> Result<Unit> = { _, _, _ -> Result.success(Unit) },
@@ -282,7 +291,7 @@ fun ReaderScreen(
     val latestAppearance by rememberUpdatedState(appearance)
     val latestSingleHandMode by rememberUpdatedState(singleHandMode)
     val latestTimerBodyCallback by rememberUpdatedState(onTimerBodyVisibilityChange)
-    val latestManualTimerActive by rememberUpdatedState(onManualTimerActiveChange)
+    val latestActiveManualTimer by rememberUpdatedState(onActiveManualTimerChange)
     val latestRenewManualClaim by rememberUpdatedState(onRenewManualTimerClaim)
     val latestReleaseManualClaim by rememberUpdatedState(onReleaseManualTimerClaim)
     var resolvedAppearance by remember(session.generation) { mutableStateOf(appearance) }
@@ -331,13 +340,18 @@ fun ReaderScreen(
     var showAutoReadingSheet by remember(session.generation) { mutableStateOf(false) }
     var chromeVisible by remember(session.generation) { mutableStateOf(false) }
     var coverBytes by remember(session.generation) { mutableStateOf<ByteArray?>(null) }
+    var readerArtwork by remember(session.generation, coverBytes) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(session.generation, coverBytes) {
+        val bytes = coverBytes?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        readerArtwork = withContext(Dispatchers.IO) { decodeReaderArtwork(bytes, maxPixelSize = 600) }
+    }
     val speechSession = rememberReaderSpeechSession(
         mountKey = mountKey,
         account = connectedAccount,
         host = speechHost,
         readyProvider = { ready },
         titleProvider = { session.title },
-        coverBytes = coverBytes,
+        artwork = readerArtwork,
         bridgeProvider = { if (ready) webViewRef else null },
         chapterProvider = { currentChapterTitle },
         anchorKeyProvider = { currentCfi },
@@ -644,7 +658,27 @@ fun ReaderScreen(
         }
         refreshReplacementList(triggerRemount = true)
     }
-    val timerLocked = manualTimer != null || pendingManualTime != null
+    val timerNotification = remember(context, session.generation) { ReadingTimerNotification(context) }
+    val timerActivity = LocalActivity.current as? ComponentActivity
+    val latestTimerTitle by rememberUpdatedState(session.title)
+    val timerCover = remember(timerNotification, readerArtwork, manualTimer != null) {
+        if (manualTimer != null) readerArtwork?.let(timerNotification::coverThumbnail) else null
+    }
+    val latestTimerCover by rememberUpdatedState(timerCover)
+    val timerPercent = currentFraction?.takeIf { it.isFinite() }?.let {
+        Math.round(it.coerceIn(0.0, 1.0) * 100).toInt()
+    }
+    val latestPercent by rememberUpdatedState(timerPercent)
+
+    fun updateTimerNotification() {
+        val timer = manualTimer
+        if (timer == null || pendingManualTime != null) timerNotification.hide()
+        else timerNotification.show(timer, latestTimerTitle, latestPercent, latestTimerCover)
+    }
+
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        updateTimerNotification()
+    }
 
     fun timerBookId(): String? = when (val c = session.content) {
         is ReadingContent.Device -> c.bookId
@@ -663,8 +697,19 @@ fun ReaderScreen(
     fun suspendManualTimer() {
         val timer = manualTimer ?: return
         checkpointManualTimer()
-        if (!timer.isPaused) manualTimer = null
+        timerNotification.hide()
+        if (!timer.isPaused) {
+            manualTimer = null
+            latestActiveManualTimer(null)
+        }
         latestReleaseManualClaim()
+    }
+
+    fun refreshManualTimerNotification() {
+        updateTimerNotification()
+        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+            !timerNotification.canContinue()
+        ) suspendManualTimer()
     }
 
     fun claimManualTimer(now: Long, explicit: Boolean) {
@@ -673,6 +718,7 @@ fun ReaderScreen(
             if (current != null && !current.isPaused) {
                 manualTimer = current.togglePause(SystemClock.elapsedRealtime(), System.currentTimeMillis())
                 checkpointManualTimer()
+                updateTimerNotification()
                 latestReleaseManualClaim()
             }
         }
@@ -685,7 +731,7 @@ fun ReaderScreen(
         } ?: return
         val now = System.currentTimeMillis()
         val restored = draft.restore(now, SystemClock.elapsedRealtime()) ?: return
-        latestManualTimerActive(true)
+        latestActiveManualTimer(restored.id)
         manualTimer = restored
         if (!restored.isPaused) {
             checkpointManualTimer()
@@ -697,7 +743,6 @@ fun ReaderScreen(
         val bookId = timerBookId() ?: return
         if (manualTimer != null) return
         val nowMs = System.currentTimeMillis()
-        latestManualTimerActive(true)
         manualTimer = ManualReadingTimerState(
             startedAtMs = nowMs,
             startUptimeMs = SystemClock.elapsedRealtime(),
@@ -706,8 +751,12 @@ fun ReaderScreen(
             revisionId = session.content.revisionId,
             bookId = bookId,
         )
+        latestActiveManualTimer(manualTimer?.id)
         checkpointManualTimer()
         claimManualTimer(nowMs, explicit = true)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     fun toggleManualTimerPause() {
@@ -715,12 +764,18 @@ fun ReaderScreen(
         val now = System.currentTimeMillis()
         manualTimer = current.togglePause(SystemClock.elapsedRealtime(), now)
         checkpointManualTimer()
+        updateTimerNotification()
         if (current.isPaused) claimManualTimer(now, explicit = true) else latestReleaseManualClaim()
     }
 
     fun stopManualTimer() {
         val current = manualTimer ?: return
-        if (!current.isPaused) toggleManualTimerPause()
+        timerNotification.hide()
+        if (!current.isPaused) {
+            manualTimer = current.togglePause(SystemClock.elapsedRealtime(), System.currentTimeMillis())
+            checkpointManualTimer()
+            latestReleaseManualClaim()
+        }
         val finished = manualTimer?.finish(
             nowUptimeMs = SystemClock.elapsedRealtime(),
             endAnchor = ManualTimerAnchor(currentCfi, currentFraction),
@@ -1223,13 +1278,31 @@ fun ReaderScreen(
     androidx.compose.runtime.SideEffect {
         latestTimerBodyCallback(session.generation, bodyVisible, panelOpen)
     }
-    LaunchedEffect(session.generation, timerLocked) {
-        latestManualTimerActive(timerLocked)
+    DisposableEffect(timerNotification, timerActivity, lifecycleOwner) {
+        val detach = timerNotification.listen(
+            timerActivity,
+            onPauseChange = { paused ->
+                if (manualTimer?.isPaused == !paused && pendingManualTime == null) toggleManualTimerPause()
+            },
+            onEnd = ::stopManualTimer,
+            onDismiss = {
+                if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) suspendManualTimer()
+            },
+        )
+        onDispose { detach() }
+    }
+    LaunchedEffect(timerNotification, manualTimer?.id, pendingManualTime, timerPercent, session.title, timerCover) {
+        latestActiveManualTimer(manualTimer?.id)
+        updateTimerNotification()
     }
     LaunchedEffect(session.generation, manualTimer) {
         if (manualTimer?.isPaused != false) return@LaunchedEffect
         while (true) {
             checkpointManualTimer()
+            if (timerNotification.needsRenewal()) {
+                refreshManualTimerNotification()
+                if (manualTimer == null) break
+            }
             delay(5_000L)
             if (manualTimer?.isPaused != false) break
             claimManualTimer(System.currentTimeMillis(), explicit = false)
@@ -1242,10 +1315,11 @@ fun ReaderScreen(
                 Lifecycle.Event.ON_RESUME -> {
                     webViewRef?.setPrefetchActive(true)
                     restoreManualTimer()
+                    updateTimerNotification()
                 }
                 Lifecycle.Event.ON_STOP -> {
                     webViewRef?.setPrefetchActive(false)
-                    suspendManualTimer()
+                    if (timerNotification.canContinue()) checkpointManualTimer() else suspendManualTimer()
                 }
                 else -> {}
             }
@@ -1274,7 +1348,7 @@ fun ReaderScreen(
     DisposableEffect(session.generation) {
         onDispose {
             suspendManualTimer()
-            latestManualTimerActive(false)
+            latestActiveManualTimer(null)
         }
     }
     val hideSystemBars = ready && !chromeVisible && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet && !showAiSheet && !showAutoReadingSheet && failureMessage == null
