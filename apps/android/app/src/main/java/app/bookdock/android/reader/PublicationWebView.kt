@@ -202,6 +202,7 @@ sealed interface ReaderBridgeEvent {
     ) : ReaderBridgeEvent
     data class AppearancePatchResolved(val forBook: Boolean, val fields: JSONObject) : ReaderBridgeEvent
     data class AnnotationsUpdating(val updating: Boolean) : ReaderBridgeEvent
+    data class NativeGutterLimit(val limit: Double) : ReaderBridgeEvent
     data object ReopenForAppearance : ReaderBridgeEvent
     data class NavigationHistory(val canGoBack: Boolean, val canGoForward: Boolean) : ReaderBridgeEvent
     data class SearchUpdate(
@@ -834,6 +835,10 @@ class PublicationWebView(
                         )
                     }
                     "annotations-updating" -> emit(ReaderBridgeEvent.AnnotationsUpdating(data.optBoolean("updating", false)))
+                    "native-gutter-limit" -> {
+                        val limit = data.optDouble("limit", Double.NaN)
+                        if (!limit.isNaN()) emit(ReaderBridgeEvent.NativeGutterLimit(limit))
+                    }
                     "reopen-for-appearance" -> emit(ReaderBridgeEvent.ReopenForAppearance)
                     "sync-restored" -> {
                         if (data.has("updatedAt") && !data.isNull("updatedAt")) {
@@ -898,6 +903,12 @@ class PublicationWebView(
         put("serverSearch", serverSearchEnabled && source is PublicationSource.ManifestStream)
         put("searchHistory", JSONArray(initialSearchHistory))
         put("chapterRemainingTimeTemplate", context.getString(R.string.chapter_remaining_time_template))
+        put("nativeInlineMedia", true)
+        put("touchAnnotationHitArea", true)
+        put("deferInitialPosition", true)
+        put("trackReadingActivity", true)
+        // Caps the user-requested side gutters; tablet tier matches the iOS 120pt limit.
+        put("nativeGutterLimit", if (resources.configuration.smallestScreenWidthDp >= 600) 120 else 44)
         put("progress", initialProgress?.toRestoreJson())
         if (source is PublicationSource.LocalFile) {
             put("localArchiveSize", source.file.length())
@@ -1500,9 +1511,19 @@ class PublicationWebView(
         evaluateJavascript("window.bookdockReader?.bookmarks($bookmarksArr)", null)
     }
 
-    fun requestBookmarkAction(requestId: Long, defaultLabel: String) {
+    fun setWordsPerMinute(value: Double?) {
+        evaluateJavascript("window.bookdockReader?.setWordsPerMinute(${value ?: "null"})", null)
+    }
+
+    fun requestBookmarkAction(requestId: Long, defaultLabel: String, expected: BookmarkState? = null) {
         val escaped = JSONObject.quote(defaultLabel)
-        evaluateJavascript("window.bookdockReader?.bookmarkAction($requestId, $escaped)", null)
+        val expectedArg = expected?.takeIf { it.canToggle && it.cfi != null }?.let { state ->
+            JSONObject().apply {
+                put("cfi", state.cfi ?: JSONObject.NULL)
+                put("id", state.id ?: JSONObject.NULL)
+            }
+        }?.toString() ?: "null"
+        evaluateJavascript("window.bookdockReader?.bookmarkAction($requestId, $escaped, $expectedArg)", null)
     }
 
     fun setFocusedAnnotation(cfi: String?, isFriend: Boolean = false) {

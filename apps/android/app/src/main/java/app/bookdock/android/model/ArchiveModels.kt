@@ -438,6 +438,7 @@ data class BookArchiveDetail(
     val wordState: String = "unknown",
     val referenceDurationSeconds: Int = 0,
     val remainingSeconds: Int? = null,
+    val wordsPerMinute: Double? = null,
     val earliestDate: String? = null,
     val dataVersion: Long? = null,
     val nextSessionCursor: String? = null,

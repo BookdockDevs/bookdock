@@ -7,6 +7,7 @@ import app.bookdock.android.data.server.ArchiveHomeStore
 import java.time.LocalDate
 import kotlinx.coroutines.ensureActive
 import app.bookdock.android.data.device.DeviceReadingStatistics
+import app.bookdock.android.data.device.DeviceReadingWordCount
 import app.bookdock.android.model.ArchiveStatsRange
 import app.bookdock.android.model.ArchiveReadCache
 import app.bookdock.android.model.MetadataExecution
@@ -5667,7 +5668,9 @@ class AppViewModel(context: Context) {
         if (tab == RootTab.LIBRARY && appForegrounded) {
             val server = activeServer ?: return
             val account = _state.value.connectedAccount ?: return
-            visibleRefreshJob = scope.launch { refreshVisibleLibrary(server, account) }
+            // Tab switches reuse the same 5s per-scope coalesce as reader-close refreshes;
+            // user-initiated refreshes (pull-to-refresh, re-tap) stay unthrottled.
+            visibleRefreshJob = scope.launch { refreshVisibleLibrary(server, account, allowRecent = true) }
         } else if (tab == RootTab.ARCHIVE && archiveRefreshJob?.isActive != true) {
             val elapsed = android.os.SystemClock.elapsedRealtime() - lastArchiveHomeRefreshMs
             if (lastArchiveHomeRefreshMs == 0L || elapsed >= VISIBLE_REFRESH_COALESCE_MS) {
@@ -6957,6 +6960,41 @@ class AppViewModel(context: Context) {
             (!target.isDevice && (activeServer !== server || _state.value.connectedAccount != account))) return null
         bookCache.put(cacheKey, detail)
         return detail
+    }
+
+    // Reading pace is optional. Keep the EPUB scan and server request scoped to the reader
+    // without changing the archive screen's owner or delaying gallery and archive details.
+    suspend fun readerWordsPerMinute(content: ReadingContent): Double? {
+        return try {
+            when (content) {
+                is ReadingContent.Device -> withContext(Dispatchers.IO) {
+                    val book = _state.value.deviceBooks.firstOrNull {
+                        it.id == content.bookId && it.contentRevision == content.revisionId
+                    } ?: return@withContext null
+                    val sessions = vault.listReadingSessions(book.id)
+                    if (sessions.none { it.revisionId == content.revisionId && it.durationSeconds > 0 }) {
+                        return@withContext null
+                    }
+                    val words = DeviceReadingWordCount.contentWordCount(book, vault)
+                        ?: DeviceReadingWordCount.ensureEpubWordCount(book, vault, importer)
+                    DeviceReadingWordCount.wordsPerMinute(sessions, content.revisionId, words)
+                }
+                is ReadingContent.Server -> {
+                    val server = activeServer ?: return null
+                    if (_state.value.connectedAccount != content.account) return null
+                    val hidden = _state.value.showsHiddenBooks
+                    val detail = server.readingBookOverview(content.bookId, limit = 1, showHidden = hidden)
+                    detail.wordsPerMinute?.takeIf {
+                        activeServer === server && _state.value.connectedAccount == content.account &&
+                            _state.value.showsHiddenBooks == hidden
+                    }
+                }
+                ReadingContent.BundledSample -> null
+            }
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
     }
 
     private suspend fun readArchiveDetail(

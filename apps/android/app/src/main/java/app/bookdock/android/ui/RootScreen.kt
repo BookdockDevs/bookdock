@@ -12,6 +12,7 @@ import app.bookdock.android.data.server.cachedMetadataConfiguration
 import app.bookdock.android.data.server.cachedPersonalMetadataSources
 import androidx.compose.foundation.layout.width
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -284,6 +285,13 @@ fun RootScreen(
     // Match iOS: the tab bar stays visible on pushed pages except book detail and discussion.
     val showBottomBar = currentRoute != ROUTE_BOOK_DETAIL && currentRoute != ROUTE_DISCUSSION &&
         !(selectedTab == RootTab.LIBRARY && librarySelectingBooks)
+    // Animate the bar and the content inset together so pop transitions do not snap (mirrors
+    // the system tab bar reveal on iOS 18); 240ms matches the NavHost push/pop duration.
+    val bottomBarPadding by animateDpAsState(
+        targetValue = if (showBottomBar) 50.dp + navBarBottom else 0.dp,
+        animationSpec = tween(240),
+        label = "bottomBarPadding",
+    )
     val hazeState = rememberHazeState()
     val contextMenuHazeState = rememberHazeState()
     val contextMenuController = remember { BookdockContextMenuController() }
@@ -1589,7 +1597,7 @@ fun RootScreen(
                         TabNavHost(
                             libraryNavController,
                             tabNavGraph(libraryNavController, RootTab.LIBRARY),
-                            Modifier.padding(bottom = if (showBottomBar) 50.dp + navBarBottom else 0.dp),
+                            Modifier.padding(bottom = bottomBarPadding),
                         )
                     }
                 }
@@ -1700,7 +1708,7 @@ fun RootScreen(
                         TabNavHost(
                             archiveNavController,
                             tabNavGraph(archiveNavController, RootTab.ARCHIVE),
-                            Modifier.padding(bottom = if (showBottomBar) 50.dp + navBarBottom else 0.dp),
+                            Modifier.padding(bottom = bottomBarPadding),
                         )
                     }
                 }
@@ -1788,14 +1796,19 @@ fun RootScreen(
                         TabNavHost(
                             settingsNavController,
                             tabNavGraph(settingsNavController, RootTab.SETTINGS),
-                            Modifier.padding(bottom = if (showBottomBar) 50.dp + navBarBottom else 0.dp),
+                            Modifier.padding(bottom = bottomBarPadding),
                         )
                     }
                 }
 
             }
 
-            if (showBottomBar) {
+            AnimatedVisibility(
+                visible = showBottomBar,
+                enter = slideInVertically(tween(240)) { it } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(240)) { it } + fadeOut(tween(180)),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
                 BookdockBottomBar(
                     selectedTab = selectedTab,
                     settingsBadgeCount = state.unreadNotificationCount,
@@ -1808,7 +1821,6 @@ fun RootScreen(
                             reselections.getValue(tab).tryEmit(Unit)
                         }
                     },
-                    modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
             }
@@ -1943,6 +1955,7 @@ fun RootScreen(
                         is LibraryBookItem.Server -> readerLibraryBook.book.readStatus
                         null -> null
                     },
+                    loadReadingPace = { viewModel.readerWordsPerMinute(activeReader.content) },
                     onLoadReaderData = { force ->
                         val target = readerArchiveTarget
                         if (target != null) viewModel.loadBookArchive(target, readerLibraryBook, force = force)

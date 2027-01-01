@@ -84,6 +84,7 @@ import app.bookdock.android.model.formatArchiveDuration
 import app.bookdock.android.ui.AppUiState
 import app.bookdock.android.ui.components.BookdockCollapsingTopBar
 import app.bookdock.android.ui.components.BookdockGroupedCard
+import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
@@ -177,8 +178,16 @@ fun ArchiveScreen(
     val maxTitleHeightPx = with(density) { 40.dp.toPx() }
     val headerCollapse = remember { HeaderOffset(0f) }
     TabReselectionEffect(reselection) {
-        launch { headerCollapse.animateTo(0f) }
-        archiveScrollState.animateScrollTo(0)
+        // Mirrors LibraryScreen: re-tap scrolls back to top, and a tap at the top refreshes.
+        if (archiveScrollState.value > 0 || headerCollapse.value > 0f) {
+            launch { headerCollapse.animateTo(0f) }
+            archiveScrollState.animateScrollTo(0)
+        } else if (!state.archiveLoading) {
+            // The refresh indicator is gated on `pulling`; set it here too so a
+            // re-tap refresh shows the same spinner as a pull-to-refresh.
+            pulling = true
+            onRefresh()
+        }
     }
     val collapseFraction = collapsedFractionOf(headerCollapse, maxTitleHeightPx)
     val contentUnderBar = rememberContentUnderTopBar(archiveScrollState)
@@ -190,6 +199,7 @@ fun ArchiveScreen(
     PullToRefreshBox(
         isRefreshing = pulling && state.archiveLoading,
         onRefresh = { pulling = true; onRefresh() },
+        state = pullToRefreshState,
         indicator = {
             PullToRefreshDefaults.Indicator(
                 state = pullToRefreshState,
@@ -296,21 +306,11 @@ fun ArchiveScreen(
             modifier = Modifier.align(Alignment.TopCenter),
             trailing = {
                 Box {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(colors.surface)
-                            .clickable(role = Role.Button) { showMoreMenu = true },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreHoriz,
-                            contentDescription = stringResource(R.string.more_actions),
-                            tint = colors.ink,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                    BookdockIconButton(
+                        icon = Icons.Outlined.MoreHoriz,
+                        contentDescription = stringResource(R.string.more_actions),
+                        onClick = { showMoreMenu = true },
+                    )
                     BookdockPopupMenu(
                         expanded = showMoreMenu,
                         onDismissRequest = { showMoreMenu = false },

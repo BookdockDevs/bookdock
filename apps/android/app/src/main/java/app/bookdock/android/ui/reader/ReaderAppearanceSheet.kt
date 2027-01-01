@@ -164,6 +164,8 @@ fun ReaderAppearanceSheet(
     onPortraitLockChange: (Boolean) -> Unit = {},
     replacementsContent: (@Composable (onBack: () -> Unit) -> Unit)? = null,
     replacementCount: Int = 0,
+    // Dynamic side-gutter cap reported by the reader shell; null keeps the static 120 ceiling.
+    gutterPaddingLimit: Double? = null,
 ) {
     // Use BookdockDetentSheet so switching between main panel, presets, and subpages
     // preserves stable medium <-> large detents matching iOS `.presentationDetents([.medium, .large])`.
@@ -211,6 +213,7 @@ fun ReaderAppearanceSheet(
                 onPortraitLockChange = onPortraitLockChange,
                 replacementsContent = replacementsContent,
                 replacementCount = replacementCount,
+                gutterPaddingLimit = gutterPaddingLimit,
             )
         }
     }
@@ -252,6 +255,7 @@ internal fun ReaderAppearanceContent(
     onPortraitLockChange: (Boolean) -> Unit = {},
     replacementsContent: (@Composable (onBack: () -> Unit) -> Unit)? = null,
     replacementCount: Int = 0,
+    gutterPaddingLimit: Double? = null,
 ) {
     val colors = BookdockTheme.colors
     val systemDark = isSystemInDarkTheme()
@@ -306,6 +310,7 @@ internal fun ReaderAppearanceContent(
                 onToggleBookOverride = { onSetBookOverride(ReaderOverrideGroup.LAYOUT, it) },
                 onOpenChapterTitle = { activeSubpage = AppearanceSubpage.CHAPTER_TITLE },
                 onBack = { activeSubpage = null },
+                gutterPaddingLimit = gutterPaddingLimit,
             )
             return
         }
@@ -589,6 +594,10 @@ internal fun ReaderAppearanceContent(
 
                     val scrollMode = config.pageTurnStyle.isScrolled
                     val horizontalPadding = if (scrollMode) config.scrollHorizontalPadding else config.horizontalPadding
+                    // The shell clamps side gutters to the reported limit; mirror it so the stepper
+                    // never promises a margin the paginated layout cannot honor.
+                    val marginCap = (gutterPaddingLimit ?: 120.0).coerceIn(0.0, 120.0).toInt()
+                    val displayedPadding = horizontalPadding.coerceAtMost(marginCap)
                     AppearancePair(
                         stacked = stackControls,
                         first = { modifier ->
@@ -617,18 +626,18 @@ internal fun ReaderAppearanceContent(
                             CompactStepper(
                                 label = stringResource(R.string.reader_horizontal_padding),
                                 leadingIcon = Icons.Outlined.SwapHoriz,
-                                valueText = horizontalPadding.toString(),
-                                canDecrease = horizontalPadding > 0,
-                                canIncrease = horizontalPadding < 120,
+                                valueText = displayedPadding.toString(),
+                                canDecrease = displayedPadding > 0,
+                                canIncrease = displayedPadding < marginCap,
                                 onDecrease = {
                                     onUpdateConfig {
-                                        val next = (horizontalPadding - 4).coerceAtLeast(0)
+                                        val next = (displayedPadding - 4).coerceAtLeast(0)
                                         if (scrollMode) it.copy(scrollHorizontalPadding = next) else it.copy(horizontalPadding = next)
                                     }
                                 },
                                 onIncrease = {
                                     onUpdateConfig {
-                                        val next = (horizontalPadding + 4).coerceAtMost(120)
+                                        val next = (displayedPadding + 4).coerceAtMost(marginCap)
                                         if (scrollMode) it.copy(scrollHorizontalPadding = next) else it.copy(horizontalPadding = next)
                                     }
                                 },

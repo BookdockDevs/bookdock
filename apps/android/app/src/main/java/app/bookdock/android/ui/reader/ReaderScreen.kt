@@ -279,6 +279,7 @@ fun ReaderScreen(
     readerDataSessionsLoadingMore: Boolean = false,
     readerDataCanMutate: Boolean = false,
     readerDataInitialReadStatus: String? = null,
+    loadReadingPace: suspend () -> Double? = { null },
     onLoadReaderData: (force: Boolean) -> Unit = {},
     onLoadMoreReaderDataSessions: () -> Unit = {},
     onAddReaderDataTime: suspend (app.bookdock.android.model.ArchiveTimeInput, String) -> Result<Unit> = { _, _ -> Result.success(Unit) },
@@ -909,6 +910,8 @@ fun ReaderScreen(
     var viewingIdeaList by remember(session.generation) { mutableStateOf<List<ReaderIdeaPopoverItem>?>(null) }
     var bookmarkState by remember(mountKey) { mutableStateOf(BookmarkState()) }
     var bookmarkRequestSeq by remember(mountKey) { mutableLongStateOf(0L) }
+    // Effective side-gutter cap reported by the shell; null until the first layout pass.
+    var gutterPaddingLimit by remember(mountKey) { mutableStateOf<Double?>(null) }
     var noteDraft by remember(session.generation) { mutableStateOf<NoteDraft?>(null) }
     var renamingBookmark by remember(session.generation) { mutableStateOf<ReaderMark?>(null) }
     var bookmarkNameDraft by remember(session.generation) { mutableStateOf("") }
@@ -1166,6 +1169,17 @@ fun ReaderScreen(
         if (ready) {
             webViewRef?.setServerSearchEnabled(!session.offlineMode)
         }
+    }
+
+    val needsReadingPace = with(resolvedAppearance) {
+        (showHeader && "chapterRemainingTime" in listOf(headerLeft, headerCenter, headerRight)) ||
+            (showFooter && "chapterRemainingTime" in listOf(footerLeft, footerCenter, footerRight))
+    }
+    LaunchedEffect(mountKey, ready, needsReadingPace, readerDataDetail?.wordsPerMinute) {
+        if (!ready || !needsReadingPace) return@LaunchedEffect
+        val reader = webViewRef ?: return@LaunchedEffect
+        val pace = readerDataDetail?.wordsPerMinute ?: loadReadingPace()
+        if (reader === webViewRef && latestMount === mountKey) reader.setWordsPerMinute(pace)
     }
 
     val invalidateSearch: () -> Unit = {
@@ -1780,6 +1794,7 @@ fun ReaderScreen(
                             onApplyThemePatch(gen, event.forBook, event.fields)
                         }
                         is ReaderBridgeEvent.AnnotationsUpdating -> curlHostRef?.setAnnotationsUpdating(event.updating)
+                        is ReaderBridgeEvent.NativeGutterLimit -> gutterPaddingLimit = event.limit
                         ReaderBridgeEvent.ReopenForAppearance -> transformRemount++
                         ReaderBridgeEvent.Navigated -> {
                             navFailureDialog = false
@@ -2134,7 +2149,8 @@ fun ReaderScreen(
                     val toggleBookmarkAction: () -> Unit = {
                         val nextReq = bookmarkRequestSeq + 1L
                         bookmarkRequestSeq = nextReq
-                        webViewRef?.requestBookmarkAction(nextReq, defaultBookmarkLabel)
+                        // Optimistic guard: reject the reply when the bookmark state moved since the tap.
+                        webViewRef?.requestBookmarkAction(nextReq, defaultBookmarkLabel, bookmarkState)
                     }
                     val toggleTimerAction: () -> Unit = {
                         if (manualTimer != null) stopManualTimer() else startManualTimer()
@@ -2843,6 +2859,7 @@ fun ReaderScreen(
             config = resolvedAppearance,
             isFixedLayout = fixedLayout,
             isReflowableEpub = !fixedLayout && session.format != "txt",
+            gutterPaddingLimit = gutterPaddingLimit,
             brightness = brightness,
             onBrightnessChange = { next ->
                 brightness = next

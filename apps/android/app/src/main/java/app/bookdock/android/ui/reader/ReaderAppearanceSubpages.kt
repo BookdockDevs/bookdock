@@ -316,6 +316,7 @@ internal fun ReaderLayoutSubpage(
     onToggleBookOverride: (Boolean) -> Unit,
     onOpenChapterTitle: () -> Unit,
     onBack: () -> Unit,
+    gutterPaddingLimit: Double? = null,
 ) {
     val colors = BookdockTheme.colors
     val scrollMode = config.pageTurnStyle.isScrolled
@@ -421,20 +422,24 @@ internal fun ReaderLayoutSubpage(
         }
 
         SubpageSection(title = stringResource(R.string.reader_section_page)) {
+            // The shell clamps side gutters to the reported limit; mirror it so the stepper
+            // never promises a margin the paginated layout cannot honor.
+            val marginCap = (gutterPaddingLimit ?: 120.0).coerceIn(0.0, 120.0).toInt()
+            val displayedPadding = hPadding.coerceAtMost(marginCap)
             StepperSettingRow(
                 title = stringResource(R.string.reader_horizontal_padding),
-                valueText = hPadding.toString(),
-                canDecrease = hPadding > 0,
-                canIncrease = hPadding < 120,
+                valueText = displayedPadding.toString(),
+                canDecrease = displayedPadding > 0,
+                canIncrease = displayedPadding < marginCap,
                 onDecrease = {
                     onUpdateConfig {
-                        val next = (hPadding - 4).coerceAtLeast(0)
+                        val next = (displayedPadding - 4).coerceAtLeast(0)
                         if (scrollMode) it.copy(scrollHorizontalPadding = next) else it.copy(horizontalPadding = next)
                     }
                 },
                 onIncrease = {
                     onUpdateConfig {
-                        val next = (hPadding + 4).coerceAtMost(120)
+                        val next = (displayedPadding + 4).coerceAtMost(marginCap)
                         if (scrollMode) it.copy(scrollHorizontalPadding = next) else it.copy(horizontalPadding = next)
                     }
                 },

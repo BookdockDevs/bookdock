@@ -3582,6 +3582,11 @@ class BookDockServer internal constructor(
             } else {
                 null
             },
+            wordsPerMinute = if (stats.has("wordsPerMinute") && !stats.isNull("wordsPerMinute")) {
+                stats.optDouble("wordsPerMinute")
+            } else {
+                null
+            },
             earliestDate = daily.firstOrNull()?.date,
             dataVersion = data.getLong("dataVersion"),
             nextSessionCursor = nextCursor,

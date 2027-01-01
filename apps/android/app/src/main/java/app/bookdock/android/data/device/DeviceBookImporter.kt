@@ -303,7 +303,54 @@ class DeviceBookImporter(
         conversionOnly: Boolean = false,
         contentRevision: String? = null,
     ): DeviceBookMetadata {
-        val deferred = CompletableDeferred<DeviceBookMetadata>()
+        val initPayload = JSONObject().apply {
+            put("mode", "validate-import")
+            put("format", format)
+            put("fileName", fileName)
+            put("normalizeTitle", normalizeTitle)
+            put("localArchiveSize", stagedSource.length())
+            if (tocRule != null) put("tocRule", tocRule.toJson())
+            if (conversionOnly) put("conversionOnly", true)
+            if (contentRevision != null) put("contentRevision", contentRevision)
+        }
+        return runHeadlessShell(stageDir, stagedSource, initPayload) { metadata ->
+            metadata?.let(::decodeDeviceBookMetadata) ?: DeviceBookMetadata()
+        }
+    }
+
+    /**
+     * Word-count-only headless pass over an installed EPUB (shell `wordCountOnly` mode):
+     * mirrors iOS `cacheEpubWordCount` and skips markup validation entirely.
+     */
+    suspend fun computeEpubWordCount(epubFile: File): Int? {
+        val stageDir = File(appContext.cacheDir, "wordcount-${UUID.randomUUID()}")
+        stageDir.mkdirs()
+        return try {
+            val initPayload = JSONObject().apply {
+                put("mode", "validate-import")
+                put("format", "epub")
+                put("fileName", "book.epub")
+                put("normalizeTitle", false)
+                put("localArchiveSize", epubFile.length())
+                put("wordCountOnly", true)
+            }
+            withTimeoutOrNull(VALIDATION_TIMEOUT_MS) {
+                runHeadlessShell(stageDir, epubFile, initPayload) { metadata ->
+                    metadata?.optInt("wordCount", -1)?.takeIf { it >= 0 }
+                }
+            }
+        } finally {
+            stageDir.deleteRecursively()
+        }
+    }
+
+    private suspend fun <T> runHeadlessShell(
+        stageDir: File,
+        stagedSource: File,
+        initPayload: JSONObject,
+        parseValidated: (JSONObject?) -> T,
+    ): T {
+        val deferred = CompletableDeferred<T>()
         var webView: WebView? = null
 
         return try {
@@ -328,7 +375,7 @@ class DeviceBookImporter(
                     .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(appContext))
                     .build()
 
-                val mime = if (format == "txt") "text/plain; charset=utf-8" else "application/epub+zip"
+                val mime = if (initPayload.optString("format") == "txt") "text/plain; charset=utf-8" else "application/epub+zip"
                 wv.webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
                         view: WebView,
@@ -402,16 +449,6 @@ class DeviceBookImporter(
                     }
                     when (data.optString("type")) {
                         "start" -> {
-                            val initPayload = JSONObject().apply {
-                                put("mode", "validate-import")
-                                put("format", format)
-                                put("fileName", fileName)
-                                put("normalizeTitle", normalizeTitle)
-                                put("localArchiveSize", stagedSource.length())
-                                if (tocRule != null) put("tocRule", tocRule.toJson())
-                                if (conversionOnly) put("conversionOnly", true)
-                                if (contentRevision != null) put("contentRevision", contentRevision)
-                            }
                             reply.postMessage(initPayload.toString())
                         }
                         "chunk" -> {
@@ -440,8 +477,7 @@ class DeviceBookImporter(
                             }
                         }
                         "validated" -> {
-                            val meta = data.optJSONObject("metadata")?.let(::decodeDeviceBookMetadata) ?: DeviceBookMetadata()
-                            deferred.complete(meta)
+                            deferred.complete(parseValidated(data.optJSONObject("metadata")))
                         }
                         "error" -> {
                             val reason = data.optString("reason", "validation_failed")
