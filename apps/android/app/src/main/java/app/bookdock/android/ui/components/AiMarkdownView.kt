@@ -63,9 +63,9 @@ private sealed interface MdBlock {
 @Composable
 fun AiMarkdownView(
     content: String,
+    modifier: Modifier = Modifier,
     citations: List<InstanceAiCitation> = emptyList(),
     onCitationTap: ((InstanceAiCitation) -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val clipboard = LocalClipboardManager.current

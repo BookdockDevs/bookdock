@@ -317,7 +317,7 @@ fun ReaderScreen(
             .getOrElse { Color(android.graphics.Color.parseColor(palette.backgroundHex)) }
     }
 
-    var transformRemount by remember(session.generation, session.remountKey) { mutableStateOf(0) }
+    var transformRemount by remember(session.generation, session.remountKey) { mutableIntStateOf(0) }
     val mountKey = remember(session.generation, session.remountKey, transformRemount) { Any() }
     val latestMount by rememberUpdatedState(mountKey)
     var webViewRef by remember(mountKey) { mutableStateOf<PublicationWebView?>(null) }
@@ -404,7 +404,7 @@ fun ReaderScreen(
     var replacementMatchCounts by remember(session.generation) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var replacementCountsKey by remember(session.generation) { mutableStateOf<String?>(null) }
     var replacementRevision by remember(session.generation) { mutableIntStateOf(0) }
-    var countRequestSeq by remember(mountKey) { mutableStateOf(0L) }
+    var countRequestSeq by remember(mountKey) { mutableLongStateOf(0L) }
     val pendingCountRequests = remember(mountKey) { mutableMapOf<Long, CompletableDeferred<Pair<Map<String, Int>, Boolean>>>() }
     val supportsReplacements = session.content !is ReadingContent.BundledSample && rulesStore != null
     val replacementBookId = when (val c = session.content) {
@@ -1531,9 +1531,14 @@ fun ReaderScreen(
                             if (event.activity == "sync") {
                                 manualTimer = manualTimer?.clearStartAnchor()
                             }
-                            currentCfi = event.cfi.takeIf { it.isNotBlank() }
+                            val nextCfi = event.cfi.takeIf { it.isNotBlank() }
+                            val nextChapter = event.chapter.takeIf { it.isNotBlank() }
+                            // Same page key with a different range means the live page was re-laid out.
+                            val positionChanged = currentCfi != nextCfi || currentFraction != event.fraction ||
+                                currentChapterTitle != nextChapter
+                            currentCfi = nextCfi
                             currentFraction = event.fraction
-                            currentChapterTitle = event.chapter.takeIf { it.isNotBlank() }
+                            currentChapterTitle = nextChapter
                             currentChapterHref = event.chapterHref.takeIf { it.isNotBlank() }
                             atBookEnd = event.atBookEnd
                             navRetryAvailable = false
@@ -1542,6 +1547,7 @@ fun ReaderScreen(
                                 visit = event.curlVisit,
                                 atStart = event.atBookStart,
                                 atBookEnd = event.atBookEnd,
+                                positionChanged = positionChanged,
                             )
                             if (activeSelection != null && event.activity != "passive") {
                                 activeSelection = null
@@ -1745,7 +1751,9 @@ fun ReaderScreen(
                             val fields = JSONObject(latestAppearance.toCanonicalDeviceConfigJson()).getJSONObject("global")
                             for (field in event.layout.keys()) fields.put(field, event.layout.get(field))
                             resolvedAppearance = ReaderAppearanceConfig.fromSettings(fields)
-                            resolvedScrolling = event.layout.optBoolean("scrolling", false) && !fixedLayout
+                            val scrolling = event.layout.optBoolean("scrolling", false) && !fixedLayout
+                            val flowChanged = resolvedScrolling != scrolling
+                            resolvedScrolling = scrolling
                             val unavailableArray = event.layout.optJSONArray("unavailableFontIds")
                             unavailableFontIds = if (unavailableArray != null) {
                                 buildSet {
@@ -1758,10 +1766,18 @@ fun ReaderScreen(
                             }
                             if (event.themeState != null) resolvedThemeState = event.themeState
                             presetSnapshot = event.presetSnapshot
+                            // Mirrors iOS: a flow change restarts the curl, a re-render only drops its stale snapshots.
+                            if (flowChanged) {
+                                curlHostRef?.cancelActiveTurn()
+                                curlHostRef?.schedulePrewarm()
+                            } else if (event.renderedPageChanged) {
+                                curlHostRef?.renderedPageDidChange()
+                            }
                         }
                         is ReaderBridgeEvent.AppearancePatchResolved -> {
                             onApplyThemePatch(gen, event.forBook, event.fields)
                         }
+                        is ReaderBridgeEvent.AnnotationsUpdating -> curlHostRef?.setAnnotationsUpdating(event.updating)
                         ReaderBridgeEvent.ReopenForAppearance -> transformRemount++
                         ReaderBridgeEvent.Navigated -> {
                             navFailureDialog = false

@@ -34,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -95,7 +96,7 @@ internal fun ReaderMoreSettingsSubpage(
     val colors = BookdockTheme.colors
     val context = LocalContext.current
     val prefs = remember(context) { app.bookdock.android.data.device.DevicePreferences(context) }
-    var grace by remember { mutableStateOf(prefs.manualGraceMinutes) }
+    var grace by remember { mutableIntStateOf(prefs.manualGraceMinutes) }
     SubpageScaffold(
         title = stringResource(R.string.reader_more_settings_title),
         onBack = onBack,

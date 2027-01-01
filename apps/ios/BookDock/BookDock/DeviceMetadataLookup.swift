@@ -542,7 +542,7 @@ final class DeviceMetadataLookup {
                 && url.query == nil && url.fragment == nil
         case .qidian:
             return host == "bookcover.yuewen.com"
-                && path.range(of: #"^/qdbimg/349573/\d+/300$"#, options: .regularExpression) != nil
+                && path.range(of: #"^/qdbimg/349573/\d+/(300|600)$"#, options: .regularExpression) != nil
         case .bangumi:
             return host == "lain.bgm.tv"
                 && path.range(of: #"^/r/800/pic/cover/[a-zA-Z0-9_./-]+\.(jpg|jpeg|png|webp)$"#, options: .regularExpression) != nil

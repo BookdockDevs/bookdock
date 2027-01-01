@@ -47,7 +47,7 @@ describe('metadata lookup', () => {
   it('extracts Qidian metadata from the public search page', async () => {
     const data = { pageContext: { pageProps: { pageData: { bookInfo: { records: [{ bid: 123, bName: 'Title', bAuth: 'Author', desc: 'Description' }] } } } } }
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(`<script id="vite-plugin-ssr_pageContext">${JSON.stringify(data)}</script>`)))
-    expect(await searchMetadata('qidian', 'Title')).toEqual([{ id: '123', provider: 'qidian', title: 'Title', authors: ['Author'], description: 'Description', coverUrl: 'https://bookcover.yuewen.com/qdbimg/349573/123/300', sourceUrl: 'https://www.qidian.com/book/123/' }])
+    expect(await searchMetadata('qidian', 'Title')).toEqual([{ id: '123', provider: 'qidian', title: 'Title', authors: ['Author'], description: 'Description', coverUrl: 'https://bookcover.yuewen.com/qdbimg/349573/123/600', sourceUrl: 'https://www.qidian.com/book/123/' }])
   })
 
   it('fetches Qidian detail and preserves multiline description breaks', async () => {
@@ -62,8 +62,23 @@ describe('metadata lookup', () => {
       description: 'First line.\nSecond line.\nThird line.',
       category: '玄幻',
       tags: ['东方玄幻'],
-      coverUrl: 'https://bookcover.yuewen.com/qdbimg/349573/123/300',
+      coverUrl: 'https://bookcover.yuewen.com/qdbimg/349573/123/600',
       sourceUrl: 'https://www.qidian.com/book/123/',
+    })
+  })
+
+  it('reads Qidian UGC tags from bookExtra instead of editorial labels and keeps the broad category', async () => {
+    const data = { pageContext: { pageProps: { pageData: {
+      bookInfo: { bookName: '斗破苍穹', authorName: '天蚕土豆', chanName: '玄幻', subCateName: '异世大陆', bookLabels: [{ tag: '热血' }], bookTag: { tagName: '轻小说' } },
+      bookExtra: { ugcTagInfos: [
+        { TagName: '斗破苍穹' }, { TagName: '升级流' }, { TagName: '草根崛起' },
+        { TagName: '废柴流' }, { TagName: '随身流' }, { TagName: '热血' },
+      ] },
+    } } } }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(`<script id="vite-plugin-ssr_pageContext">${JSON.stringify(data)}</script>`)))
+    expect(await getQidianMetadata('1209977')).toMatchObject({
+      category: '玄幻',
+      tags: ['斗破苍穹', '升级流', '草根崛起', '废柴流', '随身流', '热血'],
     })
   })
 
@@ -114,6 +129,14 @@ describe('metadata lookup', () => {
     await expect(getDoubanMetadata('../secret')).rejects.toThrow('Invalid Douban book ID')
     await expect(fetchMetadataCover('douban', 'https://img3.doubanio.com.evil.example/view/subject/l/public/s123.jpg')).rejects.toThrow('Unsupported cover URL')
     expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('allows both 300 and 600 Qidian cover sizes', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => Promise.resolve(new Response(Buffer.from([0xff, 0xd8, 0xff, 0xd9]), { headers: { 'content-type': 'image/jpeg' } }))))
+    for (const size of [300, 600]) {
+      expect((await fetchMetadataCover('qidian', `https://bookcover.yuewen.com/qdbimg/349573/123/${size}`)).contentType).toBe('image/jpeg')
+    }
+    await expect(fetchMetadataCover('qidian', 'https://bookcover.yuewen.com/qdbimg/349573/123/180')).rejects.toThrow('Unsupported cover URL')
   })
 
   it('uses the Douban page as referrer for its cover server', async () => {

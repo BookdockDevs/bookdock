@@ -1121,6 +1121,7 @@ internal fun ReaderNotesSheet(
             BookdockContextMenuOverlay(
                 request = activeNotesMenu,
                 hazeState = notesMenuHazeState,
+                modifier = Modifier.fillMaxSize(),
                 isDismissing = notesContextMenu.isDismissing,
                 includeWindowInsets = false,
                 onDismiss = notesContextMenu::dismiss,

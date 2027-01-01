@@ -11,6 +11,38 @@ async function fetchPageContext(context: Parameters<MetadataSourceModule['search
   return parseSourceJson<{ pageContext?: { pageProps?: { pageData?: Record<string, unknown> } } }>(match[1]).pageContext?.pageProps?.pageData ?? {}
 }
 
+// Qidian's UGC tags live under bookExtra.ugcTagInfos; bookLabels and bookTag
+// are separate editorial/operational tag sets with a different vocabulary.
+function readUgcTags(pageData: Record<string, unknown>): string[] | undefined {
+  const extra = pageData.bookExtra
+  if (!extra || typeof extra !== 'object') return undefined
+  const infos = (extra as Record<string, unknown>).ugcTagInfos
+  if (!Array.isArray(infos)) return undefined
+  const tags: string[] = []
+  for (const item of infos) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    const tag = sourceText(record.TagName) ?? sourceText(record.tagName)
+    if (tag && !tags.includes(tag)) tags.push(tag)
+  }
+  return tags.length > 0 ? tags : undefined
+}
+
+function readEditorialTags(entry: Record<string, unknown>): string[] {
+  const tags: string[] = []
+  if (Array.isArray(entry.bookLabels)) {
+    for (const item of entry.bookLabels) {
+      if (item && typeof item === 'object' && typeof (item as { tag?: unknown }).tag === 'string') {
+        const tag = (item as { tag: string }).tag.trim()
+        if (tag && !tags.includes(tag)) tags.push(tag)
+      }
+    }
+  }
+  const singleTag = sourceText(entry.tagName) ?? sourceText(entry.tag)
+  if (singleTag && !tags.includes(singleTag)) tags.push(singleTag)
+  return tags
+}
+
 export const qidianSource = {
   async search(query, context) {
     const pageData = await fetchPageContext(context, `https://m.qidian.com/so/${encodeURIComponent(query)}.html?pageNum=1`, 'Qidian search response could not be read')
@@ -27,7 +59,7 @@ export const qidianSource = {
       const category = sourceText(entry.catName) ?? sourceText(entry.cat)
       const tagName = sourceText(entry.tagName) ?? sourceText(entry.tag)
       const tags = tagName ? [tagName] : undefined
-      return [{ id, title, authors: author ? [author] : [], description: description.trim() ? description : undefined, category, tags, coverUrl: `https://bookcover.yuewen.com/qdbimg/349573/${id}/300`, sourceUrl: `https://www.qidian.com/book/${id}/` }]
+      return [{ id, title, authors: author ? [author] : [], description: description.trim() ? description : undefined, category, tags, coverUrl: `https://bookcover.yuewen.com/qdbimg/349573/${id}/600`, sourceUrl: `https://www.qidian.com/book/${id}/` }]
     })
   },
 
@@ -47,17 +79,7 @@ export const qidianSource = {
       .filter(Boolean)
       .join('\n')
     const category = sourceText(entry.chanName) ?? sourceText(entry.catName) ?? sourceText(entry.subCateName) ?? sourceText(entry.cat)
-    const tags: string[] = []
-    if (Array.isArray(entry.bookLabels)) {
-      for (const item of entry.bookLabels) {
-        if (item && typeof item === 'object' && typeof (item as { tag?: unknown }).tag === 'string') {
-          const tag = (item as { tag: string }).tag.trim()
-          if (tag && !tags.includes(tag)) tags.push(tag)
-        }
-      }
-    }
-    const singleTag = sourceText(entry.tagName) ?? sourceText(entry.tag)
-    if (singleTag && !tags.includes(singleTag)) tags.push(singleTag)
+    const tags = readUgcTags(pageData) ?? readEditorialTags(entry)
     return {
       id,
       title,
@@ -65,7 +87,7 @@ export const qidianSource = {
       description: description || undefined,
       category,
       tags: tags.length > 0 ? tags : undefined,
-      coverUrl: `https://bookcover.yuewen.com/qdbimg/349573/${id}/300`,
+      coverUrl: `https://bookcover.yuewen.com/qdbimg/349573/${id}/600`,
       sourceUrl: `https://www.qidian.com/book/${id}/`,
     }
   },

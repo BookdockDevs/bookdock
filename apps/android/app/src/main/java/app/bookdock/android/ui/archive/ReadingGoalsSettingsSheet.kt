@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,11 +75,11 @@ fun ReadingGoalsSettingsSheet(
     val accent = ArchiveTheme.chartAccent(colors.isDark)
 
     var dailyEnabled by remember { mutableStateOf(goals.dailyMinutes != null) }
-    var dailyMinutes by remember { mutableStateOf(snap(goals.dailyMinutes ?: 30, 5, 5..360)) }
+    var dailyMinutes by remember { mutableIntStateOf(snap(goals.dailyMinutes ?: 30, 5, 5..360)) }
     var weeklyEnabled by remember { mutableStateOf(goals.weeklyMinutes != null) }
-    var weeklyMinutes by remember { mutableStateOf(snap(goals.weeklyMinutes ?: 180, 15, 30..2520)) }
+    var weeklyMinutes by remember { mutableIntStateOf(snap(goals.weeklyMinutes ?: 180, 15, 30..2520)) }
     var yearlyEnabled by remember { mutableStateOf(goals.activeYearlyBooks != null) }
-    var yearlyBooks by remember { mutableStateOf((goals.activeYearlyBooks ?: 12).coerceIn(1, 365)) }
+    var yearlyBooks by remember { mutableIntStateOf((goals.activeYearlyBooks ?: 12).coerceIn(1, 365)) }
     var expandedGoal by remember { mutableStateOf<ExpandedGoal?>(null) }
     var saving by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }

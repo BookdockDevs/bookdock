@@ -108,9 +108,9 @@ internal fun composeColorToHex(color: Color): String {
 @Composable
 internal fun ReaderWallpaperImage(
     id: String,
+    modifier: Modifier = Modifier,
     data: ByteArray? = null,
     loadImage: suspend (String) -> ByteArray?,
-    modifier: Modifier = Modifier,
     maxPixelSize: Int = 320,
     opacity: Float = 1f,
     blurRadiusDp: Float = 0f,

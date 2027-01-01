@@ -93,6 +93,7 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -224,8 +225,8 @@ fun bookdockFrostStyle(
  */
 @Composable
 fun BookdockGlassSurface(
-    shape: Shape = BookdockShapeTokens.capsule,
     modifier: Modifier = Modifier,
+    shape: Shape = BookdockShapeTokens.capsule,
     content: @Composable () -> Unit,
 ) {
     val colors = BookdockTheme.colors
@@ -916,10 +917,10 @@ fun BookdockDialog(
 fun BookdockDialogAction(
     text: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     destructive: Boolean = false,
     emphasized: Boolean = false,
     enabled: Boolean = true,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val textColor = when {
@@ -1092,6 +1093,7 @@ fun BookdockSwitch(
         label = "switchThumb",
     )
     val thumbColor = if (checked) colors.surface else Color(0xFFFFFFFF)
+    val density = LocalDensity.current
 
     Box(
         modifier = modifier
@@ -1109,7 +1111,7 @@ fun BookdockSwitch(
     ) {
         Box(
             modifier = Modifier
-                .offset(x = thumbOffset)
+                .offset { IntOffset(with(density) { thumbOffset.roundToPx() }, 0) }
                 .size(19.dp)
                 .bookdockShadow(CircleShape, BookdockShadowPreset.Subtle)
                 .clip(CircleShape)

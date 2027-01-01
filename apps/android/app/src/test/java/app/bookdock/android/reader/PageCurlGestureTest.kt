@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.max
 
 class PageCurlGestureTest {
     @Test
@@ -31,14 +32,23 @@ class PageCurlGestureTest {
     }
 
     @Test
-    fun spineBasedReturnOnlyRevealsTheSheetAsTravelIncreases() {
-        fun pose(distance: Double) = PageCurlMesh.dragPose(
-            distance, 0.0, grabY = 0.5f, width = 360.0, height = 791.0, returning = true,
-        ).displacementX
-        assertEquals(PageCurlMesh.hiddenReturningDisplacement, pose(0.0), 0.001f)
-        assertTrue(pose(16.0) > 1.8f)
-        assertTrue(pose(90.0) < pose(16.0))
-        assertEquals(0f, pose(360.0), 0.001f)
+    fun returningDragTracksTheFingerWhileTapTurnsWaitAtTheSpine() {
+        val width = 360.0
+        for (grabX in listOf(0.08f, 0.25f, 0.5f, 0.9f)) {
+            for (travel in listOf(0.0, 16.0, 90.0)) {
+                val pose = PageCurlMesh.dragPose(
+                    travel, 0.0, grabX = grabX, grabY = 0.5f, width = width, height = 791.0, returning = true,
+                )
+                assertEquals(max(0.0, width * (1 - grabX) - travel), pose.displacementX * width, 0.01)
+            }
+        }
+        // Without a grab point the sheet waits at the spine; travel alone never opens it.
+        for (travel in listOf(0.0, 90.0, 360.0)) {
+            val pose = PageCurlMesh.dragPose(
+                travel, 0.0, grabY = 0.5f, width = width, height = 791.0, returning = true,
+            )
+            assertEquals(PageCurlMesh.hiddenReturningDisplacement, pose.displacementX, 0.001f)
+        }
     }
 
     @Test

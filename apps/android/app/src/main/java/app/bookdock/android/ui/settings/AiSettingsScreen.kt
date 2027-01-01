@@ -52,6 +52,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -211,7 +212,7 @@ private fun AiSettingsContent(
     var loading by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var reloadSeq by remember { mutableStateOf(0) }
+    var reloadSeq by remember { mutableIntStateOf(0) }
 
     var showProviderPicker by remember { mutableStateOf(false) }
     var creatingPreset by remember { mutableStateOf<AiProviderPreset?>(null) }

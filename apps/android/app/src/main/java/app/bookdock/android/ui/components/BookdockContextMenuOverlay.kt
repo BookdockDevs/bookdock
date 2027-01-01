@@ -198,9 +198,9 @@ fun BookdockLocalContextMenuHost(
 fun BookdockContextMenuOverlay(
     request: BookdockContextMenuRequest,
     hazeState: HazeState,
+    modifier: Modifier = Modifier,
     isDismissing: Boolean = false,
     includeWindowInsets: Boolean = true,
-    modifier: Modifier = Modifier.fillMaxSize(),
     onDismiss: () -> Unit,
     onRunAfterDismiss: (() -> Unit) -> Unit = { action ->
         onDismiss()

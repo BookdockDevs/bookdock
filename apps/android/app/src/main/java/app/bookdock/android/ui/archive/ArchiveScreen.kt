@@ -116,6 +116,7 @@ import kotlin.math.max
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArchiveScreen(
+    modifier: Modifier = Modifier,
     reselection: Flow<Unit>? = null,
     state: AppUiState,
     cover: ArchiveCover,
@@ -131,7 +132,6 @@ fun ArchiveScreen(
     onOpenArchiveStat: ((ArchiveBookStat) -> Unit)? = null,
     onOpenImport: (() -> Unit)? = null,
     onOpenExport: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val isEnglish = LocalConfiguration.current.locales.get(0)?.language == "en"
@@ -1008,8 +1008,8 @@ private fun ArchiveBooksPreviewSection(
     english: Boolean,
     onOpenAllBooks: () -> Unit,
     onOpenBookArchive: (LibraryBookItem) -> Unit,
-    onOpenArchiveStat: ((ArchiveBookStat) -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onOpenArchiveStat: ((ArchiveBookStat) -> Unit)? = null,
 ) {
     val colors = BookdockTheme.colors
     val previewStats = bookStats.take(5)

@@ -112,6 +112,7 @@ sealed interface DiscussionTarget : java.io.Serializable {
 @Composable
 internal fun DiscussionDetailScreen(
     target: DiscussionTarget,
+    modifier: Modifier = Modifier,
     localIdea: ReaderMark? = null,
     localImages: IdeaImages? = null,
     initialLikesTab: Boolean = false,
@@ -132,7 +133,6 @@ internal fun DiscussionDetailScreen(
     onDeleteIdea: ((ReaderMark) -> Unit)? = null,
     onBack: () -> Unit,
     onShowToast: (String) -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val context = LocalContext.current

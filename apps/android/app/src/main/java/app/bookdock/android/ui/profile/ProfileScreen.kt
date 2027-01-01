@@ -51,6 +51,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -127,6 +128,7 @@ fun ProfileScreen(
     loadActivity: suspend (userId: String, filter: PersonalActivityFilter, cursor: String?, force: Boolean) -> Result<ActivityPage>,
     peekActivity: (userId: String, filter: PersonalActivityFilter) -> ActivityPage?,
     loadAvatarBytes: suspend (String) -> ByteArray?,
+    modifier: Modifier = Modifier,
     peekCover: ((LibraryBookItem) -> ByteArray?)? = null,
     loadCover: (suspend (LibraryBookItem) -> ByteArray?)? = null,
     resolveServerBook: ((ProfileReadingBook) -> LibraryBookItem)? = null,
@@ -139,7 +141,6 @@ fun ProfileScreen(
     onOpenAuthor: (InteractionAuthor) -> Unit,
     onShowToast: (String) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val errorContext = LocalContext.current
     val colors = BookdockTheme.colors
@@ -161,12 +162,12 @@ fun ProfileScreen(
         mutableStateOf(userId?.let { peekActivity(it, PersonalActivityFilter.ALL) != null } == true)
     }
     var activityError by remember(userId) { mutableStateOf<String?>(null) }
-    var activityRequest by remember(userId) { mutableStateOf(0) }
+    var activityRequest by remember(userId) { mutableIntStateOf(0) }
     var activityLoadingMore by remember(userId) { mutableStateOf(false) }
     var activityFilterMenu by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var localSummary by remember(isLocalMode, showHidden) { mutableStateOf<ProfileReadingSummary?>(null) }
-    var localRefresh by remember { mutableStateOf(0) }
+    var localRefresh by remember { mutableIntStateOf(0) }
     if (isLocalMode && !readerOpen) {
         LaunchedEffect(localBooks, showHidden, localRefresh) {
             try {
@@ -910,8 +911,8 @@ private fun ProfileStatTile(
     value: AnnotatedString,
     icon: ImageVector,
     tint: Color,
-    subtitle: String? = null,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
 ) {
     val colors = BookdockTheme.colors
     Surface(

@@ -1106,6 +1106,7 @@ fun LibraryDirectorySheet(
                 BookdockContextMenuOverlay(
                     request = activeRequest,
                     hazeState = hazeState,
+                    modifier = Modifier.fillMaxSize(),
                     isDismissing = contextMenu.isDismissing,
                     includeWindowInsets = false,
                     onDismiss = { contextMenu.dismiss() },

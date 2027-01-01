@@ -150,6 +150,7 @@ fun LibraryGalleryView(
     onOpenDetail: (LibraryBookItem) -> Unit,
     galleryDetail: suspend (LibraryBookItem) -> app.bookdock.android.model.BookArchiveDetail?,
     onOpenArchive: (LibraryBookItem) -> Unit,
+    modifier: Modifier = Modifier,
     onOrganize: ((LibraryBookItem, DirectoryKind) -> Unit)? = null,
     shelfMenu: ShelfMenu? = null,
     onTogglePin: ((LibraryBookItem) -> Unit)? = null,
@@ -159,7 +160,6 @@ fun LibraryGalleryView(
     onRemoveDownload: ((LibraryBookItem) -> Unit)? = null,
     onUploadToServer: ((LibraryBookItem) -> Unit)? = null,
     canUploadToServer: Boolean = false,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val haptics = LocalHapticFeedback.current

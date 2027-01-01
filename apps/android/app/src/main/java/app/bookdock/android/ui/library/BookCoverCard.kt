@@ -518,6 +518,7 @@ private fun MorandiCoverPlaceholder(
 @Composable
 fun BookGridCard(
     item: LibraryBookItem,
+    modifier: Modifier = Modifier,
     coverIdentity: String = item.coverIdentity(null),
     displayMode: CoverDisplayMode,
     dense: Boolean = false,
@@ -543,7 +544,6 @@ fun BookGridCard(
     onRestoreFromTrash: (() -> Unit)? = null,
     onPurgeFromTrash: (() -> Unit)? = null,
     compactCard: (@Composable (ByteArray?) -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val contextMenu = LocalBookdockContextMenu.current

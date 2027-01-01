@@ -202,10 +202,10 @@ internal object SystemTextLookup {
 @Composable
 fun DictionaryResultView(
     output: DictionaryOutput,
+    modifier: Modifier = Modifier,
     domain: String? = null,
     showInlineLink: Boolean = true,
     onNavigate: (String) -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val colors = BookdockTheme.colors

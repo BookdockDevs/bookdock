@@ -280,6 +280,8 @@ let paintedMarks = []
 let bookmarks = []
 let focusedIdeaMark = null
 let marksUpdate = Promise.resolve()
+let marksPending = 0
+let paintedMarksSignature = null
 let darkAnnotationTheme = false
 let selectionTintHex = null
 let nativeSelectionDocument = null
@@ -1386,7 +1388,7 @@ function isDarkHex(hex) {
   return (0.299 * r + 0.587 * g + 0.114 * b) < 128
 }
 
-function publishAppearance(layout, resolved) {
+function publishAppearance(layout, resolved, renderedPageChanged = false) {
   const dark = isDarkHex(resolved?.pageBackground)
   if (dark !== darkAnnotationTheme) {
     darkAnnotationTheme = dark
@@ -1409,6 +1411,8 @@ function publishAppearance(layout, resolved) {
     }
   }
   send('appearance-resolved', {
+    // Mirrors the iOS "appearance-layout" notice: native drops stale curl snapshots once an apply re-rendered the page.
+    renderedPageChanged,
     layout: {
       ...layout,
       readingThemeMode: resolved.mode,
@@ -2319,7 +2323,7 @@ globalThis.bookdockReader = {
         autoPreferences.readingMode = applied.layout.scrolling && !isFixedLayout ? 'scroll' : 'page'
         autoReading.setPreferences(autoPreferences)
       }
-      publishAppearance(applied.layout, resolved)
+      publishAppearance(applied.layout, resolved, applied.renderedPageChanged)
       for (const entry of footnoteStack) {
         if (entry.view) appearanceController.applyFootnoteStyles(entry.view)
       }
@@ -2351,14 +2355,25 @@ globalThis.bookdockReader = {
   },
   marks(values) {
     const next = Array.isArray(values) ? values : []
+    const signature = JSON.stringify(next)
+    // Native drops its curl snapshots while marks repaint; repeated identical lists must not churn them.
+    if (marksPending === 0 && signature === paintedMarksSignature) return marksUpdate
+    if (marksPending === 0) send('annotations-updating', { updating: true })
+    marksPending += 1
     const update = marksUpdate.then(async () => {
       const previous = paintedMarks
       paintedMarks = next
       await Promise.allSettled(previous.map(mark => view.deleteAnnotation?.(mark)))
       await Promise.allSettled(next.map(mark => view.addAnnotation?.(mark)))
       await appearanceController?.setManualMarks?.(next)
+      paintedMarksSignature = signature
     })
     marksUpdate = update.catch(() => {})
+    const settle = () => {
+      marksPending -= 1
+      if (marksPending === 0) send('annotations-updating', { updating: false })
+    }
+    void update.then(settle, settle)
     return update
   },
   bookmarks(values) {

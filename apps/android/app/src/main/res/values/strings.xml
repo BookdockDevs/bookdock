@@ -19,7 +19,6 @@
 
     <!-- Library -->
     <string name="personal_library">Personal library</string>
-    <string name="shared_libraries">Shared libraries</string>
     <string name="switch_library">Switch library</string>
     <string name="import_book">Import</string>
     <string name="add_books">Add books</string>
@@ -49,13 +48,8 @@
     <string name="remove_offline_copy">Remove offline copy</string>
     <string name="offline_copy_removed">Offline copy removed</string>
     <string name="cached_for_offline_fmt">Cached “%1$s” for offline reading</string>
-    <string name="downloading">Downloading…</string>
     <string name="more_actions">More actions</string>
     <string name="library_book_count_fmt">%1$d books</string>
-    <string name="delete_book_title_fmt">Delete “%1$s”?</string>
-    <string name="delete_book_keep_data">Delete (Keep Reading Data)</string>
-    <string name="delete_book_clear_data">Delete and Clear Reading Data</string>
-    <string name="delete_book_message">Removing the file frees local storage. Clearing reading data also deletes local progress.</string>
 
     <!-- Import Errors -->
     <string name="import_error_format">Choose an EPUB or TXT file.</string>
@@ -83,8 +77,6 @@
     <string name="sign_out_confirm_message">Your local books and device preferences will be kept after signing out.</string>
     <string name="signed_out">Signed out</string>
     <string name="sync_status">Sync status</string>
-    <string name="sync_up_to_date">Up to date</string>
-    <string name="sync_pending_fmt">%1$d changes pending</string>
     <string name="sync_attention_fmt">%1$d changes could not sync, %2$d pending</string>
     <string name="sync_now">Sync now</string>
     <string name="sync_complete">Sync complete</string>
@@ -103,8 +95,6 @@
     <string name="language_system">Follow system</string>
     <string name="language_chinese" translatable="false">简体中文</string>
     <string name="language_english" translatable="false">English</string>
-    <string name="offline_books_label">Offline Books</string>
-    <string name="offline_books_count_fmt">%1$d downloaded</string>
     <string name="storage_management">Storage</string>
     <string name="storage_empty_title">No Local or Offline Books</string>
     <string name="storage_empty_subtitle">Books imported to this device and cached server books appear here.</string>
@@ -121,11 +111,7 @@
     <string name="storage_remove_cache_batch_title_fmt">Remove %1$d cached books?</string>
     <string name="storage_remove_cache_message">Removing offline cache only deletes local copies. Your cloud library is unaffected.</string>
     <string name="storage_clear_mixed_title_fmt">Clean %1$d selected books?</string>
-    <string name="storage_clear_mixed_message_fmt">Removes %1$d cached server books (server library unchanged) and deletes %2$d device books (reading data kept).</string>
-    <string name="storage_delete_device_batch_title_fmt">Delete %1$d device books?</string>
-    <string name="storage_delete_device_batch_message">Removes the selected device book files to free storage. Reading records are kept.</string>
     <string name="storage_confirm_clean">Clean</string>
-    <string name="storage_cleared_toast">Storage cleaned</string>
     <string name="sample_book">Sample EPUB</string>
 
     <!-- Network & Auth Errors -->
@@ -135,7 +121,6 @@
     <string name="error_sync_unsupported">This instance does not yet support safe offline sync. Pending changes were kept.</string>
     <string name="error_network">Network connection failed. Check your connection or server settings and try again.</string>
     <string name="error_offline_showing_local">Network unavailable. Showing local books and downloads.</string>
-    <string name="error_offline_pending_kept">Network unavailable. Pending changes were kept.</string>
     <string name="error_unauthorized">Your session has expired. Please sign in again.</string>
     <string name="error_forbidden">You do not have permission to perform this action</string>
     <string name="error_book_not_found">This book could not be found</string>
@@ -321,8 +306,6 @@
     <string name="reader_book_override_theme">Book-Specific Theme</string>
 
     <!-- Library search, sort, organization, trash & book detail -->
-    <string name="search_books">Search books</string>
-    <string name="search_books_hint">Title or author</string>
     <string name="sort_by">Sort By</string>
     <string name="sort_last_read">Recently Read</string>
     <string name="sort_title">Title</string>
@@ -353,8 +336,6 @@
     <string name="storage_trash_partial_fmt">Moved %1$d to Recently Deleted. %2$d failed.</string>
     <string name="action_undo">Undo</string>
     <string name="shared_visibility_updated">Visibility updated</string>
-    <string name="shared_version_last_unlist_title">Unlist the last version?</string>
-    <string name="shared_version_last_unlist_message">Library members will no longer be able to read this work until a version is listed again.</string>
     <string name="restored_from_trash_toast">Restored to library</string>
     <string name="permanently_deleted_toast">Permanently deleted</string>
     <string name="trash_emptied_toast">Recently Deleted emptied</string>
@@ -381,12 +362,10 @@
     <string name="detail_info_isbn">ISBN</string>
     <string name="detail_info_added_at">Date Added</string>
     <string name="detail_info_filename">Original File</string>
-    <string name="storage_badge_trashed">Trash</string>
     <string name="library_directory">Collection</string>
     <string name="library_sheet_section_libraries">Libraries</string>
     <string name="display_options">Display Options</string>
     <string name="copied_to_clipboard">Copied</string>
-    <string name="detail_load_failed">Failed to load details</string>
     <string name="detail_reload_versions">Reload versions</string>
     <string name="shared_version_default">Default</string>
     <string name="shared_version_numbered_fmt">Version %1$d</string>
@@ -463,7 +442,6 @@
     <string name="action_rename">Rename</string>
     <string name="notes_rename_bookmark_hint">Enter bookmark name</string>
     <string name="notes_edit_note">Edit</string>
-    <string name="notes_new_note">Write Idea</string>
     <string name="note_editor_placeholder">Write your idea…</string>
     <string name="notes_multi_select">Select</string>
     <string name="notes_select_all">Select All</string>
@@ -542,9 +520,7 @@
     <string name="share_card_saved">Saved</string>
     <string name="share_card_save_image">Save Image</string>
     <string name="share_card_share_image">Share Image</string>
-    <string name="share_card_font">Font</string>
     <string name="share_card_font_system">System Font</string>
-    <string name="share_card_brand">Watermark</string>
     <string name="share_card_brand_zh">书坞</string>
     <string name="share_card_brand_off">No Watermark</string>
     <string name="share_card_brand_hidden">Hidden</string>
@@ -825,7 +801,6 @@
     <string name="archive_book_no_sessions">No reading time recorded</string>
     <string name="archive_add_time">Log Reading Time</string>
     <string name="archive_time_date">Date</string>
-    <string name="archive_time_minutes">Duration (minutes)</string>
     <string name="archive_time_mark_finished">Also mark as finished</string>
     <string name="archive_time_duration_section">Reading Duration</string>
     <string name="archive_preset_minutes_fmt">%1$dm</string>
@@ -958,7 +933,6 @@
     <string name="archive_segment_data">Data</string>
     <string name="archive_empty_notes_reviews">No notes or reviews yet</string>
     <string name="archive_no_linked_book">Book not in library; cannot jump to original text</string>
-    <string name="archive_review_rating_fmt">%1$.1f / 5</string>
     <string name="archive_delete_review_confirm">Delete this review? This cannot be undone.</string>
     <string name="archive_delete_notes_confirm_fmt">Delete %1$d selected notes?</string>
     <string name="archive_edit_note_title">Edit note</string>
@@ -1186,7 +1160,6 @@
     <string name="reader_css_edit">Edit Custom CSS</string>
     <string name="reader_css_name">Style Name</string>
     <string name="reader_css_find">Find</string>
-    <string name="reader_css_find_replace">Find and Replace</string>
     <string name="reader_css_replace">Replace</string>
     <string name="reader_css_replace_all">Replace All</string>
     <string name="reader_css_prev">Previous</string>
@@ -1274,8 +1247,6 @@
     <string name="review_md_link">Insert Link</string>
     <string name="review_md_code">Code</string>
     <string name="review_md_image">Insert Image</string>
-    <string name="review_md_undo">Undo</string>
-    <string name="review_md_redo">Redo</string>
     <string name="review_preview">Preview</string>
     <string name="review_back_to_editor">Back to Editor</string>
     <string name="review_placeholder_bold">Bold</string>
@@ -1414,7 +1385,6 @@
     <string name="about_github_repo">GitHub Repository</string>
     <string name="about_feedback">Feedback</string>
     <string name="about_open_source_licenses">Open Source Licenses</string>
-    <string name="about_copy_version">Copy Version</string>
     <string name="about_version_copied">Version copied</string>
     <string name="about_copy_diagnostics">Copy Diagnostics</string>
     <string name="about_diagnostics_copied">Diagnostics copied</string>
@@ -1458,7 +1428,6 @@
     <string name="batch_organize_add_tags">Add Tags</string>
     <string name="batch_organize_remove_tags">Remove Tags</string>
     <string name="batch_organize_tag_hint">Enter tag name</string>
-    <string name="batch_organize_partial_fail">Some books failed to update</string>
     <string name="batch_delete_title_fmt">Delete %1$d selected book(s)?</string>
     <string name="batch_purge_title_fmt">Permanently delete %1$d selected book(s)?</string>
     <string name="batch_purge_message">Deleted books cannot be recovered.</string>
@@ -1555,7 +1524,6 @@
     <string name="archive_import_pick_legado">Choose Legado Backup (.zip)</string>
     <string name="archive_import_preview_weread">Import from WeRead</string>
     <string name="archive_import_preview_legado">Import Legado Backup</string>
-    <string name="archive_import_scope_label">Import Scope</string>
     <string name="archive_import_scope_time">Time</string>
     <string name="archive_import_scope_notes">Notes</string>
     <string name="archive_import_search_hint">Search title or author</string>
@@ -1655,7 +1623,6 @@
     <string name="dict_editor_new_title">New online dictionary</string>
     <string name="dict_editor_edit_title">Edit Dictionary</string>
     <string name="dict_editor_name">Display Name</string>
-    <string name="dict_editor_type">Type</string>
     <string name="dict_editor_type_online">Online extract</string>
     <string name="dict_editor_type_external">External link</string>
     <string name="dict_editor_source">Source</string>
@@ -1791,7 +1758,6 @@
     <string name="ai_dialect_label">Protocol</string>
     <string name="ai_endpoint_label">API Base URL</string>
     <string name="ai_endpoint_hint">https://...</string>
-    <string name="ai_invalid_endpoint">Please enter a valid API URL</string>
     <string name="ai_clear_api_key">Clear API Key</string>
     <string name="ai_api_key_cleared">API Key cleared</string>
     <string name="ai_key_saved_hint">Configured (leave blank to keep)</string>
@@ -1841,7 +1807,6 @@
     <string name="ai_export_conversation">Export conversation</string>
     <string name="ai_export_role_user">You</string>
     <string name="ai_export_role_assistant">AI Assistant</string>
-    <string name="ai_reading_scope">Reading Scope</string>
     <string name="ai_scope_to_here">Content read</string>
     <string name="ai_scope_full_book">Full Content</string>
     <string name="ai_empty_hint">Ask AI about what you\'re reading</string>
@@ -1850,8 +1815,6 @@
     <string name="ai_remove_attachment">Removes this attachment</string>
     <string name="ai_future_chapter_warning">Selected chapters after your current reading position</string>
     <string name="ai_tools_title">Reading Tools</string>
-    <string name="ai_tools_off">Off</string>
-    <string name="ai_tools_count_fmt">%1$d enabled</string>
     <string name="ai_tool_chapter_title">Read Chapter Text</string>
     <string name="ai_tool_chapter_detail">Read chapter content within the current scope as needed</string>
     <string name="ai_tool_search_title">Search Book Text</string>
@@ -1880,7 +1843,6 @@
     <string name="ai_switch_model_action_fmt">Switch to \"%1$s\"</string>
     <string name="ai_switch_model_message_fmt">Future messages and this chat history will be sent to \"%1$s · %2$s\".</string>
     <string name="ai_mode_default">Assistant</string>
-    <string name="ai_mode_label">Assistant Mode</string>
     <string name="ai_manage_modes">Manage Modes</string>
     <string name="ai_new_mode">New Mode</string>
     <string name="ai_edit_mode">Edit mode</string>

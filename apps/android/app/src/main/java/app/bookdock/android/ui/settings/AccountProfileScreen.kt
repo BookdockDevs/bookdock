@@ -94,8 +94,8 @@ fun AccountProfileScreen(
     onRefreshServerProfile: suspend () -> Result<Triple<String, String, String?>>,
     onShowToast: (String) -> Unit,
     onBack: () -> Unit,
-    onPasswordChanged: () -> Unit = onBack,
     modifier: Modifier = Modifier,
+    onPasswordChanged: () -> Unit = onBack,
 ) {
     val colors = BookdockTheme.colors
     val context = LocalContext.current

@@ -128,12 +128,12 @@ private sealed interface TtsPendingDelete {
 fun TtsSettingsScreen(
     server: BookDockServer?,
     deviceTtsStore: DeviceTtsStore,
+    modifier: Modifier = Modifier,
     isOwner: Boolean = false,
     onBack: () -> Unit,
     onChanged: () -> Unit = {},
     inSheet: Boolean = false,
     backLabel: String? = null,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -442,7 +442,7 @@ fun TtsSettingsScreen(
                                         )
                                     }
                                 },
-                                dragModifier = dragHandleModifier,
+                                modifier = dragHandleModifier,
                             )
                         }
                     }
@@ -532,7 +532,7 @@ fun TtsSettingsScreen(
                                         onClick = { runAfterDismiss { pendingDelete = TtsPendingDelete.Device(service) } },
                                     )
                                 },
-                                dragModifier = dragHandleModifier,
+                                modifier = dragHandleModifier,
                             )
                         }
                     }
@@ -721,7 +721,7 @@ private fun TtsServiceRow(
     onClick: () -> Unit,
     contextMenu: app.bookdock.android.ui.components.BookdockContextMenuController?,
     menuContent: @Composable androidx.compose.foundation.layout.ColumnScope.(dismiss: () -> Unit, runAfterDismiss: (() -> Unit) -> Unit) -> Unit,
-    dragModifier: Modifier,
+    modifier: Modifier,
 ) {
     val colors = BookdockTheme.colors
     val subtitle = model?.trim()?.takeIf { it.isNotEmpty() } ?: TtsProviderPreset.displayName(provider)
@@ -795,7 +795,7 @@ private fun TtsServiceRow(
                 imageVector = Icons.Outlined.UnfoldMore,
                 contentDescription = null,
                 tint = colors.inkTertiary,
-                modifier = dragModifier.size(22.dp),
+                modifier = modifier.size(22.dp),
             )
         } else {
             BookdockSwitch(

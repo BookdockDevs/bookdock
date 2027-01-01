@@ -542,7 +542,7 @@ class DeviceMetadataLookup(
         private val DOUBAN_IMG_HOST = Regex("""^img\d+\.doubanio\.com$""")
         private val DOUBAN_IMG_PATH = Regex("""^/view/subject/[a-z]+/public/[\w-]+\.(jpg|jpeg|png|webp)$""")
         private val OPENLIBRARY_COVER_PATH = Regex("""^/b/id/\d+-[SML]\.jpg$""")
-        private val QIDIAN_COVER_PATH = Regex("""^/qdbimg/349573/\d+/300$""")
+        private val QIDIAN_COVER_PATH = Regex("""^/qdbimg/349573/\d+/(300|600)$""")
         private val BANGUMI_COVER_PATH = Regex("""^/r/800/pic/cover/[a-zA-Z0-9_./-]+\.(jpg|jpeg|png|webp)$""")
         private val WEREAD_CDN_PATH = Regex("""^/weread/cover/[\w/-]+\.(jpg|jpeg|png|webp)$""")
         private val WEREAD_OUTPIC_PATH = Regex("""^/outpic/[\w/-]+\.(jpg|jpeg|png|webp)$""")

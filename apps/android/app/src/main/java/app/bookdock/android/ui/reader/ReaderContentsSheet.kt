@@ -61,6 +61,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -131,10 +132,10 @@ class TocSessionState {
     var reversedOrder by mutableStateOf(false)
     var lastPositionedChapterIndex by mutableStateOf<Int?>(null)
     var hasSavedBrowsePosition by mutableStateOf(false)
-    var savedFirstVisibleIndex by mutableStateOf(0)
-    var savedFirstVisibleOffset by mutableStateOf(0)
-    var savedSearchFirstVisibleIndex by mutableStateOf(0)
-    var savedSearchFirstVisibleOffset by mutableStateOf(0)
+    var savedFirstVisibleIndex by mutableIntStateOf(0)
+    var savedFirstVisibleOffset by mutableIntStateOf(0)
+    var savedSearchFirstVisibleIndex by mutableIntStateOf(0)
+    var savedSearchFirstVisibleOffset by mutableIntStateOf(0)
 
     fun reset() {
         initialized = false

@@ -34,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -219,7 +220,7 @@ private fun FixedLayoutAppearancePreview() {
 @Composable
 private fun ReaderAppearancePreviewContent(isFixedLayout: Boolean) {
     var config by remember { mutableStateOf(ReaderAppearanceConfig()) }
-    var brightness by remember { mutableStateOf(0.65f) }
+    var brightness by remember { mutableFloatStateOf(0.65f) }
 
     BookdockTheme(ThemeMode.SYSTEM) {
         Surface(color = BookdockTheme.colors.groupedCanvas) {

@@ -77,6 +77,7 @@ private enum class ReviewSortOption(val labelRes: Int) {
 fun AllReviewsScreen(
     bookVersionId: String,
     initialContext: InstanceReviewContext?,
+    modifier: Modifier = Modifier,
     sharedLibraryId: String? = null,
     sharedLibraryBookId: String? = null,
     loadContext: suspend (String, Boolean) -> Result<InstanceReviewContext>,
@@ -92,7 +93,6 @@ fun AllReviewsScreen(
     onOpenAuthor: (InteractionAuthor) -> Unit,
     onShowToast: (String) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val errorContext = LocalContext.current
     val colors = BookdockTheme.colors

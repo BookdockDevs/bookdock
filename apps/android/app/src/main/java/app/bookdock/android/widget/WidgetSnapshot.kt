@@ -13,6 +13,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
+import java.util.Locale
 
 data class WidgetColorRGBA(
     val r: Double,
@@ -374,10 +375,10 @@ data class WidgetSnapshot(
             date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).format(DAY_FORMATTER)
 
         fun monthKeyFor(date: LocalDate): String =
-            String.format("%04d-%02d", date.year, date.monthValue)
+            String.format(Locale.ROOT, "%04d-%02d", date.year, date.monthValue)
 
         fun yearKeyFor(date: LocalDate): String =
-            String.format("%04d", date.year)
+            String.format(Locale.ROOT, "%04d", date.year)
 
         /** Maps daily bars into Monday(0)..Sunday(6) buckets for the given `weekKey` (YYYY-MM-DD Monday). */
         fun alignWeekBars(bars: List<WidgetDailyBar>, weekKey: String?): List<Int> {

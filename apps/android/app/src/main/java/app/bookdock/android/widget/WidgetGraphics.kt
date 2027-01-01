@@ -11,6 +11,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -431,7 +432,7 @@ object WidgetFormatters {
         val formatted = if (hours >= 100.0) {
             hours.roundToInt().toString()
         } else {
-            String.format("%.1f", hours).removeSuffix(".0")
+            String.format(Locale.ROOT, "%.1f", hours).removeSuffix(".0")
         }
         return formatted to context.getString(app.bookdock.android.R.string.widget_unit_hours_full)
     }

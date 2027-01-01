@@ -91,6 +91,7 @@ fun BookListRow(
     isSelected: Boolean,
     isHighlighted: Boolean,
     isDownloading: Boolean,
+    modifier: Modifier = Modifier,
     uploadProgress: UploadTransferProgress? = null,
     isHiddenEffective: Boolean,
     canOrganize: Boolean,
@@ -110,7 +111,6 @@ fun BookListRow(
     onDownload: (() -> Unit)? = null,
     onRemoveDownload: (() -> Unit)? = null,
     onUploadToServer: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val context = LocalContext.current

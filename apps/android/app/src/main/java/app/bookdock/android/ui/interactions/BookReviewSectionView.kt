@@ -75,6 +75,7 @@ data class BookReviewMenuState(
 fun BookReviewSectionView(
     book: LibraryBookItem,
     isConnected: Boolean,
+    modifier: Modifier = Modifier,
     hideWhenEmpty: Boolean = true,
     composeRequestId: Int = 0,
     loadDeviceReview: (bookId: String) -> DeviceBookReview?,
@@ -95,7 +96,6 @@ fun BookReviewSectionView(
     onOpenAuthor: (InteractionAuthor) -> Unit,
     onShowToast: (String) -> Unit,
     onMenuStateChange: (BookReviewMenuState) -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val errorContext = LocalContext.current
     val colors = BookdockTheme.colors

@@ -63,6 +63,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -828,7 +829,7 @@ fun RootScreen(
                         if (target == null) {
                             LaunchedEffect(Unit) { navController.popBackStack() }
                         } else {
-                            var discussionReloadSeq by remember(target.first) { mutableStateOf(0) }
+                            var discussionReloadSeq by remember(target.first) { mutableIntStateOf(0) }
                             var editingReviewMode by remember(target.first) {
                                 mutableStateOf<app.bookdock.android.ui.interactions.ReviewEditorMode.Server?>(null)
                             }
@@ -1071,7 +1072,7 @@ fun RootScreen(
                             var reviewMenuState by remember(detailItem.stableId) {
                                 mutableStateOf(app.bookdock.android.ui.interactions.BookReviewMenuState())
                             }
-                            var reviewComposeSeq by remember(detailItem.stableId) { mutableStateOf(0) }
+                            var reviewComposeSeq by remember(detailItem.stableId) { mutableIntStateOf(0) }
                             val serverBook = (detailItem as? LibraryBookItem.Server)?.book
                             val activeLibrary = state.activeLibrary
                             val canManageShared = serverBook?.sharedLibraryId != null &&
@@ -1818,6 +1819,7 @@ fun RootScreen(
                 BookdockContextMenuOverlay(
                     request = activeContextMenu,
                     hazeState = contextMenuHazeState,
+                    modifier = Modifier.fillMaxSize(),
                     isDismissing = contextMenuController.isDismissing,
                     onDismiss = contextMenuController::dismiss,
                     onRunAfterDismiss = contextMenuController::dismissAndRun,

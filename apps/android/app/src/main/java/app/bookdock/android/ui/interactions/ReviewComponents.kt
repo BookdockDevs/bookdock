@@ -79,10 +79,10 @@ val LocalContentImagePeek = compositionLocalOf<((String) -> ByteArray?)?> { null
 fun UserAvatarCircle(
     name: String,
     avatarKey: String?,
+    modifier: Modifier = Modifier,
     size: Dp = 32.dp,
     overrideBytes: ByteArray? = null,
     loadAvatarBytes: (suspend (String) -> ByteArray?)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val peek = LocalAvatarPeek.current
@@ -145,10 +145,10 @@ fun UserAvatarCircle(
 @Composable
 fun StarRatingView(
     rating: Double?,
+    modifier: Modifier = Modifier,
     starSize: Dp = 16.dp,
     maxRating: Int = 5,
     onRatingChange: ((Double) -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val effective = rating ?: 0.0
@@ -203,9 +203,9 @@ fun StarRatingView(
 @Composable
 fun RatingDistributionView(
     summary: ReviewSummary,
+    modifier: Modifier = Modifier,
     containerColor: Color = BookdockTheme.colors.surface,
     showBorder: Boolean = true,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val starCounts = remember(summary.distribution) {
@@ -528,9 +528,9 @@ private fun renderInlineMarkdown(text: String, codeBg: Color, linkColor: Color):
 @Composable
 fun MarkdownBlockView(
     content: String,
+    modifier: Modifier = Modifier,
     fontSize: TextUnit = 14.5.sp,
     loadContentImage: (suspend (String) -> ByteArray?)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val blocks = remember(content) { parseMarkdownBlocks(content) }

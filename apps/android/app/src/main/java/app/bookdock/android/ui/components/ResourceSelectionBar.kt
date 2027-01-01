@@ -43,9 +43,9 @@ import app.bookdock.android.ui.theme.BookdockTheme
 @Composable
 fun ResourceOrderEditButton(
     isEditing: Boolean,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
     onToggle: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     Text(
@@ -184,12 +184,12 @@ fun <ID> ResourceSelectionBar(
     selection: Set<ID>,
     onSelectionChange: (Set<ID>) -> Unit,
     selectable: Set<ID>,
+    modifier: Modifier = Modifier,
     deletable: Set<ID> = selectable,
     deleteMessage: (Set<ID>) -> String = { "" },
     onExport: (Set<ID>) -> Unit,
     onDelete: (Set<ID>) -> Unit,
     enabled: Boolean = true,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     var confirmingDelete by remember { mutableStateOf(false) }

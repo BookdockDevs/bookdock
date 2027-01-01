@@ -88,6 +88,10 @@ internal class PageCurlGlView(context: Context) : TextureView(context), TextureV
     private var pixelsHigh = 1
     private var baseKey: String? = null
     private var sheetKey: String? = null
+    // A visible scene keeps drawing from these ids after the bank drops or replaces their keys.
+    private var baseTexture = 0
+    private var sheetTexture = 0
+    private val retiredTextures = ArrayList<Int>()
     private var mirrored = false
     @Volatile private var returning = false
     @Volatile private var currentPose = PageCurlMesh.Pose(0f, 0f, 0.72f)
@@ -199,7 +203,7 @@ internal class PageCurlGlView(context: Context) : TextureView(context), TextureV
                     GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
                     val err = GLES30.glGetError()
                     if (err == GLES30.GL_NO_ERROR && isValid()) {
-                        textures.remove(key)?.let { old -> GLES30.glDeleteTextures(1, intArrayOf(old), 0) }
+                        deleteTexture(key)
                         textures[key] = textureId
                         uploadedKeys.add(key)
                         textureId = 0
@@ -238,8 +242,11 @@ internal class PageCurlGlView(context: Context) : TextureView(context), TextureV
             // Touch LRU order so eviction never drops active scene pages.
             textures[base] = textures.remove(base)!!
             textures[sheet] = textures.remove(sheet)!!
+            releaseRetiredTextures()
             this.baseKey = base
             this.sheetKey = sheet
+            this.baseTexture = textures.getValue(base)
+            this.sheetTexture = textures.getValue(sheet)
             this.mirrored = mirrored
             this.sceneVisible = true
             // The producer can submit while TextureView is transparent. The consumer may
@@ -311,6 +318,9 @@ internal class PageCurlGlView(context: Context) : TextureView(context), TextureV
             sceneVisible = false
             baseKey = null
             sheetKey = null
+            baseTexture = 0
+            sheetTexture = 0
+            releaseRetiredTextures()
             if (clearTextures) {
                 for (id in textures.values) {
                     GLES30.glDeleteTextures(1, intArrayOf(id), 0)
@@ -324,13 +334,11 @@ internal class PageCurlGlView(context: Context) : TextureView(context), TextureV
         }
     }
 
-    fun clearAllTextures() {
+    /** Drops cached pages; a visible scene keeps its own textures until the gesture settles. */
+    fun clearCachedTextures() {
         uploadedKeys.clear()
         execute {
-            for (id in textures.values) {
-                GLES30.glDeleteTextures(1, intArrayOf(id), 0)
-            }
-            textures.clear()
+            for (key in textures.keys.toList()) deleteTexture(key)
             uploadedKeys.clear()
         }
     }
@@ -349,15 +357,26 @@ internal class PageCurlGlView(context: Context) : TextureView(context), TextureV
     private fun evictOverflowTextures() {
         while (textures.size > MAX_TEXTURES) {
             val victim = textures.keys.firstOrNull { it != baseKey && it != sheetKey } ?: break
-            textures.remove(victim)?.let { old -> GLES30.glDeleteTextures(1, intArrayOf(old), 0) }
+            deleteTexture(victim)
             uploadedKeys.remove(victim)
         }
     }
 
+    // Textures still drawn by the visible scene outlive their bank entry until the scene stops.
+    private fun deleteTexture(key: String) {
+        val id = textures.remove(key) ?: return
+        if (sceneVisible && (id == baseTexture || id == sheetTexture)) retiredTextures.add(id)
+        else GLES30.glDeleteTextures(1, intArrayOf(id), 0)
+    }
+
+    private fun releaseRetiredTextures() {
+        for (id in retiredTextures) GLES30.glDeleteTextures(1, intArrayOf(id), 0)
+        retiredTextures.clear()
+    }
+
     private fun renderInternal(): Boolean {
         if (!glReady || eglSurface === EGL14.EGL_NO_SURFACE) return false
-        val baseTex = baseKey?.let { textures[it] } ?: return false
-        val sheetTex = sheetKey?.let { textures[it] } ?: return false
+        if (baseTexture == 0 || sheetTexture == 0) return false
 
         GLES30.glViewport(0, 0, pixelsWide, pixelsHigh)
         GLES30.glClearColor(0f, 0f, 0f, 0f)
@@ -381,8 +400,8 @@ internal class PageCurlGlView(context: Context) : TextureView(context), TextureV
         val (x, y, grabY) = currentPose
         val sheetCount = sheetMesh.build(pixelsWide, pixelsHigh, x, y, grabY, mirrored, returning)
         val baseCount = baseMesh.build(pixelsWide, pixelsHigh, 0f, 0f, 0.5f, mirrored)
-        drawMesh(baseMesh, baseTex, baseCount, flat = true, shadow = sheetMesh.shadow)
-        drawMesh(sheetMesh, sheetTex, sheetCount, flat = x == 0f && y == 0f, shadow = sheetMesh.shadow)
+        drawMesh(baseMesh, baseTexture, baseCount, flat = true, shadow = sheetMesh.shadow)
+        drawMesh(sheetMesh, sheetTexture, sheetCount, flat = x == 0f && y == 0f, shadow = sheetMesh.shadow)
 
         GLES30.glDisableVertexAttribArray(0)
         GLES30.glDisableVertexAttribArray(1)
@@ -505,6 +524,9 @@ internal class PageCurlGlView(context: Context) : TextureView(context), TextureV
     private fun releaseEgl() {
         glReady = false
         uploadedKeys.clear()
+        baseTexture = 0
+        sheetTexture = 0
+        retiredTextures.clear()
         if (eglDisplay !== EGL14.EGL_NO_DISPLAY) {
             for (id in textures.values) {
                 GLES30.glDeleteTextures(1, intArrayOf(id), 0)

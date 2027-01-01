@@ -109,7 +109,7 @@ export async function fetchMetadataCover(provider: MetadataProviderId, source: s
       (provider === 'googlebooks' && url.hostname === 'books.google.com' && url.pathname === '/books/content') ||
       (provider === 'weread' && isWeReadCover(url)) ||
       (provider === 'douban' && /^img\d+\.doubanio\.com$/.test(url.hostname) && /^\/view\/subject\/[a-z]+\/public\/[\w-]+\.(jpg|jpeg|png|webp)$/.test(url.pathname) && !url.search && !url.hash) ||
-      (provider === 'qidian' && url.hostname === 'bookcover.yuewen.com' && /^\/qdbimg\/349573\/\d+\/300$/.test(url.pathname)) ||
+      (provider === 'qidian' && url.hostname === 'bookcover.yuewen.com' && /^\/qdbimg\/349573\/\d+\/(300|600)$/.test(url.pathname)) ||
       (provider === 'bangumi' && url.hostname === 'lain.bgm.tv' && /^\/r\/800\/pic\/cover\/[a-zA-Z0-9_./-]+\.(jpg|jpeg|png|webp)$/.test(url.pathname))
     )
     if (!allowed) throw new AppError('VALIDATION_ERROR', 'Unsupported cover URL')

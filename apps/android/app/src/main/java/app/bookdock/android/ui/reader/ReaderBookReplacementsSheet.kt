@@ -64,6 +64,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun ReaderBookReplacementsContent(
     bookId: String,
+    modifier: Modifier = Modifier,
     isServerBook: Boolean = true,
     rules: List<ReaderReplacementRule>,
     chapters: List<ReaderChapter>,
@@ -78,7 +79,6 @@ internal fun ReaderBookReplacementsContent(
     onJumpToPoint: (String, Int?, String?) -> Unit,
     onLoadCounts: suspend () -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val scope = rememberCoroutineScope()

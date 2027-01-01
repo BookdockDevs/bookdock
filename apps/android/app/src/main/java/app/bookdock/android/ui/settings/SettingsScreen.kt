@@ -77,6 +77,7 @@ import coil3.compose.AsyncImage
 
 @Composable
 fun SettingsScreen(
+    modifier: Modifier = Modifier,
     reselection: Flow<Unit>? = null,
     state: AppUiState,
     appLanguage: AppLanguage,
@@ -103,7 +104,6 @@ fun SettingsScreen(
     active: Boolean = true,
     peekAvatar: () -> ByteArray? = { null },
     loadAvatar: suspend () -> ByteArray? = { null },
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val context = LocalContext.current

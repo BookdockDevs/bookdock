@@ -51,13 +51,13 @@ import kotlinx.coroutines.launch
 fun ActivityCardView(
     item: ActivityItem,
     isLibraryScope: Boolean,
+    modifier: Modifier = Modifier,
     libraryFilter: LibraryActivityFilter = LibraryActivityFilter.ALL,
     loadAvatarBytes: suspend (String) -> ByteArray?,
     loadGroupChildren: (suspend (libraryId: String, filter: LibraryActivityFilter, groupEventId: String) -> Result<ActivityPage>)? = null,
     onOpenAuthor: (InteractionAuthor) -> Unit,
     onOpenDiscussion: (DiscussionTarget) -> Unit,
     onOpenCatalogWork: ((workId: String, bookVersionId: String?, workTitle: String) -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     if (item.payload is ActivityItem.Payload.Other) return
     val colors = BookdockTheme.colors

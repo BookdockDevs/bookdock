@@ -51,10 +51,10 @@ data class BookdockSwipeAction(
  */
 @Composable
 fun BookdockSwipeActionRow(
+    modifier: Modifier = Modifier,
     leadingAction: BookdockSwipeAction? = null,
     trailingAction: BookdockSwipeAction? = null,
     enabled: Boolean = true,
-    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val colors = BookdockTheme.colors

@@ -59,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -193,7 +194,7 @@ fun BookMetadataEditSheet(
     var sharedTags by remember { mutableStateOf<List<ServerTag>?>(null) }
     var sharedTaxonomyLoading by remember { mutableStateOf(false) }
     var sharedTaxonomyError by remember { mutableStateOf<String?>(null) }
-    var sharedTaxonomyAttempt by remember { mutableStateOf(0) }
+    var sharedTaxonomyAttempt by remember { mutableIntStateOf(0) }
     val taxonomyLoadFailedText = stringResource(R.string.directory_taxonomy_load_failed)
     var publisher by remember { mutableStateOf(initialMetadata.publisher.orEmpty()) }
     var published by remember { mutableStateOf(initialMetadata.published.orEmpty()) }

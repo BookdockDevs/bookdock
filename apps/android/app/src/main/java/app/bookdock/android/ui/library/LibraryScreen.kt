@@ -192,6 +192,7 @@ import java.util.Date
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
+    modifier: Modifier = Modifier,
     reselection: Flow<Unit>? = null,
     state: AppUiState,
     visibleBooks: List<LibraryBookItem>,
@@ -285,7 +286,6 @@ fun LibraryScreen(
     onPreviewLibraryInvite: suspend (String) -> Result<LibraryInvitePreview> = { Result.failure(IllegalStateException()) },
     onJoinLibraryByInvite: suspend (String, LibraryInvitePreview) -> Result<ServerLibrary> = { _, _ -> Result.failure(IllegalStateException()) },
     onJoinLibrary: suspend (ServerLibrary, String?) -> Result<ServerLibrary> = { _, _ -> Result.failure(IllegalStateException()) },
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val context = LocalContext.current

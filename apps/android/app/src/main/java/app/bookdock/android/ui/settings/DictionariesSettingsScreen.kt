@@ -119,10 +119,10 @@ private data class EditorDraft(val item: DictionaryItem?)
 fun DictionariesSettingsScreen(
     store: DictionaryStore,
     exportTempRoot: File,
+    modifier: Modifier = Modifier,
     serverGateway: DictionaryServerGateway? = null,
     backLabel: String? = stringResource(R.string.tab_settings),
     onBack: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val offlineBannerText = stringResource(R.string.dict_offline_banner)
     val context = LocalContext.current

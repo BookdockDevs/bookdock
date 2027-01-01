@@ -96,6 +96,7 @@ fun ReaderSelectionToolbar(
     existingMark: ReaderMark?,
     highlightMemory: ReaderHighlightMemory,
     canSearch: Boolean,
+    modifier: Modifier = Modifier,
     selectionPrefs: app.bookdock.android.model.ReaderSelectionToolbarPreferences = app.bookdock.android.model.ReaderSelectionToolbarPreferences(),
     onHighlight: (ReaderHighlightStyle, ReaderHighlightColor) -> Unit,
     onNote: () -> Unit,
@@ -108,7 +109,6 @@ fun ReaderSelectionToolbar(
     onAi: (() -> Unit)? = null,
     onReplace: (() -> Unit)? = null,
     onDelete: (() -> Unit)?,
-    modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
     val density = LocalDensity.current

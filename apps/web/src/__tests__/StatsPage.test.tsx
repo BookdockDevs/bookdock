@@ -176,7 +176,8 @@ describe('Stats page', () => {
     render(<Stats />)
     fireEvent.click(screen.getByRole('button', { name: '全部' }))
     expect(useReadingSummary).toHaveBeenLastCalledWith(undefined, undefined, Intl.DateTimeFormat().resolvedOptions().timeZone)
-    expect(screen.getByTestId(`bar-year-${today.getFullYear()}`)).toBeInTheDocument()
+    // Fixture days come from the current week, which can straddle a year boundary.
+    expect(screen.getByTestId(`bar-year-${dataDay.slice(0, 4)}`)).toBeInTheDocument()
     expect(useReadingByTag).toHaveBeenLastCalledWith(undefined, undefined)
     expect(useReadingHourly).toHaveBeenLastCalledWith(undefined, undefined)
     expect(screen.getByText('stats.streakCurrent')).toBeInTheDocument()

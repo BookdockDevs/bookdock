@@ -7,11 +7,13 @@ All notable changes to Bookdock are documented here.
 ### Changed
 
 - Android and iOS now follow the Web reader’s manual timer behavior. Leaving the reader suspends timing for a configurable grace period, and closing the save dialog keeps the timer paused for later. The iOS Live Activity can still keep timing in the background.
+- Qidian metadata lookup now returns larger 600px covers and fills book tags from reader tags instead of editorial labels. Existing 300px cover URLs remain supported.
 
 ### Fixed
 
 - The Web reader keeps your view steady when synced progress points to text already on screen or arrives after you have continued reading.
 - Fixed continuous scroll keeping disconnected chapters after jumping to another chapter, which could scroll into a previously loaded chapter or skip intermediate chapters, and ensured preloading resumes for the new chapter.
+- Book reviews now accept titles up to 200 characters and bodies up to 100,000 characters, matching the editor limits instead of rejecting longer input at the server.
 
 ## [0.8.20] - 2026-12-27
 
@@ -1773,10 +1775,16 @@ All notable changes to Bookdock are documented here.
 
 ### [未发布]
 
+#### 优化
+
+- Android 和 iOS 现在与 Web 阅读器的手动计时行为一致。离开阅读器后，计时会在可配置的宽限期内暂停；关闭保存面板会保持暂停状态，方便稍后继续。iOS 实时活动仍支持后台计时。
+- 起点元数据查询现在返回更大尺寸的 600px 封面，并从读者标签填充书籍标签，不再使用编辑标签。已有的 300px 封面链接仍然可用。
+
 #### 修复
 
 - Web 阅读器同步多端进度时，如果目标正文已在屏幕内，或你已继续滚动或翻页，会保留当前阅读位置。
 - 修复 Web 阅读器连卷模式下跳转章节后仍保留不连续旧章节的问题，避免继续滚动时误入先前加载的章节或跳过中间章节，并确保新章节正常触发预加载。
+- 书评现在支持最长 200 字符的标题和 100,000 字符的正文，与编辑器上限一致，不再因旧上限在服务端拒绝较长内容。
 
 ### [0.8.20] - 2026-12-27
 

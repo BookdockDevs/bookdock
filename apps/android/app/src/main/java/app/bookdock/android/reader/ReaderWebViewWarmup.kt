@@ -16,7 +16,8 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 
 /** Keeps a single idle renderer warm after the library has appeared, without opening a book. */
-@SuppressLint("SetJavaScriptEnabled")
+// standby uses context.applicationContext and is destroyed on memory pressure or renderer death.
+@SuppressLint("SetJavaScriptEnabled", "StaticFieldLeak")
 object ReaderWebViewWarmup {
 
     @Volatile

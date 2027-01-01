@@ -11,7 +11,6 @@ import android.graphics.Bitmap
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
-import android.os.Build
 import android.os.IBinder
 import androidx.core.content.ContextCompat
 import app.bookdock.android.MainActivity
@@ -226,11 +225,7 @@ class ReaderSpeechService : Service() {
             } else {
                 val intent = Intent(context.applicationContext, ReaderSpeechService::class.java)
                 runCatching {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        ContextCompat.startForegroundService(context.applicationContext, intent)
-                    } else {
-                        context.applicationContext.startService(intent)
-                    }
+                    ContextCompat.startForegroundService(context.applicationContext, intent)
                 }
             }
         }

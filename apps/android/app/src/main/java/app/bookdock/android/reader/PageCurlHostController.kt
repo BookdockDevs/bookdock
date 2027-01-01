@@ -212,7 +212,13 @@ internal class PageCurlHostController(
         schedulePrewarm()
     }
 
-    fun positionDidChange(page: String?, visit: Int, atStart: Boolean, atBookEnd: Boolean) {
+    fun positionDidChange(
+        page: String?,
+        visit: Int,
+        atStart: Boolean,
+        atBookEnd: Boolean,
+        positionChanged: Boolean = false,
+    ) {
         this.atStart = atStart
         this.atBookEnd = atBookEnd
         if (visit < this.visit) return
@@ -224,9 +230,13 @@ internal class PageCurlHostController(
             prewarmSuspended = false
             cancelActiveTurn()
             schedulePrewarm()
+        } else if (positionChanged) {
+            renderedPageDidChange()
         }
     }
 
+    // The visible sheet keeps its own textures until the gesture settles.
+    // New captures and the next turn must use the updated live page.
     fun renderedPageDidChange() {
         clearCache()
         schedulePrewarm()
@@ -281,7 +291,7 @@ internal class PageCurlHostController(
         previewOffset = null
         cachedKeys.clear()
         unavailableOffsets.clear()
-        curlView?.clearAllTextures()
+        curlView?.clearCachedTextures()
     }
 
     private fun isBoundary(direction: TurnDirection): Boolean =
@@ -556,8 +566,8 @@ internal class PageCurlHostController(
         val widthPx = webView.width.coerceAtLeast(1)
         val heightPx = webView.height.coerceAtLeast(1)
         val originX = (downX / widthPx).coerceIn(0f, 1f)
-        // The returning sheet starts at the spine, regardless of where the drag begins.
-        val grabX = if (direction == TurnDirection.PREVIOUS) null else if (isRtl) 1f - originX else originX
+        // Both directions carry the grab point so the sheet's free edge stays under the finger.
+        val grabX = if (isRtl) 1f - originX else originX
         val grabY = (downY / heightPx).coerceIn(0f, 1f)
         val sign = travelSign(direction)
         val newTurn = Turn(

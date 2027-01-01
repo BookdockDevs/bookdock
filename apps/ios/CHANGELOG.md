@@ -17,6 +17,17 @@
 - Full-text search no longer repeats the keyboard search prompt in the header when there are no results yet.
 - Selecting a full-text search match now checks the target location before moving the page, reports a failure without jumping to the start of the chapter when it cannot be matched, and handles fixed-layout EPUB pages without false errors.
 - Fixed continuous scroll keeping disconnected chapters after jumping to another chapter, which could scroll into a previously loaded chapter or skip intermediate chapters, and ensured preloading resumes for the new chapter.
+- Closing a large EPUB keeps its reader ready for five minutes, so reopening the same book resumes immediately instead of reloading it; memory pressure, account changes, or opening a different publication release the saved session.
+- Automatic reading keeps the screen awake while it runs and restores the system sleep setting when it stops or the app leaves the foreground.
+- Reversing direction during a page-curl drag now cancels the turn instead of completing it.
+- The auto-reading speed slider and read-aloud rate slider now expose their setting names to VoiceOver.
+- While AI capabilities are loading, the assistant waits for the instance model list instead of briefly showing a device model or an unavailable-model notice.
+- When an AI reply finishes, its loading indicator and stop button disappear before the message is saved, and replies that finish after switching accounts no longer appear in the other account's conversation.
+- Dictionaries settings now show loading errors, let you manage a single custom dictionary, and show a delete button on deletable rows while editing.
+- Reading statistics that combine server and device history now count reading days and streaks from the merged daily records, and the all-time view calculates the current streak through today.
+- Editing a review now saves image additions and removals from the editor without reloading the review first, and reviews accept titles up to 200 characters and bodies up to 100,000 characters.
+- Book covers in the profile reading card now use a soft shadow.
+- Qidian metadata lookup now fills tags from reader tags and uses larger 600px cover images.
 
 ### 中文
 
@@ -33,6 +44,17 @@
 - 全书搜索尚无结果时，不再在顶栏和空态区域重复显示「按键盘搜索键开始搜索」。
 - 点击全书搜索结果时，流式书籍会先校验目标位置再跳转，无法匹配时保留当前位置并提示失败；固定版式 EPUB 也会按页正常跳转而不再误报失败。
 - 修复滚动模式下跳转章节后仍保留不连续旧章节的问题，避免继续滚动时误入先前加载的章节或跳过中间章节，并确保新章节正常触发预加载。
+- 关闭较大的 EPUB 后，阅读器会在五分钟内保持就绪，再次打开同一本书可直接恢复而无需重新加载；遇到内存压力、切换账号或打开其他书籍时会释放保留的会话。
+- 自动翻页运行期间屏幕会保持常亮；停止自动翻页或 App 离开前台时恢复系统休眠设置。
+- 仿真翻页拖动过程中反向回拉现在会取消翻页，而不是在松手后完成翻页。
+- 自动翻页和朗读面板中的速度、语速滑块现在会向 VoiceOver 提供对应名称。
+- AI 能力加载期间，助手会等待实例模型列表，不再短暂显示设备模型或「模型暂不可用」提示。
+- AI 回复即将完成时，加载指示和停止按钮会在保存消息前隐藏；切换账号后才完成的回复不会再出现在另一个账号的对话中。
+- 词典设置现在会显示加载错误，可以管理单个自定义词典，并在编辑状态下为可删除条目提供删除按钮。
+- 合并服务端与本机历史的阅读统计现在会基于合并后的每日记录计算阅读天数和连续阅读天数，全部时间视图会计算截至今天的当前连续天数。
+- 编辑书评时现在会按编辑器中的增删直接保存图片引用，无需先重新加载原书评；书评支持最长 200 字符的标题和 100,000 字符的正文。
+- 档案个人页阅读卡片中的书籍封面改用柔和阴影。
+- 起点元数据查询现在会从读者标签填充标签，并使用更清晰的 600px 封面。
 
 ## [1.0.0]
 

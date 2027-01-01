@@ -198,8 +198,10 @@ sealed interface ReaderBridgeEvent {
         val layout: JSONObject,
         val presetSnapshot: JSONObject?,
         val themeState: ResolvedReaderThemeState?,
+        val renderedPageChanged: Boolean = false,
     ) : ReaderBridgeEvent
     data class AppearancePatchResolved(val forBook: Boolean, val fields: JSONObject) : ReaderBridgeEvent
+    data class AnnotationsUpdating(val updating: Boolean) : ReaderBridgeEvent
     data object ReopenForAppearance : ReaderBridgeEvent
     data class NavigationHistory(val canGoBack: Boolean, val canGoForward: Boolean) : ReaderBridgeEvent
     data class SearchUpdate(
@@ -819,6 +821,7 @@ class PublicationWebView(
                                 layout = it,
                                 presetSnapshot = data.optJSONObject("presetSnapshot"),
                                 themeState = ResolvedReaderThemeState.fromJson(data.optJSONObject("themeState")),
+                                renderedPageChanged = data.optBoolean("renderedPageChanged", false),
                             )
                         )
                     }
@@ -830,6 +833,7 @@ class PublicationWebView(
                             )
                         )
                     }
+                    "annotations-updating" -> emit(ReaderBridgeEvent.AnnotationsUpdating(data.optBoolean("updating", false)))
                     "reopen-for-appearance" -> emit(ReaderBridgeEvent.ReopenForAppearance)
                     "sync-restored" -> {
                         if (data.has("updatedAt") && !data.isNull("updatedAt")) {

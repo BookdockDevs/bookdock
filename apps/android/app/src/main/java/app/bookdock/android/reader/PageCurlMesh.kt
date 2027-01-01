@@ -674,7 +674,7 @@ class PageCurlMesh {
         ): Pose {
             val x = if (returning) {
                 val hidden = hiddenReturningDisplacement.toDouble()
-                val inward = if (grabX != null) 1.0 - grabX.toDouble() - travel / width else hidden * (1.0 - travel / width)
+                val inward = if (grabX != null) 1.0 - grabX.toDouble() - travel / width else hidden
                 min(hidden, max(0.0, inward)) * width
             } else {
                 val offset = if (grabX != null) 1.0 - grabX.toDouble() else 0.0

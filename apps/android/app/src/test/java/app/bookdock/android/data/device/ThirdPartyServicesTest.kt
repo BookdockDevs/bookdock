@@ -111,6 +111,8 @@ class ThirdPartyServicesTest {
         assertTrue(DeviceMetadataLookup.allowedCoverUrl("https://wfqqreader-1252317822.image.myqcloud.com/cover/1/2/t6_123.jpg", "weread"))
         assertFalse(DeviceMetadataLookup.allowedCoverUrl("https://cdn.weread.qq.com/other/123.jpg", "weread"))
         assertTrue(DeviceMetadataLookup.allowedCoverUrl("https://bookcover.yuewen.com/qdbimg/349573/1001/300", "qidian"))
+        assertTrue(DeviceMetadataLookup.allowedCoverUrl("https://bookcover.yuewen.com/qdbimg/349573/1001/600", "qidian"))
+        assertFalse(DeviceMetadataLookup.allowedCoverUrl("https://bookcover.yuewen.com/qdbimg/349573/1001/180", "qidian"))
         assertTrue(DeviceMetadataLookup.allowedCoverUrl("https://lain.bgm.tv/r/800/pic/cover/l/ab/cd/123.jpg", "bangumi"))
     }
 
