@@ -322,7 +322,12 @@ describe('remote reader opening', () => {
   it('exposes a revision update and its revision-bound position without changing the open position', async () => {
     useAuthStore.getState().setAuth(reader)
     seedPersonalSnapshot('reader', 'rev-1')
-    const session = remoteReaderSession('book', false, new QueryClient(), 'reader')
+    const client = new QueryClient()
+    const session = remoteReaderSession('book', false, client, 'reader')
+    vi.mocked(apiGet).mockResolvedValueOnce({ data: {
+      book: detail, details: detail, progress: null, publication: { mode: 'cached' },
+    } })
+    await fetchRemoteReaderOpening(client, 'book', 'reader')
     const initialProgress = await session.getProgress()
     expect(initialProgress.data?.cfi).toBe('epubcfi(/6/2)')
 
@@ -331,18 +336,26 @@ describe('remote reader opening', () => {
         book: { ...detail, revisionId: 'rev-2' },
         details: { ...detail, revisionId: 'rev-2' },
         progress: { cfi: 'epubcfi(/6/8)', percent: 0.8, updatedAt: 2000, progressRevisionId: 'rev-2' },
-        fonts: [],
-        replacements: [],
-        publication: { mode: 'manifest', manifest: makeManifest('rev-2') },
+        publication: { mode: 'metadata' },
       },
     })
-    const latest = await session.readLatestProgress(new AbortController().signal)
+    const latest = await client.fetchQuery({
+      queryKey: ['reader-live-progress', 'reader', 'book'],
+      queryFn: ({ signal }) => session.readLatestProgress(signal),
+      retry: false,
+    })
     expect(latest?.progressRevisionId).toBe('rev-2')
     expect(notify.info).toHaveBeenCalledWith(
       { key: 'reader.contentUpdated' },
       { dedupeKey: 'reader-revision:book:rev-2' },
     )
     expect(initialProgress.data?.cfi).toBe('epubcfi(/6/2)')
+    vi.mocked(apiGet).mockResolvedValueOnce({ data: {
+      book: { ...detail, revisionId: 'rev-2' }, details: { ...detail, revisionId: 'rev-2' },
+      progress: null, publication: { mode: 'file' },
+    } })
+    const reopened = remoteReaderSession('book', false, client, 'reader')
+    expect((await reopened.getBook()).data.revisionId).toBe('rev-2')
   })
 
   it('holds the write baseline until a newer server position is applied', async () => {

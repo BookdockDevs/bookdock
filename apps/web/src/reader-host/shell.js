@@ -1,5 +1,6 @@
 import './foliate-js/reader-entry.js'
 import * as CFI from './foliate-js/epubcfi.js'
+import { blobChunks } from './chunks'
 import {
   AutoReadingController,
   applyReplacementsWithWorker,
@@ -11,6 +12,7 @@ import {
   buildTxtFileMetadataSource,
   cacheLocalArchiveRanges,
   convertPublicationText,
+  countEpubWords,
   createEpubChapterMetrics,
   createExcerptBuilder,
   createHistoryAutoHide,
@@ -52,14 +54,36 @@ import {
 } from './reader-core.js'
 
 const { BlobReader, BlobWriter, configure, EPUB, FootnoteHandler, TextWriter, ZipReader } = globalThis.FoliateReader
-const host = globalThis.bookdockHost
 const view = document.querySelector('foliate-view')
 
-const send = (type, fields = {}) => host.postMessage(JSON.stringify({ type, ...fields }))
+let host = null
+const send = (type, fields = {}) => host.send(type, fields)
+
+// The shared reader shell talks to its platform through a ReaderHost adapter (see host.ts).
+// bootReaderHost runs from the platform entry once the bridge is ready (`start` handshake).
+export function bootReaderHost(adapter) {
+  host = adapter
+  host.onMessage(message => {
+    if (message.type === 'publication-entry-prepared') {
+      preparingEntries.get(message.requestId)?.resolve()
+      return
+    }
+    if (message.type === 'replacement-rules') {
+      receiveOpeningRules?.(message.rules)
+      receiveOpeningRules = null
+      return
+    }
+    if (message.mode === 'validate-import') {
+      void runImportValidation(message)
+    } else {
+      void startReading(message)
+    }
+  })
+  host.start()
+}
 
 const LOCAL_FULL_READ_LIMIT = 1024 * 1024 // 1 MiB, matching iOS native boundary
 const MAX_COVER_BYTES = 20 * 1024 * 1024
-const CHUNK_BYTE_SIZE = 256 * 1024
 
 let archive = null
 let activeBook = null
@@ -287,6 +311,7 @@ let selectionTintHex = null
 let nativeSelectionDocument = null
 let lastBookmarkStateKey = ''
 let ready = false
+let publishedLayout = null
 let navigating = false
 let isFixedLayout = false
 let bookFormat = 'epub'
@@ -295,7 +320,6 @@ let lastNavigationTarget = null
 let sectionLoadFailed = false
 let sectionLoad = null
 let deferredSync = null
-let deferredAppearance = null
 let fixedScale = 1
 let pendingFootnote = null
 const footnoteStack = []
@@ -585,21 +609,8 @@ async function jumpToSearchMatch(cfi, recordHistory = true) {
 
 // --- Binary helpers for import chunk streaming ---
 
-function uint8ToBase64(bytes) {
-  let binary = ''
-  const step = 0x8000
-  for (let i = 0; i < bytes.length; i += step) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + step))
-  }
-  return btoa(binary)
-}
-
 async function streamBlobChunks(kind, blob) {
-  const bytes = new Uint8Array(await blob.arrayBuffer())
-  for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTE_SIZE) {
-    const slice = bytes.subarray(offset, Math.min(bytes.length, offset + CHUNK_BYTE_SIZE))
-    send('chunk', { kind, offset, base64: uint8ToBase64(slice) })
-  }
+  for (const chunk of await blobChunks(kind, blob)) send('chunk', chunk)
 }
 
 // --- Archive readers ---
@@ -647,7 +658,7 @@ const preparingEntries = new Map()
 
 async function requestManifestSource(path, options) {
   const signal = options?.signal
-  if (!signal || !path.startsWith('publication-entry?')) return fetch(`/${path}`, options)
+  if (!host.requiresEntryPreparation || !signal || !path.startsWith('publication-entry?')) return fetch(`/${path}`, options)
   if (signal.aborted) throw signal.reason
   const requestId = ++nextEntryRequestId
   const abortPreparation = () => preparingEntries.get(requestId)?.reject(signal.reason)
@@ -704,7 +715,7 @@ async function attachBookTransforms(book, options = {}) {
   const mode = options.chineseConversion
   const convert = mode === 'simplified' || mode === 'traditional' ? await getChineseConverter(mode) : null
   const replacements = options.replacements ?? []
-  const createWorker = () => new Worker(new URL('./reader-replacement-worker.js', import.meta.url))
+  const createWorker = host.createWorker ?? (() => new Worker(new URL('./reader-replacement-worker.js', import.meta.url)))
   const parse = (source, type) => new DOMParser().parseFromString(source, type)
   const serialize = doc => new XMLSerializer().serializeToString(doc)
   const styleOptions = source => ({
@@ -804,6 +815,99 @@ function flattenToc(items, depth = 0, out = []) {
 }
 
 // --- Footnote overlay ---
+
+// Android ships the overlay markup and styles in its static reader assets; iOS starts from a bare
+// `<foliate-view>` host, so create the same DOM and rules once when they are absent.
+const FOOTNOTE_OVERLAY_CSS = `
+.bd-footnote-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.36);
+  box-sizing: border-box;
+}
+.bd-footnote-backdrop[hidden] { display: none; }
+.bd-footnote-card {
+  width: 100%;
+  max-width: 460px;
+  max-height: 68vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: var(--bd-bg, #F4F4F4);
+  color: var(--bd-fg, #1C1917);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  overflow: hidden;
+}
+.bd-footnote-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.18);
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+}
+.bd-footnote-header-left,
+.bd-footnote-header-actions { display: flex; align-items: center; gap: 6px; }
+.bd-footnote-title { font-weight: 600; }
+.bd-footnote-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 4px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.bd-footnote-btn:active { background: rgba(128, 128, 128, 0.18); }
+.bd-footnote-body {
+  padding: 14px 16px 18px;
+  overflow-y: auto;
+  font-size: 15px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+.bd-footnote-view { display: block; width: 100%; height: 45vh; }
+`
+
+function ensureFootnoteOverlayDom() {
+  if (document.getElementById('bd-footnote-backdrop')) return
+  if (!document.getElementById('bd-footnote-style')) {
+    const style = document.createElement('style')
+    style.id = 'bd-footnote-style'
+    style.textContent = FOOTNOTE_OVERLAY_CSS
+    document.head.append(style)
+  }
+  const backdrop = document.createElement('div')
+  backdrop.id = 'bd-footnote-backdrop'
+  backdrop.className = 'bd-footnote-backdrop'
+  backdrop.hidden = true
+  backdrop.innerHTML = `
+    <div id="bd-footnote-card" class="bd-footnote-card" role="dialog" aria-modal="true">
+      <div class="bd-footnote-header">
+        <div class="bd-footnote-header-left">
+          <button id="bd-footnote-back" type="button" class="bd-footnote-btn" hidden>‹</button>
+          <span id="bd-footnote-title" class="bd-footnote-title"></span>
+        </div>
+        <div class="bd-footnote-header-actions">
+          <button id="bd-footnote-copy" type="button" class="bd-footnote-btn"></button>
+          <button id="bd-footnote-jump" type="button" class="bd-footnote-btn" hidden></button>
+          <button id="bd-footnote-close" type="button" class="bd-footnote-btn">✕</button>
+        </div>
+      </div>
+      <div id="bd-footnote-body" class="bd-footnote-body"></div>
+    </div>`
+  document.body.append(backdrop)
+}
+
+ensureFootnoteOverlayDom()
 
 const footnoteBackdrop = document.getElementById('bd-footnote-backdrop')
 const footnoteTitleEl = document.getElementById('bd-footnote-title')
@@ -1233,10 +1337,6 @@ async function navigate(target, operation, activity = 'jump') {
       const queued = deferredSync
       deferredSync = null
       queueMicrotask(() => void restoreSyncedPosition(queued.progress, queued.updatedAt, queued.requestedAt))
-    } else if (deferredAppearance) {
-      const queued = deferredAppearance
-      deferredAppearance = null
-      queueMicrotask(() => void globalThis.bookdockReader.applyAppearance(queued.themeSource, queued.systemDark))
     }
   }
 }
@@ -1246,7 +1346,22 @@ function reportSectionLoading() {
     loading: sectionLoad !== null,
     jumping: navigating && (currentActivity === 'jump' || currentActivity === 'sync'),
     cover: sectionLoad?.cover === true,
+    active: navigating,
+    kind: currentActivity,
   })
+}
+
+function lastReadableSectionIndex() {
+  const sections = activeBook?.sections ?? []
+  for (let index = sections.length - 1; index >= 0; index--) {
+    if (sections[index]?.linear !== 'no' && sections[index]?.id) return index
+  }
+  return -1
+}
+
+function inLastReadableSection() {
+  const last = lastReadableSectionIndex()
+  return last >= 0 && view.lastLocation?.section?.current === last
 }
 
 function setSafeArea(insets) {
@@ -1290,25 +1405,47 @@ function turn(direction) {
   return navigate({ kind: 'turn', value: direction }, () => view[direction](), 'continuous')
 }
 
-async function restoreSyncedPosition(progress, updatedAt, requestedAt) {
+/**
+ * Restores a synced position. The Android bridge passes the serialized progress record and
+ * `updatedAt` (echoed back in `sync-restored`); the iOS bridge passes `(cfi, fraction, requestedAt)`.
+ * Returns true when the position is already current or restored, false when the target is unavailable
+ * and null when the restore was deferred until the current navigation settles.
+ */
+async function restoreSyncedPosition(progressOrCfi, updatedAtOrFraction, requestedAt) {
+  const iosShape = typeof progressOrCfi === 'string' || progressOrCfi == null
+  const progress = iosShape
+    ? {
+        cfi: typeof progressOrCfi === 'string' && progressOrCfi ? progressOrCfi : null,
+        fraction: typeof updatedAtOrFraction === 'number' && Number.isFinite(updatedAtOrFraction) ? updatedAtOrFraction : null,
+        locationAvailable: Boolean(progressOrCfi) || (typeof updatedAtOrFraction === 'number' && Number.isFinite(updatedAtOrFraction)),
+      }
+    : progressOrCfi
+  const updatedAt = iosShape ? (requestedAt ?? 0) : updatedAtOrFraction
   if (!ready || navigating) {
     if (!deferredSync || updatedAt > deferredSync.updatedAt) deferredSync = { progress, updatedAt, requestedAt }
-    return
+    return null
   }
   const target = getProgressRestoreTarget(progress, window.publicationInput.revisionId)
+  const fragment = iosShape ? (progress.fraction ?? undefined) : progress.fraction
   const fraction = progress.locationAvailable === false ? undefined
-    : target.fraction ?? progress.fraction ?? (typeof progress.percent === 'number' ? progress.percent / 100 : undefined)
+    : target.fraction ?? fragment ?? (typeof progress.percent === 'number' ? progress.percent / 100 : undefined)
   if ((!target.contentCfi && progress.locationAvailable === false)
       || view.keepsSyncedPosition(target.contentCfi, requestedAt)) {
     send('sync-restored', { updatedAt })
-    return
+    return true
   }
-  const restored = await navigate({ kind: 'sync', progress, updatedAt, requestedAt }, async () => {
-    if (target.contentCfi && await view.goTo(target.contentCfi) && !sectionLoadFailed) return
-    if (sectionLoadFailed || !Number.isFinite(fraction)) throw new Error('Remote position is unavailable for this revision')
-    await view.goToFraction(Math.max(0, Math.min(1, fraction)))
-  }, 'sync')
+  let restored = false
+  try {
+    restored = Boolean(await navigate({ kind: 'sync', progress, updatedAt: updatedAt ?? 0, requestedAt }, async () => {
+      if (target.contentCfi && await view.goTo(target.contentCfi) && !sectionLoadFailed) return
+      if (sectionLoadFailed || !Number.isFinite(fraction)) throw new Error('Remote position is unavailable for this revision')
+      await view.goToFraction(Math.max(0, Math.min(1, fraction)))
+    }, 'sync'))
+  } catch {
+    restored = false
+  }
   if (restored) send('sync-restored', { updatedAt })
+  return restored
 }
 
 // --- Headless Import Validation Mode ---
@@ -1325,10 +1462,12 @@ async function runImportValidation(init) {
       const response = await fetch('/publication')
       if (!response.ok) throw new Error('TXT source unavailable')
       const txtBlob = await response.blob()
-      const fileMeta = buildTxtFileMetadataSource(fileName, normalizeTitle, true).values
-      const title = fileMeta.title || fileName.replace(/\.[^.]+$/, '') || fileName
-      const contentId = init.contentRevision || `urn:bookdock:txt:${Date.now()}`
-      const prepared = await prepareLocalTxt(txtBlob, fileName, title, contentId, init.tocRule || undefined)
+      const conversion = init.conversion && typeof init.conversion === 'object' ? init.conversion : {}
+      const txtFileName = typeof conversion.fileName === 'string' && conversion.fileName ? conversion.fileName : fileName
+      const fileMeta = buildTxtFileMetadataSource(txtFileName, normalizeTitle, true).values
+      const title = fileMeta.title || conversion.title || txtFileName.replace(/\.[^.]+$/, '') || txtFileName
+      const contentId = conversion.contentRevision || init.contentRevision || `urn:bookdock:txt:${Date.now()}`
+      const prepared = await prepareLocalTxt(txtBlob, txtFileName, title, contentId, init.tocRule || undefined)
       await streamBlobChunks('epub', prepared.publication)
       await streamBlobChunks('text', prepared.normalizedText)
       const factsBlob = new Blob([JSON.stringify(prepared.source)], { type: 'application/json' })
@@ -1341,6 +1480,12 @@ async function runImportValidation(init) {
       book = await openZipEpub(new ZipReader(new BlobReader(prepared.publication)))
     } else {
       book = await openPublicationSource({ source: 'local', localArchiveSize: init.localArchiveSize })
+    }
+
+    if (init.wordCountOnly) {
+      const wordCount = await countEpubWords(book)
+      send('validated', { metadata: { wordCount } })
+      return
     }
 
     await attachBookTransforms(book)
@@ -1398,6 +1543,7 @@ function publishAppearance(layout, resolved, renderedPageChanged = false) {
     }).catch(() => {})
   }
   selectionTintHex = layout?.primary || layout?.foreground || null
+  publishedLayout = layout
   ttsHighlightStyle = resolveTtsHighlightStyle({
     bg: resolved?.pageBackground || '#F4F4F4',
     fg: layout?.foreground || (dark ? '#e5e5e7' : '#1c1917'),
@@ -1756,6 +1902,7 @@ async function startReading(init) {
         activity,
         atBookStart: view.renderer?.atStart === true,
         atBookEnd: view.renderer?.atEnd === true,
+        inLastSection: inLastReadableSection(),
         curlPage,
         curlVisit,
       })
@@ -1790,6 +1937,12 @@ async function startReading(init) {
       chapters,
       fixedLayout: isFixedLayout,
       rtl: book.dir === 'rtl',
+      layout: publishedLayout,
+      curlPage: curlPageKey(),
+      curlVisit,
+      atBookStart: view.renderer?.atStart === true,
+      atBookEnd: view.renderer?.atEnd === true,
+      inLastSection: inLastReadableSection(),
     })
     send('auto-reading-state', autoReading.getSnapshot())
     const initialCurlPage = curlPageKey()
@@ -1799,6 +1952,7 @@ async function startReading(init) {
       fraction: typeof view.lastLocation.fraction === 'number' ? view.lastLocation.fraction : null,
       atBookStart: view.renderer?.atStart === true,
       atBookEnd: view.renderer?.atEnd === true,
+      inLastSection: inLastReadableSection(),
       chapter: view.lastLocation.tocItem?.label || '',
       chapterHref: view.lastLocation.tocItem?.href || '',
       activity: 'initial',
@@ -1912,6 +2066,14 @@ globalThis.bookdockReader = {
     }
   },
   turn,
+  fraction(value) {
+    if (!Number.isFinite(value)) return Promise.resolve(false)
+    const target = Math.max(0, Math.min(1, value))
+    return navigate({ kind: 'jump', value: target }, () => view.goToFraction(target))
+  },
+  setWordsPerMinute(value) {
+    appearanceController?.setWordsPerMinute?.(value)
+  },
   setNativeCurl(enabled) {
     nativeCurlEnabled = Boolean(enabled)
     appearanceController?.setNativeCurl?.(nativeCurlEnabled)
@@ -2033,9 +2195,9 @@ globalThis.bookdockReader = {
     if (activeSearchStream?.generation !== generation) return
     const pending = activeSearchStream
     activeSearchStream = null
-    if (statusOverride === 'offline') {
+    if (typeof statusOverride === 'string' && statusOverride) {
       onlineSearchTerminal = true
-      finishSearch(generation, null, [], 'offline', searchHits.size)
+      finishSearch(generation, null, [], statusOverride, searchHits.size)
       pending.resolve(true)
       return
     }
@@ -2301,10 +2463,6 @@ globalThis.bookdockReader = {
   async applyAppearance(themeSource, systemDark) {
     if (!appearanceController) return
     if (curlPreview) await curlPreview.finished
-    if (navigating) {
-      deferredAppearance = { themeSource, systemDark }
-      return
-    }
     const resolved = resolveNativeReadingTheme(themeSource, Boolean(systemDark))
     if ((resolved.layout.chineseConversion ?? 'off') !== window.publicationInput.chineseConversion ||
         Boolean(resolved.layout.cleanReading) !== window.publicationInput.cleanReading) {
@@ -2336,6 +2494,7 @@ globalThis.bookdockReader = {
     if (fields) {
       send('appearance-patch', { forBook: Boolean(forBook), fields })
     }
+    return fields ?? null
   },
   closeFootnote() {
     if (footnoteStack.length > 1) popFootnote()
@@ -2579,23 +2738,3 @@ window.addEventListener('pagehide', () => {
   activeBook?.destroy?.()
   void archive?.close?.()
 }, { once: true })
-
-host.onmessage = ({ data }) => {
-  const init = JSON.parse(data)
-  if (init.type === 'publication-entry-prepared') {
-    preparingEntries.get(init.requestId)?.resolve()
-    return
-  }
-  if (init.type === 'replacement-rules') {
-    receiveOpeningRules?.(init.rules)
-    receiveOpeningRules = null
-    return
-  }
-  if (init.mode === 'validate-import') {
-    void runImportValidation(init)
-  } else {
-    void startReading(init)
-  }
-}
-
-send('start')

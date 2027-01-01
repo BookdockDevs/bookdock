@@ -5,9 +5,17 @@ import { fileURLToPath } from 'node:url'
 
 import { build } from 'esbuild'
 
-const outfile = process.argv[2]
-const depfile = process.argv[3]
+const args = process.argv.slice(2)
+const shellPlatform = args.find(arg => arg.startsWith('--shell-platform='))?.slice('--shell-platform='.length)
+const [outfile, depfile] = args.filter(arg => !arg.startsWith('--'))
 if (!outfile) throw new Error('Expected an output path for the native reader bundle')
+const shellEntries = {
+  android: fileURLToPath(new URL('../src/reader-host/android-entry.js', import.meta.url)),
+  ios: fileURLToPath(new URL('../src/reader-host/ios-entry.js', import.meta.url)),
+}
+if (shellPlatform !== undefined && !(shellPlatform in shellEntries)) {
+  throw new Error(`Unknown shell platform: ${shellPlatform}`)
+}
 
 const options = {
   bundle: true,
@@ -86,6 +94,13 @@ const results = await Promise.all([
     outfile: join(dirname(outfile), 'reader-replacement-worker.js'),
     format: 'iife',
   }),
+  ...(shellPlatform ? [build({
+    ...options,
+    entryPoints: [shellEntries[shellPlatform]],
+    outfile: join(dirname(outfile), 'reader.js'),
+    format: 'esm',
+    external: ['./reader-core.js', './foliate-js/*'],
+  })] : []),
   ...copiedFiles.map(([src, name]) => copyFile(src, join(dirname(outfile), name))),
 ])
 

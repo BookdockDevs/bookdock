@@ -42,7 +42,7 @@
         </service>
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|locale|layoutDirection"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|locale|layoutDirection|uiMode"
             android:exported="true"
             android:launchMode="singleTask">
             <intent-filter>

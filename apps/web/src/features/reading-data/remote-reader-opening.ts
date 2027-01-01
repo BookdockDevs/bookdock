@@ -71,14 +71,17 @@ export function revokePersonalOpening(bookId: string, userId: string, epoch: num
   persistOpening(key, null, epoch)
 }
 
-export async function invalidateReaderOpeningAfterEdit(client: QueryClient, bookId: string, userId: string, epoch: number) {
+export async function invalidateReaderOpeningAfterEdit(
+  client: QueryClient, bookId: string, userId: string, epoch: number, source: 'editor' | 'revalidation' = 'editor',
+) {
   revokePersonalOpening(bookId, userId, epoch)
   const localKey = personalOpeningQueryKey(epoch, userId, bookId)
   const path = `/books/${encodeURIComponent(bookId)}/reader/open`
   const filters = {
     predicate: ({ queryKey }: { queryKey: readonly unknown[] }) => {
       if (queryKey[0] === localKey[0]) return queryKey[1] === epoch && queryKey[2] === userId && queryKey[3] === bookId
-      if (queryKey[0] === 'reader-live-progress') return queryKey[1] === userId && queryKey[2] === bookId
+      // Revalidation runs inside this query and must finish delivering the new position.
+      if (queryKey[0] === 'reader-live-progress') return source === 'editor' && queryKey[1] === userId && queryKey[2] === bookId
       if (queryKey[0] !== 'reader-opening' || queryKey[1] !== epoch || typeof queryKey[2] !== 'string') return false
       const [pathname, search] = queryKey[2].split('?')
       return pathname === path && new URLSearchParams(search).get('expectedUserId') === userId

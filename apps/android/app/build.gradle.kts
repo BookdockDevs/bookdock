@@ -18,7 +18,7 @@ val generateNativeReader by tasks.registering(Exec::class) {
     inputs.dir(repositoryRoot.dir("packages/shared/src"))
     outputs.dir(readerOutput)
     workingDir(repositoryRoot)
-    commandLine("node", script.asFile.absolutePath, bundle.get().asFile.absolutePath)
+    commandLine("node", script.asFile.absolutePath, bundle.get().asFile.absolutePath, "--shell-platform=android")
 }
 
 val stageReaderAssets by tasks.registering(Sync::class) {
@@ -26,7 +26,7 @@ val stageReaderAssets by tasks.registering(Sync::class) {
     into(readerAssets)
     into("reader") {
         from(readerOutput) {
-            include("reader-core.js", "native-domain.js", "native-ai.js", "native-catalog.js", "native-dictionary.js", "native-metadata.js", "native-personal-source.js", "native-theme-package.js", "native-reading-import.js", "native-book-export.js", "reader-highlight-worker.js", "reader-replacement-worker.js", "builtin-font-downloads.json", "BookDock-LICENSE.txt")
+            include("reader.js", "reader-core.js", "native-domain.js", "native-ai.js", "native-catalog.js", "native-dictionary.js", "native-metadata.js", "native-personal-source.js", "native-theme-package.js", "native-reading-import.js", "native-book-export.js", "reader-highlight-worker.js", "reader-replacement-worker.js", "builtin-font-downloads.json", "BookDock-LICENSE.txt")
         }
         from(repositoryRoot.file("apps/ios/BookDock/BookDock/epub-sample.epub"))
         into("font-previews") {

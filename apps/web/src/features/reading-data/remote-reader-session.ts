@@ -15,7 +15,7 @@ import { useRemoteCacheStore } from '@/features/remote-cache/remote-cache.store'
 import { remoteBookCacheQueryKey } from '@/features/remote-cache/use-cached-remote-book'
 import { createPendingProgressBody, flushRemoteOfflineOutbox, flushRemotePendingProgress, isOfflineOrNetworkError, mergePendingProgress } from '@/features/remote-cache/offline-sync'
 import { getGuestProgress, saveGuestProgress } from '../reader/lib/guest-progress'
-import { fetchRemoteReaderOpening, loadPersonalOpening, revalidateRemoteReaderOpening, revokePersonalOpening, savePersonalOpeningProgress } from './remote-reader-opening'
+import { fetchRemoteReaderOpening, invalidateReaderOpeningAfterEdit, loadPersonalOpening, revalidateRemoteReaderOpening, revokePersonalOpening, savePersonalOpeningProgress } from './remote-reader-opening'
 import { calibrateProgressInCaches } from './write-receipt-calibration'
 
 export function remoteReaderSession(
@@ -94,7 +94,9 @@ export function remoteReaderSession(
           throw new ApiError('FORBIDDEN', 'Personal reader access changed', undefined, 403)
         }
         if (details.revisionId !== snapshot.details.revisionId) {
-          if (!revalidated?.details) revokePersonalOpening(bookId, userId, epoch)
+          await invalidateReaderOpeningAfterEdit(queryClient, bookId, userId, epoch, 'revalidation')
+          signal.throwIfAborted()
+          assertSessionEpoch(epoch)
           notify.info({ key: 'reader.contentUpdated' }, { dedupeKey: `reader-revision:${bookId}:${details.revisionId}` })
         } else if (progress && progress.updatedAt !== (snapshot.progress?.updatedAt ?? null)) {
           await savePersonalOpeningProgress(userId, bookId, progress, epoch)
