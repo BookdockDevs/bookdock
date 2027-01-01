@@ -28,9 +28,8 @@ describe('normalizeIosInit', () => {
       conversion: { id: 'conv-1', title: 'Converted', fileName: 'raw.txt', contentRevision: 'txt-rev' },
       tocRule: { id: 'rule' },
       replacements: [{ id: 'r1' }],
-    }, {
-      readerLabels: { note: '注', copy: '复制' },
-      safeArea: { top: 44, right: 0, bottom: 34, left: 0 },
+      labels: { note: '注', copy: '复制' },
+      isPad: true,
     })
 
     expect(init).toMatchObject({
@@ -53,7 +52,7 @@ describe('normalizeIosInit', () => {
       contentRevision: 'txt-rev',
       tocRule: { id: 'rule' },
       replacements: [{ id: 'r1' }],
-      safeArea: { top: 44, right: 0, bottom: 34, left: 0 },
+      nativeGutterLimit: 120,
     })
     expect(init.labels).toEqual({
       note: '注',

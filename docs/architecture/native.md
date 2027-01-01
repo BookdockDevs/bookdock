@@ -102,6 +102,10 @@ The automatic timer switch is a device preference governing capture on this devi
 
 ## Native publication reader boundary
 
+Xcode and Gradle generate `reader.js` from the [shared reader shell](../../apps/web/src/reader-host/shell.js) through the [native bundle script](../../apps/web/scripts/build-native-reader.mjs). Both builds keep Foliate and `reader-core.js` external. The [iOS entry](../../apps/web/src/reader-host/ios-entry.js) adapts document-start input, WK replies and blob workers. The [Android entry](../../apps/web/src/reader-host/android-entry.js) retains message-port startup, entry preparation and asynchronous rule resolution. Resolve one rule list before transforming the TOC or opening sections and reuse it for search. Count matches against original publication text.
+
+The host opts into the end-of-book card, SMIL audio and native gutter limits. Swift owns the card state and recreates the reader for conversion, clean reading or replacement changes. Live appearance updates preserve an omitted theme source, clear it on explicit null and complete after the layout reply. Import chunks require ordered acknowledgement on WKWebView before validation can succeed.
+
 Native library views reuse the filtered and sorted books only while the catalog, account context, visibility rules, progress, downloads and filter inputs remain valid. Android keeps the library grid composed across top-level tab switches. The navigation stack still controls visibility and back handling. Reader prefetch uses the same visible list as the grid.
 
 Android stores device book organization in a local atomic snapshot. Account shelf references include the account scope. Membership never uploads a device book. The personal directory merges visible values by exact path or tag for display, while edits and ordering retain source ownership. Management uses the full set of rows. An unreadable snapshot must survive failed edits.

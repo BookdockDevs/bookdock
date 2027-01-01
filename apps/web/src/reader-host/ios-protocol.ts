@@ -24,7 +24,7 @@ export interface IosBridgeHooks {
 export interface IosBridge {
   send(type: string, fields?: Record<string, unknown>): void
   /** Resolves with the payload of the next shell event matching the predicate. */
-  waitFor(event: string, predicate?: (fields: Record<string, unknown>) => boolean): Promise<Record<string, unknown>>
+  waitFor(event: string, predicate?: (fields: Record<string, unknown>) => boolean, invoke?: () => unknown): Promise<Record<string, unknown>>
 }
 
 type Waiter = {
@@ -60,10 +60,10 @@ const DROPPED_EVENTS = new Set([
   'external-link',
   'reopen-for-appearance',
   'sync-restored',
-  'native-gutter-limit',
 ])
 
 const PASSTHROUGH_EVENTS = new Set([
+  'native-gutter-limit',
   'chunk',
   'validated',
   'bookmark-state',
@@ -234,9 +234,21 @@ export function createIosBridge(transport: IosTransport, hooks: IosBridgeHooks =
 
   return {
     send,
-    waitFor(event, predicate = () => true) {
-      return new Promise(resolve => {
-        waiters.push({ event, predicate, resolve })
+    waitFor(event, predicate = () => true, invoke) {
+      return new Promise((resolve, reject) => {
+        const waiter = { event, predicate, resolve }
+        waiters.push(waiter)
+        if (!invoke) return
+        const fail = (error: unknown) => {
+          const index = waiters.indexOf(waiter)
+          if (index >= 0) waiters.splice(index, 1)
+          reject(error)
+        }
+        try {
+          Promise.resolve(invoke()).catch(fail)
+        } catch (error) {
+          fail(error)
+        }
       })
     },
   }
@@ -254,8 +266,6 @@ export interface IosReaderBase {
 export function createIosReaderApi(base: IosReaderBase, bridge: IosBridge) {
   let requestSeq = 0
   const nextRequestId = () => ++requestSeq
-  let themeSource: unknown
-  let systemDark = false
 
   const request = async <T = Record<string, unknown>>(
     event: string,
@@ -263,15 +273,12 @@ export function createIosReaderApi(base: IosReaderBase, bridge: IosBridge) {
     pick: (fields: Record<string, unknown>) => T = fields => fields as T,
   ): Promise<T> => {
     const requestId = nextRequestId()
-    const pending = bridge.waitFor(event, fields => fields.requestId === requestId)
-    const result = invoke(requestId)
-    if (result && typeof (result as Promise<unknown>).catch === 'function') {
-      ;(result as Promise<unknown>).catch(() => {})
-    }
-    return pick(await pending)
+    return pick(await bridge.waitFor(event, fields => fields.requestId === requestId, () => invoke(requestId)))
   }
 
   const api: IosReaderBase = {
+    mediaOverlay: action => base.mediaOverlay(action),
+    setEndOfBookState: state => base.setEndOfBookState(state),
     setNativeCurl: enabled => base.setNativeCurl(Boolean(enabled)),
     curlPageKey: () => base.curlPageKey(),
     curlPreviewBegin: async (offset: number, sourcePage: string) =>
@@ -331,18 +338,12 @@ export function createIosReaderApi(base: IosReaderBase, bridge: IosBridge) {
     jumpToCitation: async (input: Record<string, unknown> = {}) =>
       request('ai-citation-jump-result', id => base.jumpToCitation(id, input), fields => fields.ok === true),
     clearSelection: () => base.clearSelection(),
-    appearance: async (options: Record<string, unknown> = {}) => {
+    appearance: (options: Record<string, unknown> = {}) => {
       const appearance = options.appearance && typeof options.appearance === 'object'
-        ? options.appearance as Record<string, unknown>
-        : options
-      if (Object.prototype.hasOwnProperty.call(options, 'appearance')
-          && Object.prototype.hasOwnProperty.call(options, 'source')) {
-        themeSource = options.source ?? null
-      } else if (!Object.prototype.hasOwnProperty.call(options, 'appearance')) {
-        if (Object.prototype.hasOwnProperty.call(options, 'source')) themeSource = options.source ?? null
-      }
-      if (typeof appearance.systemDark === 'boolean') systemDark = appearance.systemDark
-      return await base.applyAppearance(themeSource, systemDark)
+        ? options.appearance : options
+      return base.appearance(Object.hasOwn(options, 'source')
+        ? { ...appearance, source: options.source ?? null }
+        : appearance)
     },
     appearancePatch: (input: Record<string, unknown>) =>
       base.resolveAppearancePatch(input.source, Boolean(input.systemDark), input.action, Boolean(input.forBook)) ?? null,
@@ -361,7 +362,7 @@ export function createIosReaderApi(base: IosReaderBase, bridge: IosBridge) {
     marks: (values: unknown) => base.marks(values),
     bookmarks: (values: unknown) => base.bookmarks(values),
     bookmarkAction: async (input: { cfi?: string; id?: string | null; label?: string } = {}) =>
-      request('bookmark-action-result', id => base.bookmarkAction(id, input.label ?? ''), fields => {
+      request('bookmark-action-result', id => base.bookmarkAction(id, input.label ?? '', input), fields => {
         const action = fields.action as Record<string, unknown> | null | undefined
         if (!action) return null
         if (action.id) return action.id === input.id ? action : null

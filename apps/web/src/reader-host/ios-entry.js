@@ -5,54 +5,52 @@ import { createIosBridge, createIosReaderApi } from './ios-protocol'
 const transport = {
   postMessage(message) {
     const handler = globalThis.webkit?.messageHandlers?.reader
-    if (!handler) return undefined
+    if (!handler) throw new Error('Reader bridge unavailable')
     return handler.postMessage(message)
   },
 }
 
-let readerApi = null
+const readerApi = globalThis.bookdockReader
 const bridge = createIosBridge(transport, {
   onCurlAutoTurn(requestId, handled) {
-    readerApi?.completeCurlAutoTurn(requestId, handled)
+    readerApi.completeCurlAutoTurn(requestId, handled)
   },
   onSearchPublication(generation, streamed, failed) {
     if (Number.isInteger(generation) && generation >= 0) {
-      readerApi?.completePublicationSearch(generation, streamed, failed ? 'partial' : undefined)
+      readerApi.completePublicationSearch(generation, streamed, failed ? 'partial' : undefined)
     }
   },
 })
 
 // Replace the shell's Android-shaped table with the iOS options/return-value surface.
-readerApi = createIosReaderApi(globalThis.bookdockReader, bridge)
-globalThis.bookdockReader = readerApi
+globalThis.bookdockReader = createIosReaderApi(readerApi, bridge)
 
 // iOS serves the reader bundle from a WKURLSchemeHandler and its CSP only allows blob workers.
 let replacementWorkerUrl = null
 async function prepareReplacementWorker(input) {
   const rules = input?.replacements
   if (!Array.isArray(rules) || !rules.some(rule => rule?.isRegex)) return
-  try {
-    const response = await fetch('reader-replacement-worker.js')
-    if (!response.ok) return
-    replacementWorkerUrl = URL.createObjectURL(await response.blob())
-    window.addEventListener('pagehide', () => URL.revokeObjectURL(replacementWorkerUrl), { once: true })
-  } catch {
-    replacementWorkerUrl = null
-  }
+  const response = await fetch('reader-replacement-worker.js')
+  if (!response.ok) throw new Error('Replacement worker is unavailable')
+  replacementWorkerUrl = URL.createObjectURL(new Blob([await response.blob()], { type: 'text/javascript' }))
+  window.addEventListener('pagehide', () => URL.revokeObjectURL(replacementWorkerUrl), { once: true })
 }
 
 const handlers = []
 bootReaderHost({
   platform: 'ios',
+  downloadFallback: true,
+  acknowledgesSync: true,
+  request: (type, fields) => transport.postMessage({ type, ...fields }),
   send: (type, fields) => bridge.send(type, fields),
   onMessage(handler) {
     handlers.push(handler)
   },
   start() {
-    const init = normalizeIosInit(globalThis.publicationInput, { readerLabels: globalThis.readerLabels })
-    void prepareReplacementWorker(globalThis.publicationInput).finally(() => {
+    const init = normalizeIosInit(globalThis.publicationInput)
+    void prepareReplacementWorker(init).then(() => {
       for (const handler of handlers) handler(init)
-    })
+    }).catch(error => bridge.send('error', { reason: error.message }))
   },
   assetUrl: path => `/${path}`,
   createWorker() {

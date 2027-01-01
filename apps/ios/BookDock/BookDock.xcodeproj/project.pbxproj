@@ -299,6 +299,7 @@
 			name = "Bundle Reader Core";
 			outputPaths = (
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/reader-core.js",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/reader.js",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/reader-highlight-worker.js",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/reader-replacement-worker.js",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/reading-sync-failures.json",
@@ -316,7 +317,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"\nnode \"$SRCROOT/../../web/scripts/build-native-reader.mjs\" \"$SCRIPT_OUTPUT_FILE_0\" \"$DERIVED_FILE_DIR/bundle-reader-core.d\"\n";
+			shellScript = "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"\nnode \"$SRCROOT/../../web/scripts/build-native-reader.mjs\" \"$SCRIPT_OUTPUT_FILE_0\" \"$DERIVED_FILE_DIR/bundle-reader-core.d\" --shell-platform=ios\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

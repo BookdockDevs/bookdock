@@ -1,6 +1,8 @@
 import './foliate-js/reader-entry.js'
 import * as CFI from './foliate-js/epubcfi.js'
-import { blobChunks } from './chunks'
+import { READER_CHUNK_BYTES, uint8ToBase64 } from './chunks'
+import { createEndOfBook } from './end-of-book'
+import { createMediaOverlay } from './media-overlay'
 import {
   AutoReadingController,
   applyReplacementsWithWorker,
@@ -57,6 +59,7 @@ const { BlobReader, BlobWriter, configure, EPUB, FootnoteHandler, TextWriter, Zi
 const view = document.querySelector('foliate-view')
 
 let host = null
+const request = (type, fields) => host.request ? host.request(type, fields) : send(type, fields)
 const send = (type, fields = {}) => host.send(type, fields)
 
 // The shared reader shell talks to its platform through a ReaderHost adapter (see host.ts).
@@ -85,6 +88,9 @@ export function bootReaderHost(adapter) {
 const LOCAL_FULL_READ_LIMIT = 1024 * 1024 // 1 MiB, matching iOS native boundary
 const MAX_COVER_BYTES = 20 * 1024 * 1024
 
+let publicationSource
+let mediaOverlay
+let endOfBook
 let archive = null
 let activeBook = null
 let appearanceController = null
@@ -95,6 +101,7 @@ let prefetchActive = true
 let nextSection
 
 function updateReaderPrefetch() {
+  if (document.hidden) pauseInlineMedia()
   const active = prefetchActive && !document.hidden
   view.renderer?.setPageBufferActive?.(active)
   if (active && ready) nextSection?.schedule(view.lastLocation?.section?.current)
@@ -232,7 +239,7 @@ function prepareInlineMedia(doc, section, index, mediaTarget) {
       try {
         if (fallback !== null) {
           pauseInlineMedia()
-          send('open-publication-media', { index: fallback })
+          await request('open-publication-media', { index: fallback })
           return
         }
         const url = media.getAttribute('src') ?? await loadSource()
@@ -273,12 +280,13 @@ function prepareInlineMedia(doc, section, index, mediaTarget) {
     if (media.localName === 'video' && globalThis.IntersectionObserver) {
       mediaVisibility ??= new IntersectionObserver(([entry]) => {
         const video = entry.target
-        if (!entry.isIntersecting && video.ownerDocument.fullscreenElement !== video) video.pause()
+        if (!entry.isIntersecting && !video.webkitDisplayingFullscreen && video.ownerDocument.fullscreenElement !== video) video.pause()
       })
       mediaVisibility.observe(media)
     }
     void autoReading?.pause()
     if (speechActive) stopSpeech()
+    void mediaOverlay?.control('pause')
   }, true)
   doc.addEventListener('pause', event => {
     if (activeInlineMedia !== event.target) return
@@ -437,9 +445,9 @@ function finishSearch(generation, progress, matches, status, count) {
 
 function clearSearchState(generation, cancelHost = true) {
   searchGeneration = generation
+  activeSearchStream?.reject(new Error('canceled'))
+  activeSearchStream = null
   if (cancelHost) {
-    activeSearchStream?.reject(new Error('canceled'))
-    activeSearchStream = null
     send('cancel-publication-search', { generation })
   }
   searchHits.clear()
@@ -610,16 +618,55 @@ async function jumpToSearchMatch(cfi, recordHistory = true) {
 // --- Binary helpers for import chunk streaming ---
 
 async function streamBlobChunks(kind, blob) {
-  for (const chunk of await blobChunks(kind, blob)) send('chunk', chunk)
+  for (let offset = 0; offset < blob.size; offset += READER_CHUNK_BYTES) {
+    const bytes = new Uint8Array(await blob.slice(offset, offset + READER_CHUNK_BYTES).arrayBuffer())
+    await request('chunk', { kind, offset, base64: uint8ToBase64(bytes) })
+  }
+}
+
+async function loadEmbeddedCover(book) {
+  const cover = await book.getCover()
+  if (!cover?.size || cover.size > MAX_COVER_BYTES) return null
+  if (cover.type !== 'image/svg+xml') return cover
+
+  const svg = securePublicationMarkup(await cover.text(), cover.type)
+  const url = URL.createObjectURL(new Blob([svg], { type: cover.type }))
+  try {
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    if (!image.naturalWidth || !image.naturalHeight) return null
+    const scale = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+    const context = canvas.getContext('2d')
+    context.fillStyle = '#fff'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    context.drawImage(image, 0, 0, canvas.width, canvas.height)
+    return await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
+  } finally {
+    URL.revokeObjectURL(url)
+  }
 }
 
 // --- Archive readers ---
 
-function createRangeZipReader(size, urlPath = '/publication-range') {
+class RangeUnavailable extends Error {}
+
+function createRangeZipReader(size) {
   const readRange = cacheLocalArchiveRanges(size, async (offset, length) => {
-    const res = await fetch(`${urlPath}?offset=${offset}&length=${length}`)
-    if (!res.ok) throw new Error(`Range read failed (${res.status})`)
-    return new Uint8Array(await res.arrayBuffer())
+    const result = new Uint8Array(length)
+    for (let start = 0; start < length; start += LOCAL_FULL_READ_LIMIT) {
+      const count = Math.min(LOCAL_FULL_READ_LIMIT, length - start)
+      const res = await fetch(host.assetUrl(`publication-range?offset=${offset + start}&length=${count}`))
+      if (res.status === 501) throw new RangeUnavailable()
+      if (!res.ok) throw new Error(`Range read failed (${res.status})`)
+      const bytes = new Uint8Array(await res.arrayBuffer())
+      if (bytes.length !== count) throw new Error('Incomplete publication range')
+      result.set(bytes, start)
+    }
+    return result
   })
   const reader = {
     size,
@@ -631,14 +678,24 @@ function createRangeZipReader(size, urlPath = '/publication-range') {
   return new ZipReader(reader)
 }
 
-async function openZipEpub(zipReader) {
+async function archiveSource(zipReader) {
   archive = zipReader
   const entries = indexEpubEntries(await archive.getEntries())
   const textCache = createTextCache()
   async function read(name, writer, signal) {
-    return (await entries.get(name)?.getData(writer, { signal, checkSignature: true })) ?? null
+    const controller = new AbortController()
+    const abort = () => controller.abort()
+    signal?.throwIfAborted()
+    signal?.addEventListener('abort', abort, { once: true })
+    const timer = setTimeout(abort, 30_000)
+    try {
+      return (await entries.get(name)?.getData(writer, { signal: controller.signal, checkSignature: true })) ?? null
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+    }
   }
-  const book = await new EPUB({
+  return {
     entries: [...entries.values()],
     async loadText(name, signal) {
       const cached = textCache.get(name)
@@ -649,8 +706,12 @@ async function openZipEpub(zipReader) {
     },
     loadBlob: (name, type, signal) => read(name, new BlobWriter(type), signal),
     getSize: name => entries.get(name)?.uncompressedSize ?? 0,
-  }).init()
-  return book
+  }
+}
+
+async function openZipEpub(zipReader) {
+  publicationSource = await archiveSource(zipReader)
+  return new EPUB(publicationSource).init()
 }
 
 let nextEntryRequestId = 0
@@ -658,7 +719,7 @@ const preparingEntries = new Map()
 
 async function requestManifestSource(path, options) {
   const signal = options?.signal
-  if (!host.requiresEntryPreparation || !signal || !path.startsWith('publication-entry?')) return fetch(`/${path}`, options)
+  if (!host.requiresEntryPreparation || !signal || !path.startsWith('publication-entry?')) return fetch(host.assetUrl(path), options)
   if (signal.aborted) throw signal.reason
   const requestId = ++nextEntryRequestId
   const abortPreparation = () => preparingEntries.get(requestId)?.reject(signal.reason)
@@ -686,15 +747,18 @@ async function openPublicationSource(init) {
   }
   if (init.source === 'manifest') {
     const openOversized = async size => {
-      const zip = createRangeZipReader(size, '/publication-range')
-      const entries = indexEpubEntries(await zip.getEntries())
-      const read = (name, writer) => entries.get(name)?.getData(writer, { checkSignature: true }) ?? Promise.resolve(null)
-      return {
-        loadText: name => read(name, new TextWriter()),
-        loadBlob: (name, type) => read(name, new BlobWriter(type)),
+      try {
+        return await archiveSource(createRangeZipReader(size))
+      } catch (error) {
+        await archive?.close()
+        if (!(error instanceof RangeUnavailable) || !host.downloadFallback) throw error
+        const response = await fetch(host.assetUrl('publication-download'))
+        if (!response.ok) throw new Error(`Publication download failed (${response.status})`)
+        return archiveSource(new ZipReader(new BlobReader(await response.blob())))
       }
     }
     const content = await openNativeReaderContent(requestManifestSource, openOversized)
+    publicationSource = content
     remoteMediaTarget = content.nativeMediaTarget ?? null
     const book = await new EPUB(content).init()
     nextSection = content.prefetchSections(book.sections)
@@ -702,9 +766,14 @@ async function openPublicationSource(init) {
   }
   const size = Number(init.localArchiveSize || 0)
   if (size > LOCAL_FULL_READ_LIMIT) {
-    return openZipEpub(createRangeZipReader(size, '/publication-range'))
+    try {
+      return await openZipEpub(createRangeZipReader(size))
+    } catch (error) {
+      if (!host.downloadFallback) throw error
+      await archive?.close()
+    }
   }
-  const response = await fetch('/publication')
+  const response = await fetch(host.assetUrl('publication'))
   if (!response.ok) throw new Error(`Local publication unavailable (${response.status})`)
   return openZipEpub(new ZipReader(new BlobReader(await response.blob())))
 }
@@ -720,6 +789,7 @@ async function attachBookTransforms(book, options = {}) {
   const serialize = doc => new XMLSerializer().serializeToString(doc)
   const styleOptions = source => ({
     responsiveWidth: true,
+    darkTheme: darkAnnotationTheme,
     verticalWriting: /(?:-epub-)?writing-mode\s*:\s*vertical-(?:rl|lr)\b/i.test(source),
   })
 
@@ -1213,8 +1283,8 @@ let activeSpeechCfi = null
 let ttsHighlightStyle = resolveTtsHighlightStyle({ bg: '#F4F4F4', fg: '#1c1917', primary: '#57534e' })
 
 function applyTtsHighlightStyle(doc) {
-  const el = doc?.documentElement
-  if (!el) return
+  const el = doc?.documentElement ?? doc
+  if (!el?.style) return
   el.style.setProperty('--bd-tts-highlight', ttsHighlightStyle.sentenceColor)
   el.style.setProperty('--bd-tts-word-highlight', ttsHighlightStyle.wordColor)
   el.style.setProperty('--bd-tts-highlight-opacity', String(ttsHighlightStyle.sentenceOpacity))
@@ -1280,7 +1350,7 @@ let committedCurlPage = null
 let curlVisit = 0
 let curlAutoTurnSeq = 0
 const curlAutoTurns = new Map()
-const curlPageKey = () => view.renderer?.nativePageKey ?? null
+const curlPageKey = () => view.renderer?.nativePageKey ?? view.lastLocation?.cfi ?? null
 const recordCurlPage = page => {
   if (page && page !== committedCurlPage) {
     committedCurlPage = page
@@ -1322,6 +1392,7 @@ async function navigate(target, operation, activity = 'jump') {
     return passive ? result : true
   } catch (error) {
     if (passive) throw error
+    if (error?.name === 'AbortError' || (activity === 'sync' && host.acknowledgesSync)) return false
     console.error(error)
     send('navigation-error')
     return false
@@ -1376,7 +1447,7 @@ async function goTo(target) {
 }
 
 async function jumpToHref(href) {
-  if (!href) return
+  if (!href) return false
   const departure = view.lastLocation?.cfi
   if (await navigate({ kind: 'href', value: href }, () => goTo(href))) {
     if (departure && view.lastLocation?.cfi && view.lastLocation.cfi !== departure) {
@@ -1384,7 +1455,9 @@ async function jumpToHref(href) {
       emitNavigationHistory()
     }
     historyAutoHide.reset?.()
+    return true
   }
+  return false
 }
 
 async function navigateHistory(direction) {
@@ -1422,6 +1495,7 @@ async function restoreSyncedPosition(progressOrCfi, updatedAtOrFraction, request
     : progressOrCfi
   const updatedAt = iosShape ? (requestedAt ?? 0) : updatedAtOrFraction
   if (!ready || navigating) {
+    if (iosShape) return false
     if (!deferredSync || updatedAt > deferredSync.updatedAt) deferredSync = { progress, updatedAt, requestedAt }
     return null
   }
@@ -1458,8 +1532,8 @@ async function runImportValidation(init) {
     let book
     let txtMetadata
 
-    if (init.format === 'txt') {
-      const response = await fetch('/publication')
+    if (init.convertText ?? (init.format === 'txt')) {
+      const response = await fetch(host.assetUrl('publication'))
       if (!response.ok) throw new Error('TXT source unavailable')
       const txtBlob = await response.blob()
       const conversion = init.conversion && typeof init.conversion === 'object' ? init.conversion : {}
@@ -1476,7 +1550,7 @@ async function runImportValidation(init) {
         send('validated', { metadata: {} })
         return
       }
-      txtMetadata = { title, authors: fileMeta.authors || [] }
+      txtMetadata = init.conversion ? fileMeta : { title, authors: fileMeta.authors || [] }
       book = await openZipEpub(new ZipReader(new BlobReader(prepared.publication)))
     } else {
       book = await openPublicationSource({ source: 'local', localArchiveSize: init.localArchiveSize })
@@ -1499,24 +1573,10 @@ async function runImportValidation(init) {
       send('validated', { metadata: txtMetadata })
       return
     }
-    const meta = publicationMetadata(book.metadata ?? {}, fileName, normalizeTitle).values
-    try {
-      const coverBlob = await book.getCover?.()
-      if (coverBlob && coverBlob.size > 0 && coverBlob.size <= MAX_COVER_BYTES) {
-        await streamBlobChunks('cover', coverBlob)
-      }
-    } catch {
-      // Non-fatal; Morandi placeholder will be shown.
-    }
-    send('validated', {
-      metadata: {
-        title: meta?.title || '',
-        authors: Array.isArray(meta?.authors) ? meta.authors : [],
-        description: meta?.description || '',
-        language: meta?.language || '',
-        publisher: meta?.publisher || '',
-      },
-    })
+    const metadata = publicationMetadata(book.metadata ?? {}, fileName, normalizeTitle).values
+    const cover = await loadEmbeddedCover(book).catch(() => null)
+    if (cover?.size) await streamBlobChunks('cover', cover)
+    send('validated', { metadata })
   } catch (error) {
     console.error(error)
     send('error', { reason: error?.message || 'validation_failed' })
@@ -1534,7 +1594,7 @@ function isDarkHex(hex) {
 }
 
 function publishAppearance(layout, resolved, renderedPageChanged = false) {
-  const dark = isDarkHex(resolved?.pageBackground)
+  const dark = isDarkHex(layout.background ?? resolved?.pageBackground)
   if (dark !== darkAnnotationTheme) {
     darkAnnotationTheme = dark
     marksUpdate = marksUpdate.then(async () => {
@@ -1545,17 +1605,19 @@ function publishAppearance(layout, resolved, renderedPageChanged = false) {
   selectionTintHex = layout?.primary || layout?.foreground || null
   publishedLayout = layout
   ttsHighlightStyle = resolveTtsHighlightStyle({
-    bg: resolved?.pageBackground || '#F4F4F4',
+    bg: layout.background || resolved?.pageBackground || '#F4F4F4',
     fg: layout?.foreground || (dark ? '#e5e5e7' : '#1c1917'),
     primary: layout?.primary || (dark ? '#a1a1aa' : '#57534e'),
   })
   applyTtsHighlightStyle(document)
+  applyTtsHighlightStyle(view.renderer)
   for (const content of view.renderer?.getContents?.() ?? []) {
     if (content?.doc) {
       applySelectionTint(content.doc)
       applyTtsHighlightStyle(content.doc)
     }
   }
+  if (!resolved) return
   send('appearance-resolved', {
     // Mirrors the iOS "appearance-layout" notice: native drops stale curl snapshots once an apply re-rendered the page.
     renderedPageChanged,
@@ -1591,12 +1653,17 @@ async function startReading(init) {
   try {
     bookFormat = init.format || 'epub'
     if (init.labels) labels = { ...labels, ...init.labels }
-    setSafeArea(init.safeArea)
+    if (init.safeArea) setSafeArea(init.safeArea)
+    prefetchActive = init.active !== false
+    footnoteBackBtn.setAttribute('aria-label', labels.back)
+    footnoteCloseBtn.setAttribute('aria-label', labels.close)
+    if (init.touchAnnotationHitArea) view.setAttribute('touch-annotation-hit-area', '')
 
     const themeSource = init.themeSource || {}
     const resolvedAppearance = resolveNativeReadingTheme(themeSource, Boolean(init.systemDark))
-    const chineseConversion = resolvedAppearance.layout.chineseConversion ?? init.chineseConversion ?? 'off'
-    const cleanReading = Boolean(resolvedAppearance.layout.cleanReading ?? init.cleanReading)
+    const openingLayout = init.appearance ? init : resolvedAppearance.layout
+    const chineseConversion = openingLayout.chineseConversion ?? init.chineseConversion ?? 'off'
+    const cleanReading = Boolean(openingLayout.cleanReading ?? init.cleanReading)
     searchHistory = Array.isArray(init.searchHistory) ? init.searchHistory : []
     window.publicationInput = {
       title: init.title || '',
@@ -1613,7 +1680,7 @@ async function startReading(init) {
     appearanceController = createReaderAppearance(view, null, themeSource, ({ bg, fg }) => {
       document.documentElement.style.setProperty('--bd-bg', bg)
       document.documentElement.style.setProperty('--bd-fg', fg)
-    }, { hideMarginalsAtEnd: false, allowSingleLineAtPageBreak: true })
+    }, init.appearance ? undefined : { hideMarginalsAtEnd: false, allowSingleLineAtPageBreak: true })
 
     appearanceController.warmOpeningFont(resolvedAppearance.layout.fontFamily)
     // The host resolves rules from disk while the publication opens; start the round trip
@@ -1634,20 +1701,38 @@ async function startReading(init) {
         // Fallback to per-section word counting inside reader-appearance.js.
       }
     }
-    const replacements = openingRules ? await openingRules : []
+    const rules = openingRules ? await openingRules : init.replacements
+    const replacements = Array.isArray(rules) ? rules : []
     markBootStage('replacement-rules')
-    window.publicationInput.replacements = Array.isArray(replacements) ? replacements : []
+    window.publicationInput.replacements = replacements
     await attachBookTransforms(book, { cleanReading, chineseConversion, replacements })
     markBootStage('markup-transforms')
 
     await view.open(book)
     markBootStage('view-open')
+    if (init.nativeInlineMedia) {
+      view.renderer.setAttribute('book-format', bookFormat)
+      view.renderer.setAttribute('native-inline-media', '')
+      view.renderer.setAttribute('max-column-count', '1')
+    }
+    if (init.nativeGutterLimit && !isFixedLayout) {
+      view.renderer.setAttribute('native-gutter-limit', String(init.nativeGutterLimit))
+      view.renderer.addEventListener('native-gutter-limit', ({ detail: limit }) => send('native-gutter-limit', { limit }))
+    }
+    if (init.endOfBook) endOfBook = createEndOfBook(view, send, lastReadableSectionIndex)
+    if (init.mediaOverlay) {
+      mediaOverlay = createMediaOverlay(view, book, publicationSource, send, async () => {
+        await autoReading.stop()
+        if (speechActive) stopSpeech()
+        pauseInlineMedia()
+      })
+    }
 
     const applied = await appearanceController.apply(
-      { source: themeSource, systemDark: Boolean(init.systemDark), reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches },
+      init.appearance ?? { source: themeSource, systemDark: Boolean(init.systemDark), reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches },
       false,
     )
-    if (applied?.layout) publishAppearance(applied.layout, resolvedAppearance)
+    if (applied?.layout) publishAppearance(applied.layout, init.appearance ? null : resolvedAppearance)
     markBootStage('appearance')
     updateReaderPrefetch()
 
@@ -1861,6 +1946,7 @@ async function startReading(init) {
 
     let lastRelocatePos = null
     view.addEventListener('relocate', ({ detail }) => {
+      endOfBook?.render()
       // Preview and restore both need the visible page's marginals, without publishing progress.
       appearanceController?.updateMarginals()
       if (curlPreview) return
@@ -1883,19 +1969,30 @@ async function startReading(init) {
           movedScreens = Math.abs(page - lastRelocatePos.page)
         }
       }
-      lastRelocatePos = { chapterIndex, start, page }
-      const interactive = (performance.now() - gestureAt) < 1200
-      const autoPassive = autoReading?.getSnapshot().status === 'running' && !interactive
-      const activity = currentActivity === 'continuous' && (detail.reason === 'anchor' || autoPassive)
-        ? 'passive'
-        : currentActivity
+      if (lastRelocatePos && chapterIndex !== lastRelocatePos.chapterIndex && activeInlineMedia
+          && !activeInlineMedia.webkitDisplayingFullscreen
+          && activeInlineMedia.ownerDocument.fullscreenElement !== activeInlineMedia) activeInlineMedia.pause()
+      const previousFraction = lastRelocatePos?.fraction
+      lastRelocatePos = { chapterIndex, start, page, fraction: detail.fraction }
+      const interactive = (performance.now() - gestureAt) < 1800
+        && ['scroll', 'container-scroll', 'snap', 'page'].includes(detail.reason)
+      const jump = detail.reason === 'navigation' || (interactive &&
+        Math.abs(detail.fraction - previousFraction) > Math.min(0.02, 2 / Math.max(1, book.sections.length)))
+      let activity = currentActivity
+      if (!navigating && activity === 'continuous') {
+        if (autoReading?.getSnapshot().status === 'running' && !interactive) activity = 'passive'
+        else if (init.trackReadingActivity && jump) activity = 'jump'
+        else if (!interactive && (init.trackReadingActivity || detail.reason === 'anchor')) activity = 'passive'
+      }
       if (ready && currentActivity !== 'jump' && currentActivity !== 'sync') {
         historyAutoHide.trackRelocate?.(movedScreens, chapterIndex)
       }
       const curlPage = curlPageKey()
       recordCurlPage(curlPage)
+      if (!ready && init.deferInitialPosition) return
+      mediaOverlay?.publish()
       send('relocate', {
-        cfi: detail.cfi,
+        cfi: endOfBook?.position() ?? detail.cfi,
         fraction: typeof detail.fraction === 'number' ? detail.fraction : null,
         chapter: detail.tocItem?.label || '',
         chapterHref: detail.tocItem?.href || '',
@@ -1919,6 +2016,7 @@ async function startReading(init) {
     } else {
       await view.init({ showTextStart: true })
     }
+    endOfBook?.render()
     markBootStage('first-page-render')
 
     if (!view.lastLocation?.cfi || view.getBoundingClientRect().height === 0) {
@@ -1932,6 +2030,8 @@ async function startReading(init) {
     ready = true
     updateReaderPrefetch()
     void appearanceController?.refresh?.()?.catch?.(() => {})
+    const initialCurlPage = curlPageKey()
+    recordCurlPage(initialCurlPage)
     send('boot-timing', { stages: bootStages, total: Math.round(performance.now() - bootStart) })
     send('ready', {
       chapters,
@@ -1945,10 +2045,10 @@ async function startReading(init) {
       inLastSection: inLastReadableSection(),
     })
     send('auto-reading-state', autoReading.getSnapshot())
-    const initialCurlPage = curlPageKey()
-    recordCurlPage(initialCurlPage)
+    publishBookmarkState()
+    mediaOverlay?.publish()
     send('relocate', {
-      cfi: view.lastLocation.cfi,
+      cfi: endOfBook?.position() ?? view.lastLocation.cfi,
       fraction: typeof view.lastLocation.fraction === 'number' ? view.lastLocation.fraction : null,
       atBookStart: view.renderer?.atStart === true,
       atBookEnd: view.renderer?.atEnd === true,
@@ -2042,12 +2142,41 @@ function handleBookLink(book, event, parent) {
     }
     footnoteStack.push({ type: result.type, href: result.href, view: result.view, reference, content })
     renderFootnoteOverlay()
+  }).catch(() => {
+    if (pendingFootnote !== pending) return
+    closeFootnoteOverlay()
+    if (href) void jumpToHref(href)
   })
 }
 
 let notesFormatter
 
+async function applyAppearance(options, resolved) {
+  if (curlPreview) await curlPreview.finished
+  gestureAt = -Infinity
+  const previousActivity = currentActivity
+  currentActivity = 'passive'
+  try {
+    const applied = await appearanceController.apply(options)
+    if (!applied?.layout) return
+    if (autoPreferences && autoReading) {
+      autoPreferences.readingMode = applied.layout.scrolling && !isFixedLayout ? 'scroll' : 'page'
+      autoReading.setPreferences(autoPreferences)
+    }
+    publishAppearance(applied.layout, resolved, applied.renderedPageChanged)
+    endOfBook?.render()
+    for (const entry of footnoteStack) {
+      if (entry.view) appearanceController.applyFootnoteStyles(entry.view)
+    }
+    if (!resolved) await request('appearance-layout', applied)
+  } finally {
+    if (!navigating && currentActivity === 'passive') currentActivity = previousActivity
+  }
+}
+
 globalThis.bookdockReader = {
+  mediaOverlay: action => mediaOverlay?.control(action),
+  setEndOfBookState: state => endOfBook?.setState(state),
   async exportNotes(requestId, data, format, language) {
     try {
       notesFormatter ??= new Promise((resolve, reject) => {
@@ -2214,6 +2343,9 @@ globalThis.bookdockReader = {
     if (!target) return
     switch (target.kind) {
       case 'href': return jumpToHref(target.value)
+      case 'jump': return navigate(target, () => view.goToFraction(target.value))
+      case 'replacement': return this.jumpToReplacement(target.value, target.textOffset, target.replacement)
+      case 'citation': return this.jumpToCitation(null, target.payload)
       case 'history': return navigateHistory(target.value)
       case 'search': return jumpToSearchMatch(target.value, Boolean(target.recordHistory))
       case 'turn': return turn(target.value)
@@ -2224,17 +2356,15 @@ globalThis.bookdockReader = {
   restoreSyncedPosition,
   async jumpToReplacement(href, textOffset, replacement) {
     if (typeof textOffset !== 'number' || !Number.isFinite(textOffset) || textOffset < 0) {
-      await jumpToHref(href)
-      return true
+      return jumpToHref(href)
     }
     const resolved = activeBook?.resolveHref?.(href)
     const sectionIndex = resolved?.index ?? (activeBook?.sections ?? []).findIndex(section => section?.id === href)
     if (sectionIndex < 0) {
-      await jumpToHref(href)
-      return true
+      return jumpToHref(href)
     }
     const departure = view.lastLocation?.cfi
-    const ok = await navigate({ kind: 'replacement', value: href }, async () => {
+    const ok = await navigate({ kind: 'replacement', value: href, textOffset, replacement }, async () => {
       await view.renderer.goTo({
         index: sectionIndex,
         anchor: doc => textContentRangeNearOffset(doc, replacement ?? '', textOffset) ?? 0,
@@ -2264,17 +2394,10 @@ globalThis.bookdockReader = {
     for (const section of sections) {
       let markup = null
       try {
-        if (typeof section.loadText === 'function') {
-          markup = await section.loadText()
-        } else if (typeof section.createDocument === 'function') {
-          const doc = await section.createDocument()
-          markup = doc?.documentElement?.outerHTML ?? null
-        }
+        markup = await publicationSource.loadText(section.id)
       } catch {
         incomplete = true
         continue
-      } finally {
-        section.unload?.()
       }
       if (typeof markup !== 'string') {
         incomplete = true
@@ -2460,34 +2583,19 @@ globalThis.bookdockReader = {
       view.renderer.setAttribute('scale-factor', String(fixedScale * 100))
     }
   },
+  appearance: options => applyAppearance(options),
   async applyAppearance(themeSource, systemDark) {
     if (!appearanceController) return
-    if (curlPreview) await curlPreview.finished
     const resolved = resolveNativeReadingTheme(themeSource, Boolean(systemDark))
     if ((resolved.layout.chineseConversion ?? 'off') !== window.publicationInput.chineseConversion ||
         Boolean(resolved.layout.cleanReading) !== window.publicationInput.cleanReading) {
       send('reopen-for-appearance')
       return
     }
-    const previousActivity = currentActivity
-    currentActivity = 'passive'
-    try {
-      const applied = await appearanceController.apply({
-        source: themeSource, systemDark: Boolean(systemDark),
-        reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
-      }, true)
-      if (!applied?.layout) return
-      if (autoPreferences && autoReading) {
-        autoPreferences.readingMode = applied.layout.scrolling && !isFixedLayout ? 'scroll' : 'page'
-        autoReading.setPreferences(autoPreferences)
-      }
-      publishAppearance(applied.layout, resolved, applied.renderedPageChanged)
-      for (const entry of footnoteStack) {
-        if (entry.view) appearanceController.applyFootnoteStyles(entry.view)
-      }
-    } finally {
-      if (!navigating && currentActivity === 'passive') currentActivity = previousActivity
-    }
+    return applyAppearance({
+      source: themeSource, systemDark: Boolean(systemDark),
+      reduceMotion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+    }, resolved)
   },
   resolveAppearancePatch(themeSource, systemDark, action, forBook) {
     const fields = resolveNativeAppearancePatch(themeSource, Boolean(systemDark), action, Boolean(forBook))
@@ -2539,9 +2647,9 @@ globalThis.bookdockReader = {
     bookmarks = Array.isArray(values) ? values : []
     publishBookmarkState()
   },
-  bookmarkAction(requestId, label) {
+  bookmarkAction(requestId, label, expected) {
     const state = computeBookmarkState()
-    if (!state.canToggle) {
+    if (!state.canToggle || (expected && (state.cfi !== expected.cfi || state.id !== expected.id))) {
       send('bookmark-action-result', { requestId, action: null })
       return
     }
@@ -2687,8 +2795,8 @@ globalThis.bookdockReader = {
         send('ai-citation-jump-result', { requestId, ok: false })
         return
       }
-      const ok = await navigate(target, async () => {
-        await view.goTo(target)
+      const ok = await navigate({ kind: 'citation', payload }, async () => {
+        await goTo(target)
         if (quote && quote.trim()) {
           const content = (view.renderer?.getContents?.() ?? []).find(v => v?.doc)
           if (content?.doc) {
@@ -2724,6 +2832,8 @@ globalThis.bookdockReader = {
 
 window.addEventListener('pagehide', () => {
   document.removeEventListener('visibilitychange', updateReaderPrefetch)
+  pauseInlineMedia()
+  mediaVisibility?.disconnect()
   nextSection?.dispose()
   for (const controller of aiReads.values()) controller.abort()
   aiReads.clear()

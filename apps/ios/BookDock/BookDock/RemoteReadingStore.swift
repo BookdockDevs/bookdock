@@ -118,7 +118,7 @@ final class RemoteReadingStore: ObservableObject {
         var lastReadAt: Int?
         var automaticDraft: AutomaticReadingDraft?
         var manualDraft: ManualReadingDraft?
-        var nextTimerExpiry: Int? { [automaticDraft?.expiresAt, manualDraft?.expiresAt].compactMap { $0 }.min() }
+        @MainActor var nextTimerExpiry: Int? { [automaticDraft?.expiresAt, manualDraft?.expiresAt].compactMap { $0 }.min() }
 
         @MainActor mutating func settleManualDraft() {
             guard let draft = manualDraft else { return }

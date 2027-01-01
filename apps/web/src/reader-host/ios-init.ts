@@ -3,6 +3,7 @@ import type { ReaderLabels } from './host'
 
 /** `window.publicationInput` injected by PublicationReader.swift (WKUserScript, document start). */
 export interface IosPublicationInput {
+  labels?: Partial<ReaderLabels>
   title?: string
   format?: string
   revisionId?: string
@@ -35,28 +36,13 @@ export interface IosPublicationInput {
   [key: string]: unknown
 }
 
-export interface IosHostInput {
-  /** `window.readerLabels` injected by the native side. */
-  readerLabels?: Record<string, string>
-  /** Current `--bd-safe-area-*` values measured by the adapter before the shell boots. */
-  safeArea?: { top: number; right: number; bottom: number; left: number }
-}
-
-const READER_LABEL_KEYS = [
-  'note', 'footnote', 'endnote', 'biblioentry', 'definition', 'copy', 'copied', 'jump', 'back', 'close',
-] as const satisfies readonly (keyof ReaderLabels)[]
-
 /**
  * Maps the iOS publicationInput payload onto the canonical reader init payload consumed by
  * the shared shell (`bootReaderHost` -> `startReading` / `runImportValidation`).
  */
-export function normalizeIosInit(input: IosPublicationInput | undefined, env: IosHostInput = {}) {
+export function normalizeIosInit(input: IosPublicationInput | undefined) {
   const source = input ?? {}
-  const labels: Partial<ReaderLabels> = {}
-  for (const key of READER_LABEL_KEYS) {
-    const value = env.readerLabels?.[key]
-    if (typeof value === 'string' && value) labels[key] = value
-  }
+  const labels = { ...source.labels }
   const mediaLabels = [
     ['playMedia', source.playMediaLabel],
     ['retryMedia', source.retryMediaLabel],
@@ -94,7 +80,16 @@ export function normalizeIosInit(input: IosPublicationInput | undefined, env: Io
     revisionId,
     localArchiveSize: typeof source.localArchiveSize === 'number' ? source.localArchiveSize : undefined,
     labels: Object.keys(labels).length ? labels : undefined,
-    safeArea: env.safeArea,
+    active: source.active !== false,
+    appearance: source.appearance ?? {},
+    nativeGutterLimit: source.isPad ? 120 : 44,
+    nativeInlineMedia: true,
+    touchAnnotationHitArea: true,
+    deferInitialPosition: true,
+    trackReadingActivity: true,
+    convertText: Boolean(conversion),
+    endOfBook: true,
+    mediaOverlay: true,
     themeSource: source.theme && typeof source.theme === 'object' ? source.theme : undefined,
     systemDark: Boolean(source.appearance?.systemDark),
     progress,
@@ -115,7 +110,6 @@ export function normalizeIosInit(input: IosPublicationInput | undefined, env: Io
     } : undefined,
     contentRevision,
     tocRule: source.tocRule,
-    // iOS delivers replacement rules inline; the shell expects them after `resolve-replacement-rules`.
     replacements: Array.isArray(source.replacements) ? source.replacements : [],
   }
 }

@@ -191,19 +191,16 @@ describe('iOS reader API wrapper', () => {
     expect(api.setWordsPerMinute(320)).toBe(320)
   })
 
-  it('caches the theme source across incremental appearance updates', async () => {
+  it('preserves omitted and cleared sources and propagates layout failures', async () => {
     const { bridge } = harness()
-    const calls: Array<[unknown, boolean]> = []
-    const base = { ...fakeBase(bridge), applyAppearance: async (source: unknown, systemDark: boolean) => { calls.push([source, systemDark]) } }
-    const api = createIosReaderApi(base, bridge)
-
-    await api.appearance({ appearance: { systemDark: true }, includeSource: true, source: { id: 'theme-1' } })
-    await api.appearance({ appearance: { systemDark: false }, includeSource: false })
-    await api.appearance({ appearance: { systemDark: true }, includeSource: true, source: null })
-    expect(calls).toEqual([
-      [{ id: 'theme-1' }, true],
-      [{ id: 'theme-1' }, false],
-      [null, true],
-    ])
+    const api = createIosReaderApi({
+      appearance: async (options: unknown) => options,
+    }, bridge)
+    await expect(api.appearance({ appearance: { systemDark: true }, source: { id: 'theme' } }))
+      .resolves.toEqual({ systemDark: true, source: { id: 'theme' } })
+    await expect(api.appearance({ appearance: { reduceMotion: true } })).resolves.toEqual({ reduceMotion: true })
+    await expect(api.appearance({ appearance: {}, source: null })).resolves.toEqual({ source: null })
+    const failing = createIosReaderApi({ appearance: async () => { throw new Error('layout') } }, bridge)
+    await expect(failing.appearance({})).rejects.toThrow('layout')
   })
 })

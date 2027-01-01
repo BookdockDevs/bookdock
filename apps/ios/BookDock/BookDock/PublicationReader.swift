@@ -961,6 +961,7 @@ struct PublicationReader: UIViewRepresentable {
             let serverSearch: Bool
             let searchHistory: [String]
             let revisionId: String
+            let labels: [String: String]
             let playMediaLabel: String
             let retryMediaLabel: String
             let fullscreenMediaLabel: String
@@ -979,6 +980,18 @@ struct PublicationReader: UIViewRepresentable {
         let localArchiveSize: Int? = (publication.manifest == nil && publication.conversion == nil)
             ? (try? publication.input?.resourceValues(forKeys: [.fileSizeKey]).fileSize)
             : nil
+        let labels: [String: String] = [
+            "note": bookDockText("注释"),
+            "footnote": bookDockText("脚注"),
+            "endnote": bookDockText("尾注"),
+            "biblioentry": bookDockText("参考文献"),
+            "definition": bookDockText("释义"),
+            "copy": bookDockText("复制"),
+            "copied": bookDockText("已复制"),
+            "jump": bookDockText("跳转"),
+            "back": bookDockText("返回"),
+            "close": bookDockText("关闭"),
+        ]
         let input = Input(conversion: publication.conversion, title: publication.title, format: publication.format,
                           position: pendingPosition ?? UserDefaults.standard.string(forKey: publication.positionKey) ?? "",
                           appearance: appearance, progress: pendingPosition == nil ? progress : nil, theme: theme,
@@ -988,6 +1001,7 @@ struct PublicationReader: UIViewRepresentable {
                           serverSearch: serverSearch,
                           searchHistory: UserDefaults.standard.stringArray(forKey: publication.searchHistoryKey) ?? [],
                           revisionId: publication.content.revisionID,
+                          labels: labels,
                           playMediaLabel: bookDockText("播放媒体"),
                           retryMediaLabel: bookDockText("重试"),
                           fullscreenMediaLabel: bookDockText("全屏播放"),
@@ -1046,25 +1060,6 @@ struct PublicationReader: UIViewRepresentable {
                 injectionTime: .atDocumentStart, forMainFrameOnly: true
             ))
         }
-        let readerLabels: [String: String] = [
-            "note": bookDockText("注释"),
-            "footnote": bookDockText("脚注"),
-            "endnote": bookDockText("尾注"),
-            "biblioentry": bookDockText("参考文献"),
-            "definition": bookDockText("释义"),
-            "copy": bookDockText("复制"),
-            "copied": bookDockText("已复制"),
-            "jump": bookDockText("跳转"),
-            "back": bookDockText("返回"),
-            "close": bookDockText("关闭"),
-        ]
-        if let data = try? JSONEncoder().encode(readerLabels), let json = String(data: data, encoding: .utf8) {
-            configuration.userContentController.addUserScript(WKUserScript(
-                source: "window.readerLabels = \(json)",
-                injectionTime: .atDocumentStart, forMainFrameOnly: true
-            ))
-        }
-
         let frame = coordinator.importDirectory == nil ? .zero : CGRect(x: 0, y: 0, width: 390, height: 844)
         let view = ReaderWKWebView(frame: frame, configuration: configuration)
         view.isOpaque = false
