@@ -149,6 +149,7 @@ fun LibraryGalleryView(
     filterChips: @Composable (() -> Unit)?,
     peekCover: CoverPeek,
     loadCover: CoverLoad,
+    loadCoverBridge: CoverLoad = { _, _ -> null },
     onOpenBook: (LibraryBookItem) -> Unit,
     onOpenDetail: (LibraryBookItem) -> Unit,
     galleryDetail: suspend (LibraryBookItem) -> app.bookdock.android.model.BookArchiveDetail?,
@@ -486,6 +487,7 @@ fun LibraryGalleryView(
                                 abs(horizontalDragOffset) < 2f && abs(drawerDragOffset) < 2f,
                             peekCover = peekCover,
                             loadCover = loadCover,
+                            loadCoverBridge = loadCoverBridge,
                             onDominantExtracted = { color ->
                                 if (dominantColors[book.stableId] == null) {
                                     dominantColors[book.stableId] = color
@@ -718,6 +720,7 @@ private fun GalleryStageCover(
     interactionEnabled: Boolean,
     peekCover: CoverPeek,
     loadCover: CoverLoad,
+    loadCoverBridge: CoverLoad = { _, _ -> null },
     onDominantExtracted: (Color) -> Unit,
     onClick: () -> Unit,
     menuContent: @Composable androidx.compose.foundation.layout.ColumnScope.((() -> Unit) -> Unit) -> Unit,
@@ -729,20 +732,32 @@ private fun GalleryStageCover(
     val anchorKey = "gallery:${book.stableId}"
     val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
     var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(book, CoverTier.LARGE)) }
+    var bridgeCoverBytes by remember(coverIdentity) { mutableStateOf<ByteArray?>(null) }
     var coverLoadFinished by remember(coverIdentity) { mutableStateOf(coverBytes != null || !book.hasConfirmedCover) }
     var coverBounds by remember { mutableStateOf<Rect?>(null) }
 
     LaunchedEffect(coverIdentity) {
         if (coverBytes == null) {
-            coverBytes = loadCover(book, CoverTier.LARGE)
+            val bridgeJob = launch {
+                val bridge = loadCoverBridge(book, CoverTier.LARGE)
+                if (coverBytes == null && bridge != null && bridge.isNotEmpty()) {
+                    bridgeCoverBytes = bridge
+                    val color = withContext(Dispatchers.Default) { extractDominantColor(bridge) }
+                    if (color != null) onDominantExtracted(color)
+                }
+            }
+            val loaded = loadCover(book, CoverTier.LARGE)
+            bridgeJob.cancel()
+            coverBytes = loaded
+            if (loaded == null) bridgeCoverBytes = null
         }
         coverLoadFinished = true
         val bytes = coverBytes ?: return@LaunchedEffect
         val color = withContext(Dispatchers.Default) { extractDominantColor(bytes) }
         if (color != null) onDominantExtracted(color)
     }
-    LaunchedEffect(isLifted, coverIdentity, coverBytes) {
-        if (isLifted) coverBytes?.let { warmCoverAccent(coverIdentity, it) }
+    LaunchedEffect(isLifted, coverIdentity, coverBytes, bridgeCoverBytes) {
+        if (isLifted) (coverBytes ?: bridgeCoverBytes)?.let { warmCoverAccent(coverIdentity, it) }
     }
 
     val shape = ContinuousRoundedCornerShape(8.dp)
@@ -812,6 +827,7 @@ private fun GalleryStageCover(
                                         centerContent = true,
                                         isDownloading = isDownloading,
                                         coverIdentity = coverIdentity,
+                                        bridgeCoverBytes = bridgeCoverBytes,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 },
@@ -870,6 +886,7 @@ private fun GalleryStageCover(
             centerContent = true,
             isDownloading = isDownloading,
             coverIdentity = coverIdentity,
+            bridgeCoverBytes = bridgeCoverBytes,
             showQuietPlaceholder = book.hasConfirmedCover && !coverLoadFinished,
             modifier = Modifier
                 .widthIn(max = maxWidth)

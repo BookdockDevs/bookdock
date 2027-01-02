@@ -131,6 +131,11 @@ fun BookCoverView(
     heroShadowColor: Color? = null,
     coverIdentity: String? = null,
     /**
+     * Optional cached lower-tier cover bytes displayed immediately while target-tier
+     * artwork loads, decoded under the lower tier's memory key so it never caps the target tier.
+     */
+    bridgeCoverBytes: ByteArray? = null,
+    /**
      * Keep a quiet palette surface (without title/author/format typography) while
      * a known real cover is loading so image covers never flash a default cover.
      */
@@ -149,10 +154,13 @@ fun BookCoverView(
     }
     val targetPixelSize = coverTier.decodeMaxPixels
     val hasCoverBytes = coverBytes != null && coverBytes.isNotEmpty()
+    val hasBridgeBytes = bridgeCoverBytes != null && bridgeCoverBytes.isNotEmpty()
     // Byte arrays have no stable Coil key. Keep size-specific entries so any
     // cached tier (exact -> higher -> lower) can bridge the first frame without
     // flashing a placeholder or capping the final resolution.
     val memoryKey = coverIdentity?.let { "cover:$targetPixelSize:$it" }
+    val bridgeTier = coverTier.lowerTiers.firstOrNull() ?: coverTier
+    val bridgeMemoryKey = coverIdentity?.let { "cover:${bridgeTier.decodeMaxPixels}:$it" }
     val preview = remember(context, memoryKey, coverIdentity, coverTier) {
         if (memoryKey == null || coverIdentity == null) return@remember null
         val cache = context.imageLoader.memoryCache ?: return@remember null
@@ -177,11 +185,28 @@ fun BookCoverView(
             null
         }
     }
+    val bridgeImageRequest = remember(context, bridgeCoverBytes, bridgeTier, bridgeMemoryKey, preview) {
+        if (preview == null && hasBridgeBytes) {
+            ImageRequest.Builder(context)
+                .data(bridgeCoverBytes)
+                .apply { if (bridgeMemoryKey != null) memoryCacheKey(bridgeMemoryKey) }
+                .size(Size(bridgeTier.decodeMaxPixels, bridgeTier.decodeMaxPixels))
+                .build()
+        } else {
+            null
+        }
+    }
     val painter = key(memoryKey) {
         val asyncPainter = rememberAsyncImagePainter(model = imageRequest)
         val state by asyncPainter.state.collectAsState()
-        val resolved = if (hasCoverBytes && state is AsyncImagePainter.State.Success) asyncPainter else preview
-        resolved
+        val bridgePainter = rememberAsyncImagePainter(model = bridgeImageRequest)
+        val bridgeState by bridgePainter.state.collectAsState()
+        when {
+            hasCoverBytes && state is AsyncImagePainter.State.Success -> asyncPainter
+            preview != null -> preview
+            hasBridgeBytes && bridgeState is AsyncImagePainter.State.Success -> bridgePainter
+            else -> null
+        }
     }
     val intrinsicAspect = if (painter != null) {
         val sz = painter.intrinsicSize
@@ -279,7 +304,7 @@ fun BookCoverView(
                     contentScale = if (cropsToFill) ContentScale.Crop else ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),
                 )
-            } else if (showQuietPlaceholder || hasCoverBytes) {
+            } else if (showQuietPlaceholder || hasCoverBytes || hasBridgeBytes) {
                 QuietCoverLoadingSurface(dark = dark)
             } else {
                 MorandiCoverPlaceholder(

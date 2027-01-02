@@ -136,6 +136,7 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -230,6 +231,7 @@ fun BookDetailScreen(
     loadFullCover: suspend (LibraryBookItem.Server) -> ByteArray? = { null },
     peekCover: CoverPeek = { _, _ -> null },
     loadCover: CoverLoad,
+    loadCoverBridge: CoverLoad = { _, _ -> null },
     onRetryLoadDetail: () -> Unit = {},
     onShowToast: (String) -> Unit = {},
     onOpenBook: () -> Unit,
@@ -271,6 +273,7 @@ fun BookDetailScreen(
     )
 
     var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item, CoverTier.LARGE)) }
+    var bridgeCoverBytes by remember(coverIdentity) { mutableStateOf<ByteArray?>(null) }
     var coverLoadFinished by remember(coverIdentity) { mutableStateOf(coverBytes != null || !item.hasConfirmedCover) }
     var coverAccent by remember(coverIdentity) { mutableStateOf(coverAccentCache[coverIdentity]) }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -300,10 +303,25 @@ fun BookDetailScreen(
     }
 
     LaunchedEffect(coverIdentity) {
-        val bytes = coverBytes ?: loadCover(item, CoverTier.LARGE)
-        if (bytes != null) warmCoverAccent(coverIdentity, bytes)
-        coverAccent = coverAccentCache[coverIdentity]
-        coverBytes = bytes
+        if (coverBytes == null) {
+            val bridgeJob = launch {
+                val bridge = loadCoverBridge(item, CoverTier.LARGE)
+                if (coverBytes == null && bridge != null && bridge.isNotEmpty()) {
+                    bridgeCoverBytes = bridge
+                    warmCoverAccent(coverIdentity, bridge)
+                    coverAccent = coverAccentCache[coverIdentity]
+                }
+            }
+            val bytes = loadCover(item, CoverTier.LARGE)
+            bridgeJob.cancel()
+            if (bytes != null) warmCoverAccent(coverIdentity, bytes)
+            coverAccent = coverAccentCache[coverIdentity]
+            coverBytes = bytes
+            if (bytes == null) bridgeCoverBytes = null
+        } else {
+            coverBytes?.let { warmCoverAccent(coverIdentity, it) }
+            coverAccent = coverAccentCache[coverIdentity]
+        }
         coverLoadFinished = true
     }
 
@@ -521,6 +539,7 @@ fun BookDetailScreen(
                         customPaletteId = item.customPaletteId,
                         coverBytes = coverBytes,
                         coverIdentity = coverIdentity,
+                        bridgeCoverBytes = bridgeCoverBytes,
                         displayMode = CoverDisplayMode.FULL_BOTTOM,
                         naturalAspectInFullMode = false,
                         showPinnedBadge = false,
@@ -530,7 +549,7 @@ fun BookDetailScreen(
                         modifier = Modifier
                             .width(184.dp)
                             .then(
-                                if (coverBytes != null && onExportCover != null) {
+                                if ((coverBytes ?: bridgeCoverBytes) != null && onExportCover != null) {
                                     Modifier.clickable(role = Role.Image) { showCoverViewer = true }
                                 } else {
                                     Modifier
@@ -1645,12 +1664,13 @@ fun BookDetailScreen(
         }
     }
 
-    if (showCoverViewer && coverBytes != null && onExportCover != null) {
+    val viewerFallbackCover = coverBytes ?: bridgeCoverBytes
+    if (showCoverViewer && viewerFallbackCover != null && onExportCover != null) {
         var original by remember(coverIdentity) { mutableStateOf<ByteArray?>(null) }
         LaunchedEffect(coverIdentity) {
             if (item is LibraryBookItem.Server) original = loadFullCover(item)
         }
-        val visibleCover = original ?: requireNotNull(coverBytes)
+        val visibleCover = original ?: viewerFallbackCover
         BookCoverViewerDialog(
             title = item.title,
             coverBytes = visibleCover,

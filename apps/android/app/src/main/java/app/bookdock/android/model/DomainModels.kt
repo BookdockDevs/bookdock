@@ -210,7 +210,9 @@ sealed interface LibraryBookItem {
     val hasConfirmedCover: Boolean
         get() = when (this) {
             is Device -> book.hasCover
-            is Server -> !book.coverKey.isNullOrBlank() || !book.coverUrl.isNullOrBlank()
+            is Server -> !book.coverKey.isNullOrBlank() ||
+                !book.coverUrl.isNullOrBlank() ||
+                !book.coverVersion.isNullOrBlank()
         }
 
     fun coverIdentity(accountScope: String?, tier: CoverTier = CoverTier.MEDIUM): String {

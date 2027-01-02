@@ -6,7 +6,7 @@ The Android development app imports and reads device EPUB and TXT books, opens a
 
 Install the workspace dependencies from the repository root with `pnpm install --frozen-lockfile`. In Android Studio, open `apps/android` with the Android 17 SDK installed. Use the Gradle wrapper and a supported JDK such as the one bundled with Android Studio. Keep the local SDK location in `local.properties`. The app currently compiles with SDK 37, targets SDK 36, and sets API 26 as the provisional minimum.
 
-From `apps/android`, run `gradlew.bat :app:assembleDebug :app:lintDebug` on Windows or `sh ./gradlew :app:assembleDebug :app:lintDebug` on Linux. Gradle builds the shared reader assets with Node. The debug APK is written under `app/build/outputs/apk/debug/`.
+From `apps/android`, run `gradlew.bat :app:assembleDebug` on Windows or `sh ./gradlew :app:assembleDebug` on Linux for routine local builds (add `:app:testDebugUnitTest` for logic, persistence, sync, or reader core changes). Reserve `:app:lintDebug` for manifest, permission, dependency/SDK, API-level, or resource/localization changes, and before pushing, merging, or cutting a release. Gradle builds the shared reader assets with Node. The debug APK is written under `app/build/outputs/apk/debug/`.
 
 ## Source entry points
 

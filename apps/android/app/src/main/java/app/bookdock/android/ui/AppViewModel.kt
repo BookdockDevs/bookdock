@@ -9279,6 +9279,60 @@ class AppViewModel(context: Context) {
         return null
     }
 
+    private fun coverDiskFile(accountScope: String?, key: String): File? = accountScope?.let { scope ->
+        File(File(coverDiskCacheRoot, scope), "${sha256Hex(key).take(24)}.bin")
+    }
+
+    private fun writeCoverDiskFile(diskFile: File, bytes: ByteArray) {
+        runCatching {
+            diskFile.parentFile?.mkdirs()
+            val tmp = File(diskFile.parentFile, "${diskFile.name}.tmp")
+            try {
+                tmp.writeBytes(bytes)
+                Files.move(tmp.toPath(), diskFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun readLowerTierCachedBytes(
+        item: LibraryBookItem,
+        accountScope: String?,
+        tier: CoverTier,
+    ): ByteArray? {
+        if (item !is LibraryBookItem.Server) return null
+        for (lower in tier.lowerTiers) {
+            val lowerKey = item.coverIdentity(accountScope, lower)
+            coverCache.get(lowerKey)?.let { return it }
+            val diskFile = coverDiskFile(accountScope, lowerKey)
+            if (diskFile != null && diskFile.exists() && diskFile.length() > 0L) {
+                val bytes = runCatching { diskFile.readBytes() }.getOrNull()
+                if (bytes != null && bytes.isNotEmpty()) {
+                    coverCache.put(lowerKey, bytes)
+                    return bytes
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Loads the highest-resolution already-cached lower-tier cover from memory or disk
+     * so large artwork surfaces can display cached covers immediately while upgrading.
+     */
+    suspend fun loadCachedCoverBridge(item: LibraryBookItem, tier: CoverTier = CoverTier.LARGE): ByteArray? {
+        if (item !is LibraryBookItem.Server || tier.lowerTiers.isEmpty()) return null
+        val accountScope = _state.value.connectedAccount?.scopeKey
+        val cacheKey = item.coverIdentity(accountScope, tier)
+        missingCovers.get(cacheKey)?.let { until ->
+            if (android.os.SystemClock.elapsedRealtime() < until) return null
+        }
+        return withContext(Dispatchers.IO) {
+            readLowerTierCachedBytes(item, accountScope, tier)
+        }
+    }
+
     suspend fun loadCoverBytes(item: LibraryBookItem, tier: CoverTier = CoverTier.MEDIUM): ByteArray? {
         val account = _state.value.connectedAccount
         val server = activeServer
@@ -9292,63 +9346,80 @@ class AppViewModel(context: Context) {
             missingCovers.get(cacheKey)?.let { until ->
                 if (android.os.SystemClock.elapsedRealtime() < until) return@withContext null
             }
+            var cacheUnderTargetTier = true
             val bytes = when (item) {
                 is LibraryBookItem.Device -> {
                     if (!item.book.hasCover) null
                     else vault.coverFile(item.book.id).takeIf { it.exists() && it.length() > 0L }?.readBytes()
                 }
                 is LibraryBookItem.Server -> {
-                    fun diskFileFor(key: String): File? = accountScope?.let { scope ->
-                        File(File(coverDiskCacheRoot, scope), "${sha256Hex(key).take(24)}.bin")
-                    }
-                    val diskFile = diskFileFor(cacheKey)
+                    val diskFile = coverDiskFile(accountScope, cacheKey)
                     val higherDiskFile = tier.higherTiers
                         .asSequence()
-                        .mapNotNull { diskFileFor(item.coverIdentity(accountScope, it)) }
+                        .mapNotNull { coverDiskFile(accountScope, item.coverIdentity(accountScope, it)) }
                         .firstOrNull { it.exists() && it.length() > 0L }
                     if (diskFile != null && diskFile.exists() && diskFile.length() > 0L) {
                         diskFile.readBytes()
                     } else if (higherDiskFile != null) {
                         higherDiskFile.readBytes()
                     } else {
-                        if (server == null || server.account != account || activeServer !== server) return@withContext null
-                        val deferred = coverInFlight.computeIfAbsent(cacheKey) {
-                            scope.async(Dispatchers.IO) {
-                                try {
-                                    val fetched = try {
-                                        server.fetchCoverBytes(item.book.id, item.book.coverUrl, tier)
-                                    } catch (e: ServerException.Api) {
-                                        if (e.httpStatus == 404 && server.account == account && activeServer === server) {
-                                            missingCovers.put(cacheKey, android.os.SystemClock.elapsedRealtime() + 60_000L)
+                        if (server == null || server.account != account || activeServer !== server) {
+                            cacheUnderTargetTier = false
+                            readLowerTierCachedBytes(item, accountScope, tier)
+                        } else {
+                            val deferred = coverInFlight.computeIfAbsent(cacheKey) {
+                                scope.async(Dispatchers.IO) {
+                                    try {
+                                        val fetched = try {
+                                            server.fetchCoverBytes(item.book.id, item.book.coverUrl, tier)
+                                        } catch (e: ServerException.Api) {
+                                            if (e.httpStatus == 404 && server.account == account && activeServer === server) {
+                                                missingCovers.put(cacheKey, android.os.SystemClock.elapsedRealtime() + 60_000L)
+                                            }
+                                            null
                                         }
-                                        null
-                                    }
-                                    if (server.account != account || activeServer !== server) return@async null
-                                    if (fetched != null && fetched.isNotEmpty() && diskFile != null &&
-                                        tier.acceptsServerWidth(bitmapWidth(fetched))
-                                    ) {
-                                        runCatching {
-                                            diskFile.parentFile?.mkdirs()
-                                            val tmp = File(diskFile.parentFile, "${diskFile.name}.tmp")
-                                            try {
-                                                tmp.writeBytes(fetched)
-                                                Files.move(tmp.toPath(), diskFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                                            } finally {
-                                                tmp.delete()
+                                        if (server.account != account || activeServer !== server) return@async null
+                                        if (fetched != null && fetched.isNotEmpty()) {
+                                            if (diskFile != null && tier.acceptsServerWidth(bitmapWidth(fetched))) {
+                                                writeCoverDiskFile(diskFile, fetched)
+                                            } else if (tier == CoverTier.LARGE) {
+                                                // Older servers or narrow source covers return <= 480px bytes.
+                                                // Keep LARGE disk key clean, but persist under MEDIUM so cold start
+                                                // and offline views still have a cached disk bridge.
+                                                val mediumKey = item.coverIdentity(accountScope, CoverTier.MEDIUM)
+                                                val mediumDiskFile = coverDiskFile(accountScope, mediumKey)
+                                                if (mediumDiskFile != null && (!mediumDiskFile.exists() || mediumDiskFile.length() == 0L)) {
+                                                    writeCoverDiskFile(mediumDiskFile, fetched)
+                                                }
                                             }
                                         }
+                                        fetched
+                                    } finally {
+                                        coverInFlight.remove(cacheKey)
                                     }
-                                    fetched
-                                } finally {
-                                    coverInFlight.remove(cacheKey)
+                                }
+                            }
+                            val fetched = deferred.await()
+                            if (fetched != null && fetched.isNotEmpty()) {
+                                fetched
+                            } else {
+                                val confirmedMissing = missingCovers.get(cacheKey)?.let { until ->
+                                    android.os.SystemClock.elapsedRealtime() < until
+                                } == true
+                                if (confirmedMissing) {
+                                    null
+                                } else {
+                                    // Preserve already-cached lower-tier artwork on transient network failures
+                                    // without caching it under the target tier key.
+                                    cacheUnderTargetTier = false
+                                    readLowerTierCachedBytes(item, accountScope, tier)
                                 }
                             }
                         }
-                        deferred.await()
                     }
                 }
             }
-            if (bytes != null && bytes.isNotEmpty()) {
+            if (cacheUnderTargetTier && bytes != null && bytes.isNotEmpty()) {
                 coverCache.put(cacheKey, bytes)
             }
             bytes

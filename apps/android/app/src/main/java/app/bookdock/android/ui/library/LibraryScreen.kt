@@ -216,6 +216,7 @@ fun LibraryScreen(
     gridState: LazyGridState = rememberLazyGridState(),
     peekCover: CoverPeek = { _, _ -> null },
     loadCover: CoverLoad,
+    loadCoverBridge: CoverLoad = { _, _ -> null },
     onImportUris: (List<Uri>) -> Unit,
     onUploadUris: (List<Uri>, String) -> Unit = { _, _ -> },
     onAnswerUpload: (Boolean) -> Unit = {},
@@ -748,6 +749,7 @@ fun LibraryScreen(
                                 filterChips = null,
                                 peekCover = peekCover,
                                 loadCover = loadCover,
+                                loadCoverBridge = loadCoverBridge,
                                 onOpenBook = { item ->
                                     onRecordLibrarySearch()
                                     onOpenBook(item)
