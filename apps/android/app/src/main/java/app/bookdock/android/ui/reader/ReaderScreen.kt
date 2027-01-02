@@ -299,6 +299,7 @@ fun ReaderScreen(
     onLoadMoreReaderDataSessions: () -> Unit = {},
     onAddReaderDataTime: suspend (app.bookdock.android.model.ArchiveTimeInput, String) -> Result<Unit> = { _, _ -> Result.success(Unit) },
     onUpdateReaderDataSession: suspend (ReadingSession, app.bookdock.android.model.ArchiveTimeInput) -> Result<Unit> = { _, _ -> Result.success(Unit) },
+    onLoadReaderChapters: (suspend () -> List<app.bookdock.android.model.ChapterProgressSource>)? = null,
     onDeleteReaderDataSession: suspend (String) -> Result<Unit> = { Result.success(Unit) },
     onUpdateReaderDataCompletion: suspend (app.bookdock.android.model.ReadingCompletion, Long) -> Result<Unit> = { _, _ -> Result.success(Unit) },
     onDeleteReaderDataCompletion: suspend (String) -> Result<Unit> = { Result.success(Unit) },
@@ -3557,6 +3558,7 @@ fun ReaderScreen(
                     endOfBookFinishAfterSave = false
                 },
             ),
+            loadChapters = onLoadReaderChapters,
             onDismiss = {
                 pendingManualTime = null
                 endOfBookFinishAfterSave = false
@@ -3651,6 +3653,7 @@ fun ReaderScreen(
         onLoadMoreReaderDataSessions = onLoadMoreReaderDataSessions,
         onAddReaderDataTime = onAddReaderDataTime,
         onUpdateReaderDataSession = onUpdateReaderDataSession,
+        onLoadReaderChapters = onLoadReaderChapters,
         onDeleteReaderDataSession = onDeleteReaderDataSession,
         onUpdateReaderDataCompletion = onUpdateReaderDataCompletion,
         onDeleteReaderDataCompletion = onDeleteReaderDataCompletion,
@@ -4086,6 +4089,7 @@ private fun ReaderToolOverlays(
     onLoadMoreReaderDataSessions: () -> Unit,
     onAddReaderDataTime: suspend (app.bookdock.android.model.ArchiveTimeInput, String) -> Result<Unit>,
     onUpdateReaderDataSession: suspend (ReadingSession, app.bookdock.android.model.ArchiveTimeInput) -> Result<Unit>,
+    onLoadReaderChapters: (suspend () -> List<app.bookdock.android.model.ChapterProgressSource>)?,
     onDeleteReaderDataSession: suspend (String) -> Result<Unit>,
     onUpdateReaderDataCompletion: suspend (app.bookdock.android.model.ReadingCompletion, Long) -> Result<Unit>,
     onDeleteReaderDataCompletion: suspend (String) -> Result<Unit>,
@@ -4121,6 +4125,7 @@ private fun ReaderToolOverlays(
             onLoadMoreSessions = onLoadMoreReaderDataSessions,
             onAddTime = onAddReaderDataTime,
             onUpdateSession = onUpdateReaderDataSession,
+            onLoadChapters = onLoadReaderChapters,
             onDeleteSession = onDeleteReaderDataSession,
             onUpdateCompletion = onUpdateReaderDataCompletion,
             onDeleteCompletion = onDeleteReaderDataCompletion,

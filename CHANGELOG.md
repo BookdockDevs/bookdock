@@ -7,6 +7,7 @@ All notable changes to Bookdock are documented here.
 ### Added
 
 - The external API now includes `readStatus`, `progress`, `lastReadAt`, and `pinnedAt` on `GET /api/v1/ext/books` and `GET /api/v1/ext/books/:versionId` (for private libraries), adds `readStatus` and `pinned` filters along with `author`, `lastReadAt`, and `progress` sorting, supports updating private `readStatus` and `pinned` on `PATCH /api/v1/ext/books/:versionId`, and adds `POST /api/v1/ext/books/batch` for batch organization under `ext:update-book`.
+- Manual reading records on Web, iOS, and Android now support selecting start and end chapters (in addition to percentage progress) for books with chapter offsets or word counts, converting selections into compatible progress ranges, supporting single-chapter logging, and remembering your preferred input mode and start-time toggle on the device.
 
 ### Changed
 
@@ -23,6 +24,7 @@ All notable changes to Bookdock are documented here.
 - The Web reader now prepares a book while you pause on its detail page or hover a card, and keeps that prepared opening reusable for 20 seconds.
 - Revalidating an already open Web reader now reads only book metadata and progress, instead of reloading the full publication state on focus or reconnect.
 - Moved the source library out of the Web book detail header into the metadata grid (clickable to open the shared library and refreshed when a library is renamed), and added it to the More Info section on iOS and Android. On wide screens, the Web book detail header keeps status, category, and tag chips on a single line with overflowing tags folded into `+n`.
+- Added a quick add-record button to the top bar of the Web reader's reading data panel, removed redundant document icons from Web AI chapter reference rows, and matched the Android reader data sheet's height and presentation to the contents and notes sheets.
 
 ### Fixed
 

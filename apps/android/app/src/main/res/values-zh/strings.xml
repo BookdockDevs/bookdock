@@ -815,6 +815,12 @@
     <string name="archive_time_progress_section">阅读进度</string>
     <string name="archive_time_progress_start">起始</string>
     <string name="archive_time_progress_end">结束</string>
+    <string name="archive_time_progress_mode_percent">进度</string>
+    <string name="archive_time_progress_mode_chapter">章节</string>
+    <string name="archive_time_start_chapter">起始章节</string>
+    <string name="archive_time_end_chapter">结束章节</string>
+    <string name="archive_time_select_chapter">请选择</string>
+    <string name="archive_time_clear_progress">清除</string>
     <string name="archive_manual_confirm_title">保存本次阅读</string>
     <string name="archive_manual_discard">放弃</string>
     <string name="archive_progress_missing_bound">请同时填写起始和结束进度。</string>

@@ -817,6 +817,12 @@
     <string name="archive_time_progress_section">Reading Progress</string>
     <string name="archive_time_progress_start">Start</string>
     <string name="archive_time_progress_end">End</string>
+    <string name="archive_time_progress_mode_percent">Progress</string>
+    <string name="archive_time_progress_mode_chapter">Chapter</string>
+    <string name="archive_time_start_chapter">Start Chapter</string>
+    <string name="archive_time_end_chapter">End Chapter</string>
+    <string name="archive_time_select_chapter">Select</string>
+    <string name="archive_time_clear_progress">Clear</string>
     <string name="archive_manual_confirm_title">Save Reading Session</string>
     <string name="archive_manual_discard">Discard</string>
     <string name="archive_progress_missing_bound">Please fill in both start and end progress.</string>

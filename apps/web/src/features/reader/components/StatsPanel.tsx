@@ -16,7 +16,10 @@ import { getAuthSessionRevision } from '@/stores/auth.store'
 
 import AddRecordDialog from './AddRecordDialog'
 
-interface StatsPanelProps { bookId: string }
+interface StatsPanelProps {
+  bookId: string
+  addRecordSignal?: number
+}
 
 interface SettledStatsSnapshot {
   scope: string
@@ -25,7 +28,7 @@ interface SettledStatsSnapshot {
   sessions: ReadingLedgerSession[]
 }
 
-export default function StatsPanel({ bookId }: StatsPanelProps) {
+export default function StatsPanel({ bookId, addRecordSignal = 0 }: StatsPanelProps) {
   const _ = useTranslation()
   const local = useLocalReader()
   const ledgerQuery = useReadingLedger(bookId)
@@ -37,6 +40,13 @@ export default function StatsPanel({ bookId }: StatsPanelProps) {
   const queryClient = useQueryClient()
 
   const [addOpen, setAddOpen] = useState(false)
+  const lastAddSignalRef = useRef(addRecordSignal)
+  useEffect(() => {
+    if (addRecordSignal > 0 && addRecordSignal !== lastAddSignalRef.current) {
+      lastAddSignalRef.current = addRecordSignal
+      setAddOpen(true)
+    }
+  }, [addRecordSignal])
   const [editingSession, setEditingSession] = useState<ReadingLedgerSession | null>(null)
   const [deletingSession, setDeletingSession] = useState<ReadingLedgerSession | null>(null)
   const [deletingBusy, setDeletingBusy] = useState(false)

@@ -1,11 +1,62 @@
 import SwiftUI
 
+@MainActor
+enum ArchiveChapterProgressCache {
+    private static var cache: [String: [ArchiveChapter]] = [:]
+
+    static func cached(for content: ReadingContent) -> [ArchiveChapter]? {
+        cache[content.bookKey]
+    }
+
+    static func store(_ chapters: [ArchiveChapter], for content: ReadingContent) {
+        cache[content.bookKey] = chapters
+    }
+
+    static func load(for content: ReadingContent, server: BookDockServer?) async -> [ArchiveChapter] {
+        if let existing = cache[content.bookKey] {
+            return existing
+        }
+        let loaded: [ArchiveChapter]
+        switch content {
+        case let .device(bookID, _):
+            loaded = await Task.detached(priority: .userInitiated) {
+                guard let book = try? DeviceLibrary.book(bookID) else { return [ArchiveChapter]() }
+                return (try? LocalPublicationReader.archiveChapters(for: book)) ?? []
+            }.value
+        case let .server(_, _, bookVersionID, _):
+            guard let server else { return [] }
+            loaded = (try? await server.archiveChapters(bookID: bookVersionID)) ?? []
+        }
+        if !Task.isCancelled {
+            cache[content.bookKey] = loaded
+        }
+        return loaded
+    }
+}
+
 struct ArchiveTimeFormSheet: View {
+    private enum ProgressInputMode: String, CaseIterable, Identifiable {
+        case percent
+        case chapter
+
+        var id: String { rawValue }
+    }
+
+    private enum ChapterPickerField: Identifiable {
+        case start
+        case end
+
+        var id: Int { self == .start ? 0 : 1 }
+    }
+
     private enum Mode {
-        case archiveCreate(server: BookDockServer?, content: ReadingContent, onSaved: () async -> Void)
+        case archiveCreate(server: BookDockServer?, content: ReadingContent, initialStartFraction: Double?, onSaved: () async -> Void)
         case archiveEdit(server: BookDockServer?, content: ReadingContent, editing: ReaderTime, onSaved: () async -> Void)
         case manualConfirm(session: ReaderTime, onSave: (ReaderTime) -> Void, onDiscard: () -> Void)
     }
+
+    private static let progressModeDefaultsKey = "bookdock.archive.manualProgressMode"
+    private static let recordStartTimeDefaultsKey = "bookdock.archive.manualRecordStartTime"
 
     private struct ManualBaseline {
         let dateStr: String
@@ -27,6 +78,11 @@ struct ArchiveTimeFormSheet: View {
     @State private var recordStartTime: Bool
     @State private var startPercentText: String
     @State private var endPercentText: String
+    @State private var progressInputMode: ProgressInputMode
+    @State private var chapterRanges: [ChapterProgressRange]?
+    @State private var startChapterIndex: Int?
+    @State private var endChapterIndex: Int?
+    @State private var activeChapterPicker: ChapterPickerField?
     @State private var markFinished = false
     @State private var conflictingIDs: [String] = []
     @State private var replaceOverlaps = false
@@ -36,8 +92,20 @@ struct ArchiveTimeFormSheet: View {
 
     private let presets = [15, 30, 60, 120]
 
-    init(model: AppModel, content: ReadingContent, editing: ReaderTime?, onSaved: @escaping () async -> Void) {
-        self.init(server: model.server, content: content, editing: editing, onSaved: onSaved)
+    init(
+        model: AppModel,
+        content: ReadingContent,
+        editing: ReaderTime?,
+        initialChapters: [ArchiveChapter]? = nil,
+        onSaved: @escaping () async -> Void
+    ) {
+        self.init(
+            server: model.server,
+            content: content,
+            editing: editing,
+            initialChapters: initialChapters,
+            onSaved: onSaved
+        )
     }
 
     init(
@@ -45,12 +113,13 @@ struct ArchiveTimeFormSheet: View {
         content: ReadingContent,
         editing: ReaderTime?,
         initialStartFraction: Double? = nil,
+        initialChapters: [ArchiveChapter]? = nil,
         onSaved: @escaping () async -> Void
     ) {
         if let editing {
             self.mode = .archiveEdit(server: server, content: content, editing: editing, onSaved: onSaved)
         } else {
-            self.mode = .archiveCreate(server: server, content: content, onSaved: onSaved)
+            self.mode = .archiveCreate(server: server, content: content, initialStartFraction: initialStartFraction, onSaved: onSaved)
         }
         self.manualBaseline = nil
 
@@ -66,7 +135,14 @@ struct ArchiveTimeFormSheet: View {
         let totalMins = editing.map { max(1, Int((Double($0.durationSeconds) / 60.0).rounded())) } ?? 30
         let initialHours = min(24, totalMins / 60)
         let initialMinutes = initialHours == 24 ? 0 : totalMins % 60
-        let hasStart = editing?.startedAt != nil
+        let hasStart: Bool = if let editing {
+            editing.startedAt != nil
+        } else {
+            UserDefaults.standard.bool(forKey: Self.recordStartTimeDefaultsKey)
+        }
+        let seedChapters = initialChapters ?? ArchiveChapterProgressCache.cached(for: content)
+        let savedModeRaw = UserDefaults.standard.string(forKey: Self.progressModeDefaultsKey)
+        let initialMode: ProgressInputMode = (editing == nil && savedModeRaw == ProgressInputMode.chapter.rawValue) ? .chapter : .percent
 
         _dateValue = State(initialValue: initialDate)
         _hours = State(initialValue: initialHours)
@@ -74,6 +150,8 @@ struct ArchiveTimeFormSheet: View {
         _recordStartTime = State(initialValue: hasStart)
         _startPercentText = State(initialValue: Self.formatPercent(editing?.startFraction ?? initialStartFraction))
         _endPercentText = State(initialValue: Self.formatPercent(editing?.endFraction))
+        _progressInputMode = State(initialValue: initialMode)
+        _chapterRanges = State(initialValue: seedChapters.flatMap(ChapterProgressRange.build(from:)))
     }
 
     init(manualSession: ReaderTime, onSave: @escaping (ReaderTime) -> Void, onDiscard: @escaping () -> Void) {
@@ -108,6 +186,8 @@ struct ArchiveTimeFormSheet: View {
         _recordStartTime = State(initialValue: hasStart)
         _startPercentText = State(initialValue: initialStartPct)
         _endPercentText = State(initialValue: initialEndPct)
+        _progressInputMode = State(initialValue: .percent)
+        _chapterRanges = State(initialValue: nil)
     }
 
     private var totalSeconds: Int {
@@ -126,6 +206,31 @@ struct ArchiveTimeFormSheet: View {
     private var isArchiveCreate: Bool {
         if case .archiveCreate = mode { return true }
         return false
+    }
+
+    private var canUseChapterMode: Bool {
+        guard let chapterRanges else { return false }
+        return !chapterRanges.isEmpty
+    }
+
+    private var effectiveProgressMode: ProgressInputMode {
+        canUseChapterMode ? progressInputMode : .percent
+    }
+
+    private var chapterLoadContext: (server: BookDockServer?, content: ReadingContent)? {
+        switch mode {
+        case let .archiveCreate(server, content, _, _), let .archiveEdit(server, content, _, _):
+            return (server, content)
+        case .manualConfirm:
+            return nil
+        }
+    }
+
+    private var initialCreateStartFraction: Double? {
+        if case let .archiveCreate(_, _, initialStartFraction, _) = mode {
+            return initialStartFraction
+        }
+        return nil
     }
 
     private var isUntouchedManual: Bool {
@@ -211,54 +316,138 @@ struct ArchiveTimeFormSheet: View {
                     }
                 }
 
-                Section(bookDockText("阅读进度")) {
-                    HStack(spacing: 12) {
-                        HStack(spacing: 8) {
-                            Text(bookDockText("起始"))
-                                .font(.body)
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 4)
-                            HStack(spacing: 3) {
-                                TextField("—", text: $startPercentText)
-                                    .keyboardType(.decimalPad)
-                                    .multilineTextAlignment(.trailing)
-                                    .monospacedDigit()
-                                    .frame(width: 40)
-                                Text("%")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize()
+                Section {
+                    if effectiveProgressMode == .percent {
+                        HStack(spacing: 12) {
+                            HStack(spacing: 8) {
+                                Text(bookDockText("起始"))
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 4)
+                                HStack(spacing: 3) {
+                                    TextField("—", text: $startPercentText)
+                                        .keyboardType(.decimalPad)
+                                        .multilineTextAlignment(.trailing)
+                                        .monospacedDigit()
+                                        .frame(width: 40)
+                                    Text("%")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize()
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
+
+                            HStack(spacing: 8) {
+                                Text(bookDockText("结束"))
+                                    .font(.body)
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 4)
+                                HStack(spacing: 3) {
+                                    TextField("—", text: $endPercentText)
+                                        .keyboardType(.decimalPad)
+                                        .multilineTextAlignment(.trailing)
+                                        .monospacedDigit()
+                                        .frame(width: 40)
+                                    Text("%")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize()
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color(.tertiarySystemFill), in: Capsule())
+                            }
+                        }
+                    } else {
+                        let startTitle = startChapterIndex.flatMap { idx in
+                            chapterRanges.flatMap { $0.indices.contains(idx) ? $0[idx].title : nil }
+                        }
+                        let endTitle = endChapterIndex.flatMap { idx in
+                            chapterRanges.flatMap { $0.indices.contains(idx) ? $0[idx].title : nil }
                         }
 
-                        HStack(spacing: 8) {
-                            Text(bookDockText("结束"))
-                                .font(.body)
-                                .foregroundStyle(.primary)
-                            Spacer(minLength: 4)
-                            HStack(spacing: 3) {
-                                TextField("—", text: $endPercentText)
-                                    .keyboardType(.decimalPad)
-                                    .multilineTextAlignment(.trailing)
-                                    .monospacedDigit()
-                                    .frame(width: 40)
-                                Text("%")
+                        Button {
+                            activeChapterPicker = .start
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(bookDockText("起始章节"))
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Text(startTitle ?? bookDockText("请选择"))
                                     .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize()
+                                    .foregroundStyle(startTitle == nil ? .tertiary : .secondary)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            activeChapterPicker = .end
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(bookDockText("结束章节"))
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Text(endTitle ?? bookDockText("请选择"))
+                                    .font(.subheadline)
+                                    .foregroundStyle(endTitle == nil ? .tertiary : .secondary)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if let startPct = Double(startPercentText.trimmingCharacters(in: .whitespacesAndNewlines)),
+                           let endPct = Double(endPercentText.trimmingCharacters(in: .whitespacesAndNewlines)),
+                           endPct >= startPct {
+                            HStack {
+                                Text(Self.formatProgressPreviewSummary(startPct: startPct, endPct: endPct))
+                                    .font(.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button(bookDockText("清除")) {
+                                    startChapterIndex = nil
+                                    endChapterIndex = nil
+                                    startPercentText = ""
+                                    endPercentText = ""
+                                    clearConflicts()
+                                }
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
 
                     if isArchiveCreate {
                         Toggle(bookDockText("同时标记为已读完"), isOn: $markFinished)
                             .tint(nil as Color?)
+                    }
+                } header: {
+                    HStack {
+                        Text(bookDockText("阅读进度"))
+                        Spacer()
+                        if canUseChapterMode {
+                            Picker("", selection: $progressInputMode) {
+                                Text(bookDockText("进度")).tag(ProgressInputMode.percent)
+                                Text(bookDockText("章节")).tag(ProgressInputMode.chapter)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(width: 112)
+                            .textCase(nil)
+                        }
                     }
                 }
 
@@ -284,9 +473,41 @@ struct ArchiveTimeFormSheet: View {
             .onChange(of: dateValue) { _, _ in clearConflicts() }
             .onChange(of: hours) { _, _ in clearConflicts() }
             .onChange(of: minutes) { _, _ in clearConflicts() }
-            .onChange(of: recordStartTime) { _, _ in clearConflicts() }
-            .onChange(of: startPercentText) { _, _ in clearConflicts() }
-            .onChange(of: endPercentText) { _, _ in clearConflicts() }
+            .onChange(of: recordStartTime) { _, newValue in
+                if isArchiveCreate {
+                    UserDefaults.standard.set(newValue, forKey: Self.recordStartTimeDefaultsKey)
+                }
+                clearConflicts()
+            }
+            .onChange(of: progressInputMode) { _, newMode in
+                if isArchiveCreate {
+                    UserDefaults.standard.set(newMode.rawValue, forKey: Self.progressModeDefaultsKey)
+                }
+            }
+            .onChange(of: startPercentText) { _, _ in
+                if effectiveProgressMode == .percent {
+                    startChapterIndex = nil
+                    endChapterIndex = nil
+                }
+                clearConflicts()
+            }
+            .onChange(of: endPercentText) { _, _ in
+                if effectiveProgressMode == .percent {
+                    startChapterIndex = nil
+                    endChapterIndex = nil
+                }
+                clearConflicts()
+            }
+            .task {
+                guard chapterRanges == nil, let ctx = chapterLoadContext else { return }
+                let loaded = await ArchiveChapterProgressCache.load(for: ctx.content, server: ctx.server)
+                chapterRanges = ChapterProgressRange.build(from: loaded)
+            }
+            .sheet(item: $activeChapterPicker) { field in
+                if let ranges = chapterRanges {
+                    chapterPickerSheet(field: field, ranges: ranges)
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(isManualConfirm ? bookDockText("放弃") : bookDockText("取消"), role: isManualConfirm ? .destructive : nil) {
@@ -394,7 +615,7 @@ struct ArchiveTimeFormSheet: View {
                 }
             }
 
-        case let .archiveCreate(server, content, onSaved):
+        case let .archiveCreate(server, content, _, onSaved):
             let replaceIDs = replaceOverlaps ? conflictingIDs : []
             let input = ArchiveTimeInput(
                 date: dateStr,
@@ -404,12 +625,16 @@ struct ArchiveTimeFormSheet: View {
                 replaceSessionIDs: replaceIDs,
                 startFraction: parsedProgress.start,
                 endFraction: parsedProgress.end,
+                startChapterIndex: parsedProgress.start != nil ? startChapterIndex : nil,
+                endChapterIndex: parsedProgress.end != nil ? endChapterIndex : nil,
                 finished: markFinished
             )
             do {
                 let startKey = parsedProgress.start.map { String(format: "%.6f", $0) } ?? "nil"
                 let endKey = parsedProgress.end.map { String(format: "%.6f", $0) } ?? "nil"
-                let fingerprint = "\(dateStr)|\(totalSeconds)|\(startedAtMs.map(String.init) ?? "nil")|\(startKey)|\(endKey)|\(markFinished)|\(replaceIDs.joined(separator: ","))"
+                let startChKey = (parsedProgress.start != nil ? startChapterIndex : nil).map(String.init) ?? "nil"
+                let endChKey = (parsedProgress.end != nil ? endChapterIndex : nil).map(String.init) ?? "nil"
+                let fingerprint = "\(dateStr)|\(totalSeconds)|\(startedAtMs.map(String.init) ?? "nil")|\(startKey)|\(endKey)|\(startChKey)|\(endChKey)|\(markFinished)|\(replaceIDs.joined(separator: ","))"
                 let requestID: String
                 if let existing = submission, existing.fingerprint == fingerprint {
                     requestID = existing.requestID
@@ -435,6 +660,98 @@ struct ArchiveTimeFormSheet: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func chapterPickerSheet(field: ChapterPickerField, ranges: [ChapterProgressRange]) -> some View {
+        let scrollTarget: Int? = {
+            switch field {
+            case .start:
+                if let startChapterIndex { return startChapterIndex }
+                if let pct = Double(startPercentText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    return ChapterProgressRange.chapterIndex(at: pct, in: ranges)
+                }
+                if let initial = initialCreateStartFraction {
+                    return ChapterProgressRange.chapterIndex(at: initial * 100.0, in: ranges)
+                }
+                return nil
+            case .end:
+                if let endChapterIndex { return endChapterIndex }
+                if let startChapterIndex { return startChapterIndex }
+                if let pct = Double(endPercentText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    return ChapterProgressRange.chapterIndex(at: pct, in: ranges)
+                }
+                return nil
+            }
+        }()
+        let entries = ranges.map { range in
+            let pct = field == .start ? range.startPct : range.endPct
+            return ChapterPickerEntry(
+                index: range.index,
+                title: range.title,
+                depth: range.depth,
+                trailingLabel: "\(Int(pct.rounded()))%"
+            )
+        }
+        let selected: Set<Int> = {
+            let idx = field == .start ? startChapterIndex : endChapterIndex
+            return idx.map { [$0] } ?? []
+        }()
+
+        NavigationStack {
+            ChapterPickerList(
+                entries: entries,
+                selectedIndices: selected,
+                mode: .single,
+                isDisabled: { idx in
+                    field == .end && startChapterIndex != nil && idx < startChapterIndex!
+                },
+                scrollToIndex: scrollTarget
+            ) { picked in
+                let nextStart: Int = switch field {
+                case .start: picked
+                case .end:
+                    if let cur = startChapterIndex, cur <= picked { cur } else { picked }
+                }
+                let nextEnd: Int = switch field {
+                case .end: picked
+                case .start:
+                    if let cur = endChapterIndex, cur >= picked { cur } else { picked }
+                }
+                if ranges.indices.contains(nextStart), ranges.indices.contains(nextEnd) {
+                    let startRange = ranges[nextStart]
+                    let endRange = ranges[nextEnd]
+                    startChapterIndex = nextStart
+                    endChapterIndex = nextEnd
+                    startPercentText = Self.formatPercent(startRange.startPct / 100.0)
+                    endPercentText = Self.formatPercent(endRange.endPct / 100.0)
+                    clearConflicts()
+                }
+                activeChapterPicker = nil
+            }
+            .navigationTitle(field == .start ? bookDockText("起始章节") : bookDockText("结束章节"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(bookDockText("关闭")) { activeChapterPicker = nil }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private static func formatProgressPreviewSummary(startPct: Double, endPct: Double) -> String {
+        let rawDelta = max(0.0, endPct - startPct)
+        let useTwoDecimals = rawDelta > 0.0 && rawDelta < 1.0
+        let scale = useTwoDecimals ? 100.0 : 10.0
+        let roundedStart = (startPct * scale).rounded() / scale
+        let roundedEnd = (endPct * scale).rounded() / scale
+        let displayDelta = max(0.0, roundedEnd - roundedStart)
+        if useTwoDecimals {
+            return String(format: "%.2f%% → %.2f%% (+%.2f%%)", roundedStart, roundedEnd, displayDelta)
+        }
+        return String(format: "%.1f%% → %.1f%% (+%.1f%%)", roundedStart, roundedEnd, displayDelta)
     }
 
     private struct ProgressValidationError: Error {

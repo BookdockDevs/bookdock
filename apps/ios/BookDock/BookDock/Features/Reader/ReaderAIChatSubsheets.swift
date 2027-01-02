@@ -117,83 +117,34 @@ struct ReaderAIChapterPickerSheet: View {
     let currentChapterIndex: Int?
     let showsFutureWarning: Bool
     @Environment(\.dismiss) private var dismiss
-    @State private var collapsedParents: Set<Int> = []
 
     private var hasFutureSelection: Bool {
         guard showsFutureWarning, let currentChapterIndex else { return false }
         return selectedIndices.contains { $0 > currentChapterIndex }
     }
 
-    private func hasChildren(at index: Int) -> Bool {
-        guard index + 1 < chapters.count else { return false }
-        return chapters[index + 1].depth > chapters[index].depth
-    }
-
-    private func isHidden(at index: Int) -> Bool {
-        guard chapters[index].depth > 0 else { return false }
-        var depth = chapters[index].depth
-        for candidate in stride(from: index - 1, through: 0, by: -1) {
-            if chapters[candidate].depth < depth {
-                if collapsedParents.contains(candidate) { return true }
-                depth = chapters[candidate].depth
-                if depth == 0 { break }
-            }
+    private var pickerEntries: [ChapterPickerEntry] {
+        chapters.enumerated().map { index, chapter in
+            ChapterPickerEntry(index: index, title: chapter.title, depth: chapter.depth)
         }
-        return false
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                List {
-                    ForEach(Array(chapters.enumerated()), id: \.offset) { index, chapter in
-                        if !isHidden(at: index) {
-                            let selected = selectedIndices.contains(index)
-                            HStack(spacing: 8) {
-                                if hasChildren(at: index) {
-                                    Button {
-                                        if collapsedParents.contains(index) { collapsedParents.remove(index) }
-                                        else { collapsedParents.insert(index) }
-                                    } label: {
-                                        Image(systemName: collapsedParents.contains(index) ? "chevron.right" : "chevron.down")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 24, height: 24)
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                } else {
-                                    Spacer().frame(width: 24)
-                                }
-
-                                Button {
-                                    if selected {
-                                        selectedIndices.removeAll { $0 == index }
-                                    } else {
-                                        selectedIndices.append(index)
-                                        selectedIndices.sort()
-                                    }
-                                } label: {
-                                    HStack {
-                                        Text(chapter.title)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        if selected {
-                                            Image(systemName: "checkmark")
-                                                .foregroundStyle(Color.primary)
-                                        }
-                                    }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.leading, CGFloat(min(chapter.depth, 4)) * 14)
-                        }
+                ChapterPickerList(
+                    entries: pickerEntries,
+                    selectedIndices: Set(selectedIndices),
+                    mode: .multiple,
+                    scrollToIndex: currentChapterIndex
+                ) { index in
+                    if selectedIndices.contains(index) {
+                        selectedIndices.removeAll { $0 == index }
+                    } else {
+                        selectedIndices.append(index)
+                        selectedIndices.sort()
                     }
                 }
-                .listStyle(.plain)
 
                 if hasFutureSelection {
                     Text(bookDockText("已选择当前阅读位置之后的章节"))

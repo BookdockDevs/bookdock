@@ -111,6 +111,7 @@ internal fun BookArchiveScreen(
     onReloadDetail: () -> Unit,
     onAddTime: suspend (input: ArchiveTimeInput, requestId: String) -> Result<Unit>,
     onUpdateSession: suspend (session: ReadingSession, input: ArchiveTimeInput) -> Result<Unit>,
+    onLoadChapters: (suspend () -> List<app.bookdock.android.model.ChapterProgressSource>)? = null,
     onDeleteSession: suspend (sessionId: String) -> Result<Unit>,
     onAddCompletion: suspend (completedAtMs: Long) -> Result<Unit>,
     onUpdateCompletion: suspend (completion: ReadingCompletion, completedAtMs: Long) -> Result<Unit>,
@@ -465,6 +466,7 @@ internal fun BookArchiveScreen(
         }
         ArchiveTimeFormSheet(
             mode = mode,
+            loadChapters = onLoadChapters,
             onDismiss = {
                 showAddTime = false
                 editingSession = null

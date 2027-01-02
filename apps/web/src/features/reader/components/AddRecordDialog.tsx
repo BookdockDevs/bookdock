@@ -16,8 +16,11 @@ import type { MenuAnchor } from '@/lib/menu-anchor'
 import { cn } from '@/lib/utils'
 import { isDeviceBook } from '@/features/reading-data/book-source'
 
+import { useBookChapters } from '../hooks/useBookChapters'
 import { markEscConsumed } from '../lib/esc-consumed'
 import { sessionDurationMs, type ManualSession } from '../lib/manual-timer-store'
+import { buildChapterProgressRanges, chapterAtPercent } from '../lib/progress-model'
+import ChapterPickerList from './ChapterPickerList'
 
 interface AddRecordDialogProps {
   bookId: string
@@ -31,6 +34,53 @@ interface AddRecordDialogProps {
 }
 
 const DURATION_PRESETS = [15, 30, 60, 120]
+const MANUAL_PROGRESS_MODE_KEY = 'bd-manual-progress-mode'
+const MANUAL_RECORD_START_TIME_KEY = 'bd-manual-record-start-time'
+
+function readPreferredProgressMode(): 'percent' | 'chapter' {
+  try {
+    return window.localStorage.getItem(MANUAL_PROGRESS_MODE_KEY) === 'chapter' ? 'chapter' : 'percent'
+  } catch {
+    return 'percent'
+  }
+}
+
+function writePreferredProgressMode(mode: 'percent' | 'chapter') {
+  try {
+    window.localStorage.setItem(MANUAL_PROGRESS_MODE_KEY, mode)
+  } catch {
+    // Private browsing can disable localStorage.
+  }
+}
+
+function readPreferredRecordStartTime(): boolean {
+  try {
+    return window.localStorage.getItem(MANUAL_RECORD_START_TIME_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+
+function writePreferredRecordStartTime(enabled: boolean) {
+  try {
+    window.localStorage.setItem(MANUAL_RECORD_START_TIME_KEY, enabled ? '1' : '0')
+  } catch {
+    // Private browsing can disable localStorage.
+  }
+}
+
+function formatPreviewRange(start: number, end: number): { start: string; end: string; delta: string } {
+  const delta = Math.max(0, end - start)
+  const decimals = delta > 0 && delta < 1 ? 2 : 1
+  const s = Number(start.toFixed(decimals))
+  const e = Number(end.toFixed(decimals))
+  const d = Math.max(0, Number((e - s).toFixed(decimals)))
+  return {
+    start: s.toFixed(decimals),
+    end: e.toFixed(decimals),
+    delta: d.toFixed(decimals),
+  }
+}
 
 function currentHourMinute(): string {
   const now = new Date()
@@ -66,7 +116,13 @@ export default function AddRecordDialog({
       : ''
     : String(Number((progressBounds.end * 100).toFixed(4)))
   const progressEditable = !progressBounds || (progressBounds.scale !== null && progressBounds.scale > 0)
+  const hasCustomScale = progressBounds?.scale != null && Math.abs(progressBounds.scale - 1) > 1e-6
   const maxProgress = progressBounds?.scale == null ? 100 : progressBounds.scale * 100
+
+  const chaptersQuery = useBookChapters(bookId, progressEditable && !hasCustomScale)
+  const chapters = useMemo(() => (Array.isArray(chaptersQuery.data?.data) ? chaptersQuery.data.data : []), [chaptersQuery.data])
+  const chapterRanges = useMemo(() => buildChapterProgressRanges(chapters), [chapters])
+  const canUseChapterMode = progressEditable && !hasCustomScale && chapterRanges !== null && chapterRanges.length > 0
 
   const editingDisplayMinutes = editingSession ? Math.max(1, Math.round(editingSession.durationSeconds / 60)) : 0
   const [date, setDate] = useState(() => manualSession?.date ?? editingSession?.date ?? localDateString())
@@ -106,11 +162,21 @@ export default function AddRecordDialog({
       }
       return ''
     }
-    return currentHourMinute()
+    return readPreferredRecordStartTime() ? currentHourMinute() : ''
   })
   const [startPct, setStartPct] = useState(initialStartPct)
   const [finished, setFinished] = useState(() => initialFinished ?? false)
   const [endPct, setEndPct] = useState(initialEndPct)
+  const [progressMode, setProgressMode] = useState<'percent' | 'chapter'>(() =>
+    isEditing || manualSession ? 'percent' : readPreferredProgressMode(),
+  )
+  const [startChapterIdx, setStartChapterIdx] = useState<number | null>(null)
+  const [endChapterIdx, setEndChapterIdx] = useState<number | null>(null)
+  const [chapterPickerField, setChapterPickerField] = useState<'start' | 'end' | null>(null)
+  const [chapterPickerAnchor, setChapterPickerAnchor] = useState<MenuAnchor | null>(null)
+  const startChapterTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const endChapterTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const chapterMenuRef = useRef<HTMLDivElement | null>(null)
   const submission = useRef<{ fingerprint: string; requestId: string } | null>(null)
   const [conflicts, setConflicts] = useState<string[]>([])
   const [replaceConflicts, setReplaceConflicts] = useState(false)
@@ -138,6 +204,7 @@ export default function AddRecordDialog({
     }
     const el = dateTriggerRef.current
     if (!el) return
+    setChapterPickerField(null)
     setDatePickerAnchor({ kind: 'element', el, placement: 'below', align: 'start' })
     const current = new Date(date)
     if (!Number.isNaN(current.getFullYear())) {
@@ -145,6 +212,52 @@ export default function AddRecordDialog({
       setCalMonth(current.getMonth())
     }
     setDatePickerOpen(true)
+  }
+
+  function formatChapterPct(pct: number): string {
+    return String(Number(pct.toFixed(4)))
+  }
+
+  function toggleChapterPicker(field: 'start' | 'end') {
+    if (chapterPickerField === field) {
+      setChapterPickerField(null)
+      return
+    }
+    const el = field === 'start' ? startChapterTriggerRef.current : endChapterTriggerRef.current
+    if (!el) return
+    setDatePickerOpen(false)
+    setChapterPickerAnchor({ kind: 'element', el, placement: 'below', align: field === 'start' ? 'start' : 'end' })
+    setChapterPickerField(field)
+  }
+
+  function handleSelectChapter(field: 'start' | 'end', index: number) {
+    if (!chapterRanges) return
+    const nextStart = field === 'start'
+      ? index
+      : startChapterIdx === null || startChapterIdx > index
+        ? index
+        : startChapterIdx
+    const nextEnd = field === 'end'
+      ? index
+      : endChapterIdx === null || endChapterIdx < index
+        ? index
+        : endChapterIdx
+    const startRange = chapterRanges[nextStart]
+    const endRange = chapterRanges[nextEnd]
+    if (!startRange || !endRange) return
+    setStartChapterIdx(nextStart)
+    setEndChapterIdx(nextEnd)
+    setStartPct(formatChapterPct(startRange.startPct))
+    setEndPct(formatChapterPct(endRange.endPct))
+    setChapterPickerField(null)
+  }
+
+  function handleClearChapterProgress() {
+    setStartChapterIdx(null)
+    setEndChapterIdx(null)
+    setStartPct('')
+    setEndPct('')
+    setChapterPickerField(null)
   }
 
   const handleClose = () => {
@@ -270,6 +383,17 @@ export default function AddRecordDialog({
       return
     }
 
+    const effectiveStartChapterIndex = startChapterIdx !== null && hasStartPct
+      ? startChapterIdx
+      : !progressChanged && manualSession?.startChapterIndex != null && manualSession.startChapterIndex >= 0
+        ? manualSession.startChapterIndex
+        : undefined
+    const effectiveEndChapterIndex = endChapterIdx !== null && hasEndPct
+      ? endChapterIdx
+      : !progressChanged && manualSession?.lastChapterIndex != null && manualSession.lastChapterIndex >= 0
+        ? manualSession.lastChapterIndex
+        : undefined
+
     const body: ReadingRecordCreateReq = {
       bookId, date, durationSeconds: savedDuration, startedAt, ...(endedAt === undefined ? {} : { endedAt }),
       source: manualSession && startedAt !== null ? 'manual' : 'retroactive', continuous: !preserveManualTime && startedAt !== null, finished,
@@ -283,8 +407,8 @@ export default function AddRecordDialog({
       ...(manualSession?.wordCount ? { wordCount: manualSession.wordCount } : {}),
       ...(manualSession?.startCfi ? { startCfi: manualSession.startCfi } : {}),
       ...(manualSession?.lastCfi ? { endCfi: manualSession.lastCfi } : {}),
-      ...(manualSession?.startChapterIndex != null && manualSession.startChapterIndex >= 0 ? { startChapterIndex: manualSession.startChapterIndex } : {}),
-      ...(manualSession?.lastChapterIndex != null && manualSession.lastChapterIndex >= 0 ? { endChapterIndex: manualSession.lastChapterIndex } : {}),
+      ...(effectiveStartChapterIndex !== undefined ? { startChapterIndex: effectiveStartChapterIndex } : {}),
+      ...(effectiveEndChapterIndex !== undefined ? { endChapterIndex: effectiveEndChapterIndex } : {}),
       ...(hasStartPct ? { startFraction: start / 100, endFraction: end / 100 } : {}),
       ...(replaceConflicts ? { replaceSessionIds: conflicts } : {}),
     }
@@ -343,6 +467,28 @@ export default function AddRecordDialog({
 
   const isPending = addRecord.isPending || addCompletion.isPending || updateSession.isPending
   const canSaveCompletionOnly = !isEditing && !manualSession && finished && durationSeconds <= 0 && startPct === '' && endPct === ''
+  const effectiveProgressMode = canUseChapterMode ? progressMode : 'percent'
+  const selectedStartChapter = startChapterIdx !== null ? chapters[startChapterIdx] ?? null : null
+  const selectedEndChapter = endChapterIdx !== null ? chapters[endChapterIdx] ?? null : null
+  const chapterPickerScrollIndex = useMemo(() => {
+    if (!chapterPickerField || !chapterRanges) return null
+    if (chapterPickerField === 'start') {
+      if (startChapterIdx !== null) return startChapterIdx
+      if (startPct !== '' && Number.isFinite(Number(startPct))) {
+        return chapterAtPercent(chapterRanges, Number(startPct))?.index ?? null
+      }
+      if (initialStartFraction != null) {
+        return chapterAtPercent(chapterRanges, initialStartFraction * 100)?.index ?? null
+      }
+      return null
+    }
+    if (endChapterIdx !== null) return endChapterIdx
+    if (startChapterIdx !== null) return startChapterIdx
+    if (endPct !== '' && Number.isFinite(Number(endPct))) {
+      return chapterAtPercent(chapterRanges, Number(endPct))?.index ?? null
+    }
+    return null
+  }, [chapterPickerField, chapterRanges, endChapterIdx, endPct, initialStartFraction, startChapterIdx, startPct])
 
   return (
     <Modal
@@ -601,7 +747,10 @@ export default function AddRecordDialog({
                   <button
                     type="button"
                     title={_('readingData.clearTime')}
-                    onClick={() => setStartTime('')}
+                    onClick={() => {
+                      setStartTime('')
+                      if (!isEditing && !manualSession) writePreferredRecordStartTime(false)
+                    }}
                     className="flex h-7 w-7 items-center justify-center rounded-lg text-stone-400 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400 cursor-pointer"
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -613,7 +762,10 @@ export default function AddRecordDialog({
               ) : (
                 <button
                   type="button"
-                  onClick={() => setStartTime(currentHourMinute())}
+                  onClick={() => {
+                    setStartTime(currentHourMinute())
+                    if (!isEditing && !manualSession) writePreferredRecordStartTime(true)
+                  }}
                   className={cn(
                     'flex h-8 items-center gap-1.5 rounded-xl border border-dashed px-3 text-xs transition-colors cursor-pointer',
                     isReader
@@ -703,72 +855,253 @@ export default function AddRecordDialog({
 
           {/* Card 2: 阅读进度流式卡片 (Progress Flow Card) */}
           <div className={cardCls}>
-            <div className="mb-2.5 flex items-center justify-between">
-              <span className={cn('text-xs font-medium', subTextCls)}>
-                {_('readingData.progressOptional')}
-              </span>
-              {startPct !== '' && endPct !== '' && Number(endPct) >= Number(startPct) && (
-                <span
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className={cn('text-xs font-medium', subTextCls)}>
+                  {_('readingData.progressOptional')}
+                </span>
+                {startPct !== '' && endPct !== '' && Number(endPct) >= Number(startPct) && (
+                  <span
+                    className={cn(
+                      'rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold',
+                      isReader
+                        ? 'bg-[var(--bd-read-accent)]/20 text-[var(--bd-read-text)]'
+                        : 'bg-stone-200/80 text-stone-700 dark:bg-stone-800 dark:text-stone-300',
+                    )}
+                  >
+                    +{formatPreviewRange(Number(startPct), Number(endPct)).delta}%
+                  </span>
+                )}
+              </div>
+
+              {canUseChapterMode && (
+                <div
+                  role="group"
+                  aria-label={_('readingData.progressOptional')}
                   className={cn(
-                    'rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold',
+                    'inline-flex rounded-lg border p-0.5 text-[11px] font-medium',
                     isReader
-                      ? 'bg-[var(--bd-read-accent)]/20 text-[var(--bd-read-text)]'
-                      : 'bg-stone-200/80 text-stone-700 dark:bg-stone-800 dark:text-stone-300',
+                      ? 'border-[var(--bd-read-accent)]/80 bg-transparent'
+                      : 'border-stone-200/80 bg-stone-100/80 dark:border-stone-700/80 dark:bg-stone-800/80',
                   )}
                 >
-                  +{(Number(endPct) - Number(startPct)).toFixed(1)}%
-                </span>
+                  {(['percent', 'chapter'] as const).map((mode) => {
+                    const active = effectiveProgressMode === mode
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          setChapterPickerField(null)
+                          setProgressMode(mode)
+                          if (!isEditing && !manualSession) writePreferredProgressMode(mode)
+                        }}
+                        className={cn(
+                          'rounded-md px-2 py-0.5 transition-colors cursor-pointer',
+                          active
+                            ? isReader
+                              ? 'bg-[var(--bd-read-text)] text-[var(--bd-read-bg)] font-semibold'
+                              : 'bg-white text-stone-900 font-semibold shadow-2xs dark:bg-stone-700 dark:text-stone-100'
+                            : isReader
+                              ? 'text-[var(--bd-read-sub)] hover:text-[var(--bd-read-text)]'
+                              : 'text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200',
+                        )}
+                      >
+                        {mode === 'percent' ? _('readingData.progressModePercent') : _('readingData.progressModeChapter')}
+                      </button>
+                    )
+                  })}
+                </div>
               )}
             </div>
 
-            <div className="flex items-center gap-2">
-              {/* 起始进度: 单独显示 % 单位，placeholder 不含重复百分号 */}
-              <div className="relative min-w-0 flex-1">
-                <input
-                  id="addRecordStartPct"
-                  aria-label={_('reader.sessionStartPercent')}
-                  type="number"
-                  min={0}
-                  max={maxProgress}
-                  disabled={!progressEditable}
-                  step="any"
-                  placeholder={_('readingData.startPosition')}
-                  value={startPct}
-                  onChange={(e) => setStartPct(e.target.value)}
-                  className={cn(inputCls, 'w-full pr-7 text-center font-mono font-medium')}
-                />
-                <span className={cn('pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-medium select-none', subTextCls)}>
-                  %
-                </span>
-              </div>
+            {effectiveProgressMode === 'percent' ? (
+              <div className="flex items-center gap-2">
+                {/* 起始进度: 单独显示 % 单位，placeholder 不含重复百分号 */}
+                <div className="relative min-w-0 flex-1">
+                  <input
+                    id="addRecordStartPct"
+                    aria-label={_('reader.sessionStartPercent')}
+                    type="number"
+                    min={0}
+                    max={maxProgress}
+                    disabled={!progressEditable}
+                    step="any"
+                    placeholder={_('readingData.startPosition')}
+                    value={startPct}
+                    onChange={(e) => {
+                      setStartPct(e.target.value)
+                      setStartChapterIdx(null)
+                      setEndChapterIdx(null)
+                    }}
+                    className={cn(inputCls, 'w-full pr-7 text-center font-mono font-medium')}
+                  />
+                  <span className={cn('pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-medium select-none', subTextCls)}>
+                    %
+                  </span>
+                </div>
 
-              {/* 流向指示箭头 */}
-              <div className="flex shrink-0 items-center justify-center text-stone-400 dark:text-stone-500" aria-hidden="true">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M5 12h14M12 5l7 7-7 7" />
-                </svg>
-              </div>
+                {/* 流向指示箭头 */}
+                <div className="flex shrink-0 items-center justify-center text-stone-400 dark:text-stone-500" aria-hidden="true">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M5 12h14M12 5l7 7-7 7" />
+                  </svg>
+                </div>
 
-              {/* 结束进度: 单独显示 % 单位，placeholder 不含重复百分号 */}
-              <div className="relative min-w-0 flex-1">
-                <input
-                  id="addRecordEndPct"
-                  aria-label={_('reader.sessionEndPercent')}
-                  type="number"
-                  min={0}
-                  max={maxProgress}
-                  disabled={!progressEditable}
-                  step="any"
-                  placeholder={_('readingData.endPosition')}
-                  value={endPct}
-                  onChange={(e) => setEndPct(e.target.value)}
-                  className={cn(inputCls, 'w-full pr-7 text-center font-mono font-medium')}
-                />
-                <span className={cn('pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-medium select-none', subTextCls)}>
-                  %
-                </span>
+                {/* 结束进度: 单独显示 % 单位，placeholder 不含重复百分号 */}
+                <div className="relative min-w-0 flex-1">
+                  <input
+                    id="addRecordEndPct"
+                    aria-label={_('reader.sessionEndPercent')}
+                    type="number"
+                    min={0}
+                    max={maxProgress}
+                    disabled={!progressEditable}
+                    step="any"
+                    placeholder={_('readingData.endPosition')}
+                    value={endPct}
+                    onChange={(e) => {
+                      setEndPct(e.target.value)
+                      setStartChapterIdx(null)
+                      setEndChapterIdx(null)
+                    }}
+                    className={cn(inputCls, 'w-full pr-7 text-center font-mono font-medium')}
+                  />
+                  <span className={cn('pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-medium select-none', subTextCls)}>
+                    %
+                  </span>
+                </div>
               </div>
-            </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-2">
+                  <button
+                    ref={startChapterTriggerRef}
+                    type="button"
+                    aria-label={_('readingData.startChapter')}
+                    onClick={() => toggleChapterPicker('start')}
+                    className={cn(
+                      inputCls,
+                      'flex min-w-0 flex-1 items-center justify-between gap-1.5 px-2.5 text-left text-xs font-medium cursor-pointer',
+                      !selectedStartChapter && subTextCls,
+                    )}
+                  >
+                    <span className="min-w-0 flex-1 truncate" title={selectedStartChapter?.title}>
+                      {selectedStartChapter?.title ?? _('readingData.startChapter')}
+                    </span>
+                    <svg
+                      width="10"
+                      height="10"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className={cn('shrink-0 transition-transform duration-150', subTextCls, chapterPickerField === 'start' && 'rotate-180')}
+                      aria-hidden="true"
+                    >
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  </button>
+
+                  <div className="flex shrink-0 items-center justify-center text-stone-400 dark:text-stone-500" aria-hidden="true">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M5 12h14M12 5l7 7-7 7" />
+                    </svg>
+                  </div>
+
+                  <button
+                    ref={endChapterTriggerRef}
+                    type="button"
+                    aria-label={_('readingData.endChapter')}
+                    onClick={() => toggleChapterPicker('end')}
+                    className={cn(
+                      inputCls,
+                      'flex min-w-0 flex-1 items-center justify-between gap-1.5 px-2.5 text-left text-xs font-medium cursor-pointer',
+                      !selectedEndChapter && subTextCls,
+                    )}
+                  >
+                    <span className="min-w-0 flex-1 truncate" title={selectedEndChapter?.title}>
+                      {selectedEndChapter?.title ?? _('readingData.endChapter')}
+                    </span>
+                    <svg
+                      width="10"
+                      height="10"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className={cn('shrink-0 transition-transform duration-150', subTextCls, chapterPickerField === 'end' && 'rotate-180')}
+                      aria-hidden="true"
+                    >
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  </button>
+                </div>
+
+                {startPct !== '' && endPct !== '' && Number(endPct) >= Number(startPct) && (() => {
+                  const formatted = formatPreviewRange(Number(startPct), Number(endPct))
+                  return (
+                    <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+                      <span className={cn('font-mono tabular-nums', subTextCls)}>
+                        {formatted.start}% → {formatted.end}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleClearChapterProgress}
+                        className={cn(
+                          'transition-colors cursor-pointer',
+                          isReader ? 'text-[var(--bd-read-sub)] hover:text-[var(--bd-read-text)]' : 'text-stone-400 hover:text-stone-700 dark:text-stone-500 dark:hover:text-stone-200',
+                        )}
+                      >
+                        {_('readingData.clearProgress')}
+                      </button>
+                    </div>
+                  )
+                })()}
+
+                {chapterPickerField && chapterRanges && (
+                  <SmartMenu
+                    innerRef={chapterMenuRef}
+                    triggerRef={chapterPickerField === 'start' ? startChapterTriggerRef : endChapterTriggerRef}
+                    anchor={chapterPickerAnchor}
+                    onClose={() => setChapterPickerField(null)}
+                    size={{ width: 296, height: 320 }}
+                    variant={variant}
+                    className={cn(
+                      'flex max-h-80 w-[min(296px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border shadow-xl',
+                      isReader
+                        ? 'border-[var(--bd-read-accent)] bg-[var(--bd-read-bg)] text-[var(--bd-read-text)]'
+                        : 'border-stone-200 bg-white text-stone-900 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-100',
+                    )}
+                  >
+                    <ChapterPickerList
+                      chapters={chapters}
+                      mode="single"
+                      variant={variant}
+                      selectedIndices={
+                        chapterPickerField === 'start'
+                          ? startChapterIdx !== null ? [startChapterIdx] : []
+                          : endChapterIdx !== null ? [endChapterIdx] : []
+                      }
+                      isDisabled={chapterPickerField === 'end' && startChapterIdx !== null ? (idx) => idx < startChapterIdx : undefined}
+                      scrollToIndex={chapterPickerScrollIndex}
+                      getTrailingLabel={(idx) => {
+                        const range = chapterRanges[idx]
+                        if (!range) return null
+                        const pct = chapterPickerField === 'start' ? range.startPct : range.endPct
+                        return `${Math.round(pct)}%`
+                      }}
+                      onSelect={(idx) => handleSelectChapter(chapterPickerField, idx)}
+                    />
+                  </SmartMenu>
+                )}
+              </>
+            )}
 
             {/* 微型进度条预览 */}
             {startPct !== '' && endPct !== '' && Number(endPct) >= Number(startPct) && (

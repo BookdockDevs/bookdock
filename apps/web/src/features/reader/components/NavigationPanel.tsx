@@ -373,6 +373,7 @@ export const NavigationPanel = memo(forwardRef<NavigationPanelRef, NavigationPan
   const [displayTypes, setDisplayTypes] = useState<Set<ItemKind>>(loadDisplayTypes)
   const notesFilter = useNotesFilter(annotationItems, displayTypes)
   const [notesSearchExpanded, setNotesSearchExpanded] = useState(false)
+  const [statsAddSignal, setStatsAddSignal] = useState(0)
   const [notesFilterOpen, setNotesFilterOpen] = useState(false)
   const [notesSelectionMode, setNotesSelectionMode] = useState(false)
   const [allNotesExpanded, setAllNotesExpanded] = useState(false)
@@ -1733,6 +1734,19 @@ export const NavigationPanel = memo(forwardRef<NavigationPanelRef, NavigationPan
                 <BatchSelectIcon size={16} />
               </button>
             )}
+            {tab === 'stats' && !statsDisabled && !guestReadOnly && (
+              <button
+                type="button"
+                onClick={() => setStatsAddSignal((n) => n + 1)}
+                title={_('reader.addRecord')}
+                aria-label={_('reader.addRecord')}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--bd-read-sub)] hover:bg-stone-500/10 hover:text-current transition-colors"
+              >
+                <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -2118,7 +2132,7 @@ export const NavigationPanel = memo(forwardRef<NavigationPanelRef, NavigationPan
         )}
         {!statsDisabled && !guestReadOnly && (
           <div className={tab === 'stats' ? 'contents' : 'hidden'}>
-            <StatsPanel bookId={bookId} />
+            <StatsPanel bookId={bookId} addRecordSignal={statsAddSignal} />
           </div>
         )}
         <div className={tab === 'ai' && !guestReadOnly ? 'h-full' : 'hidden'}>

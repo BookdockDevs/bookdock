@@ -74,6 +74,9 @@ import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.components.BookdockTextField
 import app.bookdock.android.ui.components.BookdockSwitch
+import app.bookdock.android.ui.components.ChapterPickerEntry
+import app.bookdock.android.ui.components.ChapterPickerList
+import app.bookdock.android.ui.components.ChapterPickerSelectionMode
 import app.bookdock.android.ui.components.ContextMenuAnchorBounds
 import app.bookdock.android.ui.components.LocalBookdockContextMenu
 import app.bookdock.android.ui.components.contextMenuAnchor
@@ -242,24 +245,13 @@ fun ReaderAiChapterPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
-    var collapsedParents by remember { mutableStateOf<Set<Int>>(emptySet()) }
     val hasFuture = showsFutureWarning && currentChapterIndex != null && selectedIndices.any { it > currentChapterIndex }
-
-    fun hasChildren(idx: Int): Boolean =
-        idx + 1 < chapters.size && chapters[idx + 1].depth > chapters[idx].depth
-
-    fun isHidden(idx: Int): Boolean {
-        if (chapters[idx].depth <= 0) return false
-        var depth = chapters[idx].depth
-        for (candidate in idx - 1 downTo 0) {
-            if (chapters[candidate].depth < depth) {
-                if (candidate in collapsedParents) return true
-                depth = chapters[candidate].depth
-                if (depth == 0) break
-            }
+    val pickerEntries = remember(chapters) {
+        chapters.mapIndexed { index, chapter ->
+            ChapterPickerEntry(index = index, title = chapter.title, depth = chapter.depth)
         }
-        return false
     }
+    val selectedSet = remember(selectedIndices) { selectedIndices.toSet() }
 
     BookdockDetentSheet(onDismissRequest = onDismiss) {
         Column(
@@ -306,67 +298,23 @@ fun ReaderAiChapterPickerSheet(
                 )
             }
 
-            Column(
+            ChapterPickerList(
+                entries = pickerEntries,
+                selectedIndices = selectedSet,
+                mode = ChapterPickerSelectionMode.MULTIPLE,
+                scrollToIndex = currentChapterIndex,
+                onSelect = { index ->
+                    val next = if (index in selectedSet) {
+                        selectedIndices.filter { it != index }
+                    } else {
+                        (selectedIndices + index).sorted().take(32)
+                    }
+                    onSelectionChange(next)
+                },
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp),
-            ) {
-                chapters.forEachIndexed { index, chapter ->
-                    if (!isHidden(index)) {
-                        val selected = index in selectedIndices
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 44.dp)
-                                .padding(start = (minOf(chapter.depth, 4) * 14).dp)
-                                .clickable(role = Role.Checkbox) {
-                                    val next = if (selected) {
-                                        selectedIndices.filter { it != index }
-                                    } else {
-                                        (selectedIndices + index).sorted().take(32)
-                                    }
-                                    onSelectionChange(next)
-                                }
-                                .padding(horizontal = 4.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            if (hasChildren(index)) {
-                                Icon(
-                                    imageVector = if (index in collapsedParents) Icons.Outlined.KeyboardArrowRight else Icons.Outlined.KeyboardArrowDown,
-                                    contentDescription = null,
-                                    tint = colors.inkSecondary,
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            collapsedParents = if (index in collapsedParents) {
-                                                collapsedParents - index
-                                            } else {
-                                                collapsedParents + index
-                                            }
-                                        }
-                                        .padding(2.dp),
-                                )
-                            } else {
-                                Spacer(Modifier.width(24.dp))
-                            }
-                            Text(
-                                text = chapter.title,
-                                fontSize = 14.sp,
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (selected) {
-                                Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.ink, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-            }
+                    .fillMaxWidth(),
+            )
 
             if (hasFuture) {
                 Text(

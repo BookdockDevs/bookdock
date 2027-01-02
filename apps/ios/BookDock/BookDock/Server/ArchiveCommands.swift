@@ -23,6 +23,8 @@ struct ArchiveTimeInput {
     var replaceSessionIDs: [String] = []
     var startFraction: Double? = nil
     var endFraction: Double? = nil
+    var startChapterIndex: Int? = nil
+    var endChapterIndex: Int? = nil
     var finished = false
 
     func payload() throws -> [String: Any] {
@@ -46,6 +48,12 @@ struct ArchiveTimeInput {
         }
         result["startFraction"] = startFraction
         result["endFraction"] = endFraction
+        if let startChapterIndex, startChapterIndex >= 0 {
+            result["startChapterIndex"] = startChapterIndex
+        }
+        if let endChapterIndex, endChapterIndex >= 0 {
+            result["endChapterIndex"] = endChapterIndex
+        }
         if finished { result["finished"] = true }
         if let startedAt {
             result["endedAt"] = startedAt + durationSeconds * 1000

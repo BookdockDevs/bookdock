@@ -285,14 +285,14 @@ struct BookArchiveView: View {
             }
             .sheet(isPresented: $showAddTimeSheet) {
                 if let content = effectiveContent {
-                    ArchiveTimeFormSheet(model: model, content: content, editing: nil) {
+                    ArchiveTimeFormSheet(model: model, content: content, editing: nil, initialChapters: resolvedChapters.isEmpty ? nil : resolvedChapters) {
                         await reloadAfterMutation()
                     }
                 }
             }
             .sheet(item: $editingSession) { session in
                 if let content = effectiveContent {
-                    ArchiveTimeFormSheet(model: model, content: content, editing: session) {
+                    ArchiveTimeFormSheet(model: model, content: content, editing: session, initialChapters: resolvedChapters.isEmpty ? nil : resolvedChapters) {
                         await reloadAfterMutation()
                     }
                 }

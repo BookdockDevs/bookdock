@@ -6,14 +6,17 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,9 +25,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,27 +42,39 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
+import app.bookdock.android.data.device.DevicePreferences
 import app.bookdock.android.model.ArchiveTheme
 import app.bookdock.android.model.ArchiveTimeInput
+import app.bookdock.android.model.ChapterProgressRange
+import app.bookdock.android.model.ChapterProgressSource
 import app.bookdock.android.model.ProgressRangeParseResult
 import app.bookdock.android.model.ReadingSession
+import app.bookdock.android.model.buildChapterProgressRanges
+import app.bookdock.android.model.chapterIndexAtPercent
 import app.bookdock.android.model.extractReadingConflictDetails
 import app.bookdock.android.model.formatFractionPercent
 import app.bookdock.android.model.parseFractionPercentRange
+import app.bookdock.android.ui.components.BookdockCloseButton
+import app.bookdock.android.ui.components.BookdockDetentSheet
 import app.bookdock.android.ui.components.BookdockDualWheelPicker
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.components.BookdockSwitch
+import app.bookdock.android.ui.components.ChapterPickerEntry
+import app.bookdock.android.ui.components.ChapterPickerList
+import app.bookdock.android.ui.components.ChapterPickerSelectionMode
 import app.bookdock.android.ui.library.BookDetailSheetHeader
 import app.bookdock.android.ui.theme.BookdockTheme
 import androidx.compose.material3.HorizontalDivider
@@ -108,13 +127,26 @@ private val DURATION_MINUTES = (0..59).toList()
 private val CLOCK_HOURS_24 = (0..23).toList()
 private val HOUR_MINUTE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
 
+private enum class ProgressInputMode {
+    PERCENT,
+    CHAPTER,
+}
+
+private enum class ChapterPickerField {
+    START,
+    END,
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ArchiveTimeFormSheet(
     mode: ArchiveTimeFormMode,
+    loadChapters: (suspend () -> List<ChapterProgressSource>)? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
+    val context = LocalContext.current
+    val devicePrefs = remember(context) { DevicePreferences(context.applicationContext) }
     val scope = rememberCoroutineScope()
     val zone = remember { ZoneId.systemDefault() }
 
@@ -139,7 +171,10 @@ internal fun ArchiveTimeFormSheet(
     }
     val initialHours = (initialTotalMinutes / 60).coerceIn(0, 24)
     val initialMinutes = if (initialHours == 24) 0 else initialTotalMinutes % 60
-    val initialRecordStart = seedSession?.startedAt != null
+    val initialRecordStart = when (mode) {
+        is ArchiveTimeFormMode.ArchiveCreate -> devicePrefs.loadManualRecordStartTime()
+        else -> seedSession?.startedAt != null
+    }
     val initialStartPct = when (mode) {
         is ArchiveTimeFormMode.ArchiveCreate -> formatFractionPercent(mode.initialStartFraction)
         is ArchiveTimeFormMode.ArchiveEdit -> formatFractionPercent(mode.editing.startFraction)
@@ -172,7 +207,30 @@ internal fun ArchiveTimeFormSheet(
     var recordStartTime by remember(mode) { mutableStateOf(initialRecordStart) }
     var startPercentText by remember(mode) { mutableStateOf(initialStartPct) }
     var endPercentText by remember(mode) { mutableStateOf(initialEndPct) }
+    var progressInputMode by remember(mode) {
+        mutableStateOf(
+            if (mode is ArchiveTimeFormMode.ArchiveCreate && devicePrefs.loadManualProgressMode() == "chapter") {
+                ProgressInputMode.CHAPTER
+            } else {
+                ProgressInputMode.PERCENT
+            },
+        )
+    }
+    var chapterRanges by remember(mode) { mutableStateOf<List<ChapterProgressRange>?>(null) }
+    var startChapterIndex by remember(mode) { mutableStateOf<Int?>(null) }
+    var endChapterIndex by remember(mode) { mutableStateOf<Int?>(null) }
+    var chapterPickerField by remember(mode) { mutableStateOf<ChapterPickerField?>(null) }
     var markFinished by remember(mode) { mutableStateOf(false) }
+
+    LaunchedEffect(mode, loadChapters) {
+        chapterRanges = null
+        val loader = loadChapters ?: return@LaunchedEffect
+        val loaded = runCatching { loader() }.getOrDefault(emptyList())
+        chapterRanges = buildChapterProgressRanges(loaded)
+    }
+
+    val canUseChapterMode = !chapterRanges.isNullOrEmpty()
+    val effectiveProgressMode = if (canUseChapterMode) progressInputMode else ProgressInputMode.PERCENT
 
     var conflictingIds by remember(mode) { mutableStateOf<List<String>>(emptyList()) }
     var replaceOverlaps by remember(mode) { mutableStateOf(false) }
@@ -318,6 +376,8 @@ internal fun ArchiveTimeFormSheet(
                     replaceSessionIds = replaceIds,
                     startFraction = progressRange.first,
                     endFraction = progressRange.second,
+                    startChapterIndex = if (progressRange.first != null) startChapterIndex else null,
+                    endChapterIndex = if (progressRange.second != null) endChapterIndex else null,
                     finished = markFinished,
                 )
                 val fingerprint = input.submissionFingerprint()
@@ -361,6 +421,112 @@ internal fun ArchiveTimeFormSheet(
                 clearConflicts()
             },
         )
+    }
+
+    val activeChapterField = chapterPickerField
+    val availableRanges = chapterRanges
+    if (activeChapterField != null && !availableRanges.isNullOrEmpty()) {
+        val scrollTarget = remember(activeChapterField, startChapterIndex, endChapterIndex, startPercentText, endPercentText, availableRanges) {
+            when (activeChapterField) {
+                ChapterPickerField.START -> {
+                    startChapterIndex
+                        ?: startPercentText.trim().toDoubleOrNull()?.let { chapterIndexAtPercent(availableRanges, it) }
+                        ?: (mode as? ArchiveTimeFormMode.ArchiveCreate)?.initialStartFraction?.let {
+                            chapterIndexAtPercent(availableRanges, it * 100.0)
+                        }
+                }
+                ChapterPickerField.END -> {
+                    endChapterIndex
+                        ?: startChapterIndex
+                        ?: endPercentText.trim().toDoubleOrNull()?.let { chapterIndexAtPercent(availableRanges, it) }
+                }
+            }
+        }
+        val entries = remember(availableRanges, activeChapterField) {
+            availableRanges.map { range ->
+                val pct = if (activeChapterField == ChapterPickerField.START) range.startPct else range.endPct
+                ChapterPickerEntry(
+                    index = range.index,
+                    title = range.title,
+                    depth = range.depth,
+                    trailingLabel = "${pct.roundToInt()}%",
+                )
+            }
+        }
+        val selected = remember(activeChapterField, startChapterIndex, endChapterIndex) {
+            val idx = if (activeChapterField == ChapterPickerField.START) startChapterIndex else endChapterIndex
+            if (idx != null) setOf(idx) else emptySet()
+        }
+        val sheetTitle = stringResource(
+            if (activeChapterField == ChapterPickerField.START) R.string.archive_time_start_chapter
+            else R.string.archive_time_end_chapter,
+        )
+        BookdockDetentSheet(onDismissRequest = { chapterPickerField = null }) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BookdockCloseButton(
+                        contentDescription = stringResource(R.string.action_close),
+                        onClick = { chapterPickerField = null },
+                    )
+                    Text(
+                        text = sheetTitle,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.ink,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 10.dp),
+                    )
+                }
+                ChapterPickerList(
+                    entries = entries,
+                    selectedIndices = selected,
+                    mode = ChapterPickerSelectionMode.SINGLE,
+                    isDisabled = { idx ->
+                        activeChapterField == ChapterPickerField.END &&
+                            startChapterIndex != null &&
+                            idx < startChapterIndex!!
+                    },
+                    scrollToIndex = scrollTarget,
+                    onSelect = { picked ->
+                        val nextStart = when (activeChapterField) {
+                            ChapterPickerField.START -> picked
+                            ChapterPickerField.END -> {
+                                val cur = startChapterIndex
+                                if (cur == null || cur > picked) picked else cur
+                            }
+                        }
+                        val nextEnd = when (activeChapterField) {
+                            ChapterPickerField.END -> picked
+                            ChapterPickerField.START -> {
+                                val cur = endChapterIndex
+                                if (cur == null || cur < picked) picked else cur
+                            }
+                        }
+                        val startRange = availableRanges.getOrNull(nextStart)
+                        val endRange = availableRanges.getOrNull(nextEnd)
+                        if (startRange != null && endRange != null) {
+                            startChapterIndex = nextStart
+                            endChapterIndex = nextEnd
+                            startPercentText = formatFractionPercent(startRange.startPct / 100.0)
+                            endPercentText = formatFractionPercent(endRange.endPct / 100.0)
+                            clearConflicts()
+                        }
+                        chapterPickerField = null
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .navigationBarsPadding(),
+                )
+            }
+        }
     }
 
     val scroll = rememberScrollState()
@@ -479,6 +645,7 @@ internal fun ArchiveTimeFormSheet(
                             onCheckedChange = {
                                 recordStartTime = it
                                 if (!it) pickingStartTime = false
+                                if (isArchiveCreate) devicePrefs.saveManualRecordStartTime(it)
                                 clearConflicts()
                             },
                         )
@@ -592,35 +759,166 @@ internal fun ArchiveTimeFormSheet(
 
                 // 3. Reading Progress
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FormSectionLabel(stringResource(R.string.archive_time_progress_section))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        FormSectionLabel(stringResource(R.string.archive_time_progress_section))
+                        if (canUseChapterMode) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(BookdockShapeTokens.segmentedTrack)
+                                    .background(colors.ink.copy(alpha = 0.08f))
+                                    .padding(2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                listOf(
+                                    ProgressInputMode.PERCENT to R.string.archive_time_progress_mode_percent,
+                                    ProgressInputMode.CHAPTER to R.string.archive_time_progress_mode_chapter,
+                                ).forEach { (tabMode, labelRes) ->
+                                    val active = effectiveProgressMode == tabMode
+                                    Text(
+                                        text = stringResource(labelRes),
+                                        fontSize = 12.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (active) colors.ink else colors.inkSecondary,
+                                        modifier = Modifier
+                                            .clip(BookdockShapeTokens.segmentedTrack)
+                                            .background(if (active) colors.surface else androidx.compose.ui.graphics.Color.Transparent)
+                                            .then(
+                                                if (active) {
+                                                    Modifier.border(
+                                                        width = 0.5.dp,
+                                                        color = colors.ink.copy(alpha = 0.10f),
+                                                        shape = BookdockShapeTokens.segmentedTrack,
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            .clickable(enabled = !saving, role = Role.Button) {
+                                                progressInputMode = tabMode
+                                                if (isArchiveCreate) {
+                                                    devicePrefs.saveManualProgressMode(
+                                                        if (tabMode == ProgressInputMode.CHAPTER) "chapter" else "percent",
+                                                    )
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     BookdockGroupedCard {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            ProgressPercentField(
-                                label = stringResource(R.string.archive_time_progress_start),
-                                value = startPercentText,
-                                enabled = !saving,
-                                modifier = Modifier.weight(1f),
-                                onValueChange = { next ->
-                                    startPercentText = sanitizePercentInput(next)
-                                    clearConflicts()
-                                },
-                            )
-                            ProgressPercentField(
-                                label = stringResource(R.string.archive_time_progress_end),
-                                value = endPercentText,
-                                enabled = !saving,
-                                modifier = Modifier.weight(1f),
-                                onValueChange = { next ->
-                                    endPercentText = sanitizePercentInput(next)
-                                    clearConflicts()
-                                },
-                            )
+                        if (effectiveProgressMode == ProgressInputMode.PERCENT) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                ProgressPercentField(
+                                    label = stringResource(R.string.archive_time_progress_start),
+                                    value = startPercentText,
+                                    enabled = !saving,
+                                    modifier = Modifier.weight(1f),
+                                    onValueChange = { next ->
+                                        startPercentText = sanitizePercentInput(next)
+                                        startChapterIndex = null
+                                        endChapterIndex = null
+                                        clearConflicts()
+                                    },
+                                )
+                                ProgressPercentField(
+                                    label = stringResource(R.string.archive_time_progress_end),
+                                    value = endPercentText,
+                                    enabled = !saving,
+                                    modifier = Modifier.weight(1f),
+                                    onValueChange = { next ->
+                                        endPercentText = sanitizePercentInput(next)
+                                        startChapterIndex = null
+                                        endChapterIndex = null
+                                        clearConflicts()
+                                    },
+                                )
+                            }
+                        } else {
+                            val selectedStart = startChapterIndex?.let { availableRanges?.getOrNull(it) }
+                            val selectedEnd = endChapterIndex?.let { availableRanges?.getOrNull(it) }
+                            Column {
+                                ChapterSelectRow(
+                                    label = stringResource(R.string.archive_time_start_chapter),
+                                    selectedTitle = selectedStart?.title,
+                                    enabled = !saving,
+                                    onClick = { chapterPickerField = ChapterPickerField.START },
+                                )
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 16.dp),
+                                    thickness = 0.5.dp,
+                                    color = colors.hairline,
+                                )
+                                ChapterSelectRow(
+                                    label = stringResource(R.string.archive_time_end_chapter),
+                                    selectedTitle = selectedEnd?.title,
+                                    enabled = !saving,
+                                    onClick = { chapterPickerField = ChapterPickerField.END },
+                                )
+                                val parsedStart = startPercentText.trim().toDoubleOrNull()
+                                val parsedEnd = endPercentText.trim().toDoubleOrNull()
+                                val hasValidRange = parsedStart != null && parsedEnd != null && parsedEnd >= parsedStart
+                                AnimatedVisibility(
+                                    visible = hasValidRange,
+                                    enter = expandVertically() + fadeIn(),
+                                    exit = shrinkVertically() + fadeOut(),
+                                ) {
+                                    if (parsedStart != null && parsedEnd != null && parsedEnd >= parsedStart) {
+                                        val previewText = remember(parsedStart, parsedEnd) {
+                                            formatProgressPreviewSummary(parsedStart, parsedEnd)
+                                        }
+                                        Column {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(start = 16.dp),
+                                                thickness = 0.5.dp,
+                                                color = colors.hairline,
+                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Text(
+                                                    text = previewText,
+                                                    fontSize = 12.5.sp,
+                                                    color = colors.inkSecondary,
+                                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.archive_time_clear_progress),
+                                                    fontSize = 12.5.sp,
+                                                    color = colors.inkSecondary,
+                                                    modifier = Modifier
+                                                        .clip(BookdockShapeTokens.control)
+                                                        .clickable(enabled = !saving, role = Role.Button) {
+                                                            startChapterIndex = null
+                                                            endChapterIndex = null
+                                                            startPercentText = ""
+                                                            endPercentText = ""
+                                                            clearConflicts()
+                                                        }
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if (isArchiveCreate) {
                             HorizontalDivider(
@@ -778,6 +1076,64 @@ private fun ProgressPercentField(
             )
         }
     }
+}
+
+@Composable
+private fun ChapterSelectRow(
+    label: String,
+    selectedTitle: String?,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            color = colors.ink,
+        )
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Text(
+                text = selectedTitle ?: stringResource(R.string.archive_time_select_chapter),
+                fontSize = 14.sp,
+                fontWeight = if (selectedTitle != null) FontWeight.Medium else FontWeight.Normal,
+                color = if (selectedTitle != null) colors.ink else colors.inkTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = colors.inkTertiary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+private fun formatProgressPreviewSummary(startPct: Double, endPct: Double): String {
+    val rawDelta = (endPct - startPct).coerceAtLeast(0.0)
+    val useTwoDecimals = rawDelta > 0.0 && rawDelta < 1.0
+    val scale = if (useTwoDecimals) 100.0 else 10.0
+    val roundedStart = kotlin.math.round(startPct * scale) / scale
+    val roundedEnd = kotlin.math.round(endPct * scale) / scale
+    val displayDelta = (roundedEnd - roundedStart).coerceAtLeast(0.0)
+    val fmt = if (useTwoDecimals) "%.2f%% → %.2f%% (+%.2f%%)" else "%.1f%% → %.1f%% (+%.1f%%)"
+    return String.format(Locale.US, fmt, roundedStart, roundedEnd, displayDelta)
 }
 
 private fun sanitizePercentInput(raw: String): String {

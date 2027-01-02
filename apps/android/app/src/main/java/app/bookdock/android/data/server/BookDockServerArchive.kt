@@ -2,7 +2,9 @@ package app.bookdock.android.data.server
 
 
 import app.bookdock.android.model.AccountProfile
+import app.bookdock.android.model.BookdockJson
 import app.bookdock.android.model.CatalogUndoReceipt
+import app.bookdock.android.model.ChapterProgressSource
 import app.bookdock.android.model.CatalogVisibility
 import app.bookdock.android.model.InstanceInfo
 import app.bookdock.android.model.LibraryInvitePreview
@@ -30,6 +32,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import okhttp3.Call
 import okhttp3.Cookie
 import okhttp3.Dispatcher
@@ -62,6 +65,41 @@ import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.resume
+
+@Serializable
+private data class WireBookChapter(
+    val id: String? = null,
+    val title: String = "",
+    val level: Int = 1,
+    val startOffset: Long? = null,
+    val endOffset: Long? = null,
+    val wordCount: Int? = null,
+)
+
+@Serializable
+private data class WireBookChaptersEnvelope(
+    val data: List<WireBookChapter> = emptyList(),
+)
+
+suspend fun BookDockServer.bookChapters(
+    bookId: String,
+    showHidden: Boolean = false,
+): List<ChapterProgressSource> = withContext(Dispatchers.IO) {
+    val url = apiUrl("books", bookId, "chapters").newBuilder().apply {
+        if (showHidden) addQueryParameter("showHidden", "1")
+    }.build()
+    val envelope = BookdockJson.decodeFromString<WireBookChaptersEnvelope>(getJson(url).toString())
+    envelope.data.mapIndexed { index, ch ->
+        ChapterProgressSource(
+            id = ch.id?.takeIf { it.isNotBlank() } ?: "ch-$index",
+            title = ch.title,
+            level = ch.level,
+            startOffset = ch.startOffset,
+            endOffset = ch.endOffset,
+            wordCount = ch.wordCount,
+        )
+    }
+}
 
 suspend fun BookDockServer.readingSummary(
     today: String,

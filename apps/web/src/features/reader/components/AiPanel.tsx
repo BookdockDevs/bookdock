@@ -34,6 +34,7 @@ import { runLocalAiConversation } from '../lib/local-ai-coordinator'
 import { captureScrollAnchor, restoreScrollAnchor, useReaderState, type SidebarScrollPosition } from '../state/reader-state'
 import AiChapterReferenceChip, { ChapterReferenceIcon } from './AiChapterReferenceChip'
 import { AiChatIcon, BulbIcon, CheckIcon, CloseIcon, SelectedPositionIcon } from './annotation-icons'
+import ChapterPickerList from './ChapterPickerList'
 
 interface AiMessage {
   id: string
@@ -75,13 +76,6 @@ interface AssistantModeForm {
   prompt: string
   initialName: string
   initialPrompt: string
-}
-
-interface ChapterReferenceNode {
-  index: number
-  parent: number | null
-  depth: number
-  hasChildren: boolean
 }
 
 const DEFAULT_ASSISTANT_MODE: AiAssistantMode = { id: 'assistant', name: '助理', prompt: AI_DEFAULT_ASSISTANT_MODE_PROMPT, builtIn: true }
@@ -570,7 +564,6 @@ export default function AiPanel({ bookId, initialScrollPosition, open = true, on
  const [assistantModes, setAssistantModes] = useState<AiAssistantMode[]>([DEFAULT_ASSISTANT_MODE])
   const [selectedAssistantModeId, setSelectedAssistantModeId] = useState(DEFAULT_ASSISTANT_MODE.id)
   const [selectedChapterReferences, setSelectedChapterReferences] = useState<number[]>(initialMemory.chapterReferences)
-  const [collapsedChapterReferences, setCollapsedChapterReferences] = useState<Set<number>>(new Set())
   const [preparingReferences, setPreparingReferences] = useState(false)
   const [attachmentOpen, setAttachmentOpen] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
@@ -679,7 +672,6 @@ export default function AiPanel({ bookId, initialScrollPosition, open = true, on
     setReadingScope(DEFAULT_CONVERSATION_SETTINGS.readingScope)
     setSelectedAssistantModeId(DEFAULT_CONVERSATION_SETTINGS.assistantModeId)
     setSelectedChapterReferences(memory.chapterReferences)
-    setCollapsedChapterReferences(new Set())
     setPreparingReferences(false)
     setRenameThreadId(null)
     setDeleteTarget(null)
@@ -1085,27 +1077,6 @@ export default function AiPanel({ bookId, initialScrollPosition, open = true, on
   const selectedAssistantMode = availableAssistantModes.find((mode) => mode.id === selectedAssistantModeId) ?? DEFAULT_ASSISTANT_MODE
   const assistantModeLabel = (mode: AiAssistantMode) => mode.id === DEFAULT_ASSISTANT_MODE.id && mode.name === DEFAULT_ASSISTANT_MODE.name ? _('reader.aiDefaultAssistantModeName') : mode.name
   const chapters = useMemo(() => Array.isArray(chaptersQuery.data?.data) ? chaptersQuery.data.data : [], [chaptersQuery.data])
-  const chapterReferenceNodes = useMemo(() => {
-    const nodes: ChapterReferenceNode[] = chapters.map((_chapter, index) => ({ index, parent: null, depth: 0, hasChildren: false }))
-    const stack: number[] = []
-    for (let index = 0; index < chapters.length; index++) {
-      while (stack.length > 0 && chapters[stack[stack.length - 1]]!.level >= chapters[index]!.level) stack.pop()
-      const parent = stack[stack.length - 1] ?? null
-      nodes[index]!.parent = parent
-      nodes[index]!.depth = parent === null ? 0 : nodes[parent]!.depth + 1
-      if (parent !== null) nodes[parent]!.hasChildren = true
-      stack.push(index)
-    }
-    return nodes
-  }, [chapters])
-  const visibleChapterReferenceNodes = useMemo(() => chapterReferenceNodes.filter((node) => {
-    let parent = node.parent
-    while (parent !== null) {
-      if (collapsedChapterReferences.has(parent)) return false
-      parent = chapterReferenceNodes[parent]!.parent
-    }
-    return true
-  }), [chapterReferenceNodes, collapsedChapterReferences])
   const canSend = modelReady && Boolean(prompt.trim()) && !streaming && !preparingReferences
   const slashQuery = prompt.startsWith('/') ? prompt.slice(1).trim().toLocaleLowerCase() : null
   const visibleQuickCommands = useMemo(
@@ -1307,15 +1278,6 @@ export default function AiPanel({ bookId, initialScrollPosition, open = true, on
 
   function toggleChapterReference(chapterIndex: number) {
     setSelectedChapterReferences((current) => current.includes(chapterIndex) ? current.filter((index) => index !== chapterIndex) : [...current, chapterIndex])
-  }
-
-  function toggleChapterReferenceGroup(chapterIndex: number) {
-    setCollapsedChapterReferences((current) => {
-      const next = new Set(current)
-      if (next.has(chapterIndex)) next.delete(chapterIndex)
-      else next.add(chapterIndex)
-      return next
-    })
   }
 
  function selectAssistantMode(mode: AiAssistantMode) {
@@ -2124,22 +2086,15 @@ export default function AiPanel({ bookId, initialScrollPosition, open = true, on
             {attachmentOpen && (
               <aside ref={attachmentRef} data-testid="ai-attachment-menu" aria-label={_('reader.aiAddChapterReference')} className="absolute bottom-full left-0 z-30 mb-2 flex max-h-[min(360px,calc(100vh-6rem))] w-full flex-col overflow-hidden rounded-xl border border-[var(--bd-read-accent)] bg-[var(--bd-read-bg)] shadow-xl">
                 <h3 className="border-b border-[var(--bd-read-accent)] px-3 py-3 text-sm font-medium text-current">{_('reader.aiAddChapterReference')}</h3>
-                {chaptersQuery.isFetching && chapters.length === 0 ? <p className="px-3 py-5 text-center text-xs text-[var(--bd-read-sub)]">{_('reader.aiToolReadingToc')}</p> : chapters.length === 0 ? <p className="px-3 py-5 text-center text-xs text-[var(--bd-read-sub)]">{_('reader.aiNoChapters')}</p> : <ul className={`${READ_SCROLLBAR_CLASSES} min-h-0 space-y-1 overflow-y-auto overscroll-contain p-1.5`}>
-                  {visibleChapterReferenceNodes.map((node) => {
-                    const chapter = chapters[node.index]!
-                    const chapterIndex = node.index
-                    const selected = selectedChapterReferences.includes(chapterIndex)
-                    const collapsed = collapsedChapterReferences.has(chapterIndex)
-                    return <li key={chapter.id} style={{ paddingLeft: `${node.depth * 0.75}rem` }}><div className={`flex min-h-9 items-center rounded-lg transition-colors ${selected ? 'bg-[var(--bd-read-primary)]/15 font-medium text-[var(--bd-read-primary)] hover:bg-[var(--bd-read-primary)]/20' : 'text-current hover:bg-stone-500/15'}`}>
-                      {node.hasChildren ? <button type="button" onClick={() => toggleChapterReferenceGroup(chapterIndex)} aria-label={`${collapsed ? _('reader.aiExpand') : _('reader.aiCollapse')} ${chapter.title}`} title={collapsed ? _('reader.aiExpand') : _('reader.aiCollapse')} className="flex h-9 w-7 shrink-0 items-center justify-center text-[var(--bd-read-sub)] hover:text-current">
-                        <svg className={`h-3.5 w-3.5 transition-transform ${collapsed ? '' : 'rotate-90'}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
-                      </button> : <span className="w-7 shrink-0" />}
-                      <button type="button" aria-pressed={selected} title={chapter.title} onClick={() => toggleChapterReference(chapterIndex)} className="flex min-h-9 min-w-0 flex-1 items-center gap-2 pr-2.5 text-left text-sm">
-                        <span className="shrink-0 text-[var(--bd-read-sub)]"><ChapterReferenceIcon /></span><span className="min-w-0 flex-1 truncate">{chapter.title}</span>{selected && <CheckIcon />}
-                      </button>
-                    </div></li>
-                  })}
-                </ul>}
+                <ChapterPickerList
+                  chapters={chapters}
+                  loading={chaptersQuery.isFetching}
+                  mode="multiple"
+                  variant="reader"
+                  selectedIndices={selectedChapterReferences}
+                  scrollToIndex={chapterIndex >= 0 ? chapterIndex : null}
+                  onSelect={toggleChapterReference}
+                />
                 {!local && readingScope !== 'full_book' && chapterIndex >= 0 && selectedChapterReferences.some((referenceIndex) => referenceIndex > chapterIndex) && <p className="border-t border-[var(--bd-read-accent)] px-3 py-2 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">{_('reader.aiFutureChapterAttachmentHint')}</p>}
               </aside>
             )}

@@ -6,12 +6,20 @@ import type { ReadingLedgerSession } from '@bookdock/shared'
 import { ApiError } from '@/api/client'
 import AddRecordDialog from '@/features/reader/components/AddRecordDialog'
 
-const state = vi.hoisted(() => ({ mutate: vi.fn(), addCompletion: vi.fn(), update: vi.fn() }))
+const state = vi.hoisted(() => ({
+  mutate: vi.fn(),
+  addCompletion: vi.fn(),
+  update: vi.fn(),
+  chapters: [] as Array<{ id: string; title: string; level: number; startOffset: number | null; endOffset: number | null; wordCount?: number }>,
+}))
 vi.mock('@/api/hooks/reading-records', async (original) => ({
   ...await original<typeof import('@/api/hooks/reading-records')>(),
   useAddReadingRecord: () => ({ mutate: state.mutate, isPending: false }),
   useAddReadingCompletion: () => ({ mutate: state.addCompletion, isPending: false }),
   useUpdateSession: () => ({ mutate: state.update, isPending: false }),
+}))
+vi.mock('@/features/reader/hooks/useBookChapters', () => ({
+  useBookChapters: () => ({ data: { data: state.chapters }, isFetching: false }),
 }))
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (key: string) => key }))
 
@@ -22,7 +30,11 @@ function prepare() {
   return screen.getByText('library.save').closest('form')!
 }
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  state.chapters = []
+  window.localStorage.clear()
+})
 
 describe('retroactive reading entry', () => {
   const session: ReadingLedgerSession = {
@@ -233,5 +245,74 @@ describe('versioned local editing precision', () => {
     expect(screen.getByText('library.save')).not.toBeDisabled()
     fireEvent.submit(form)
     expect(state.update.mock.calls[0][0]).toEqual({ id: 'logical', body: { endFraction: 0.3 }, clientMembers: [{ id: 'actual-member', version: 2 }] })
+  })
+})
+
+describe('chapter range entry', () => {
+  const sampleChapters = [
+    { id: 'c0', title: '第一卷', level: 1, startOffset: 0, endOffset: 0, wordCount: 0 },
+    { id: 'c1', title: '第一章', level: 2, startOffset: 0, endOffset: 250, wordCount: 250 },
+    { id: 'c2', title: '第二章', level: 2, startOffset: 250, endOffset: 500, wordCount: 250 },
+    { id: 'c3', title: '第三章', level: 2, startOffset: 500, endOffset: 1000, wordCount: 500 },
+  ]
+
+  it('hides chapter mode when no chapter progress mapping is available', () => {
+    render(<AddRecordDialog bookId="b1" variant="default" onClose={vi.fn()} />)
+    expect(screen.queryByRole('button', { name: 'readingData.progressModeChapter' })).not.toBeInTheDocument()
+  })
+
+  it('supports single-chapter selection in one click and multi-chapter range selection', () => {
+    state.chapters = sampleChapters
+    render(<AddRecordDialog bookId="b1" variant="default" onClose={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'readingData.progressModeChapter' }))
+    fireEvent.click(screen.getByLabelText('readingData.startChapter'))
+    fireEvent.click(screen.getByTitle('第二章'))
+
+    // Picking start auto-fills end to the same chapter for single-chapter logging
+    expect(screen.getByLabelText('readingData.startChapter')).toHaveTextContent('第二章')
+    expect(screen.getByLabelText('readingData.endChapter')).toHaveTextContent('第二章')
+
+    fireEvent.submit(screen.getByText('library.save').closest('form')!)
+    expect(state.mutate.mock.calls[0][0]).toMatchObject({
+      startFraction: 0.25,
+      endFraction: 0.5,
+      startChapterIndex: 2,
+      endChapterIndex: 2,
+    })
+
+    // End chapter picker disables chapters earlier than start and updates the range
+    fireEvent.click(screen.getByLabelText('readingData.endChapter'))
+    expect(screen.getByTitle('第一章')).toBeDisabled()
+    fireEvent.click(screen.getByTitle('第三章'))
+
+    fireEvent.submit(screen.getByText('library.save').closest('form')!)
+    expect(state.mutate.mock.calls[1][0]).toMatchObject({
+      startFraction: 0.25,
+      endFraction: 1,
+      startChapterIndex: 2,
+      endChapterIndex: 3,
+    })
+  })
+
+  it('preserves converted percents when switching to percent mode and clears chapter indices after manual edits', () => {
+    state.chapters = sampleChapters
+    render(<AddRecordDialog bookId="b1" variant="default" onClose={vi.fn()} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'readingData.progressModeChapter' }))
+    fireEvent.click(screen.getByLabelText('readingData.startChapter'))
+    fireEvent.click(screen.getByTitle('第一章'))
+    fireEvent.click(screen.getByLabelText('readingData.endChapter'))
+    fireEvent.click(screen.getByTitle('第三章'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'readingData.progressModePercent' }))
+    expect(screen.getByLabelText('reader.sessionStartPercent')).toHaveValue(0)
+    expect(screen.getByLabelText('reader.sessionEndPercent')).toHaveValue(100)
+
+    fireEvent.change(screen.getByLabelText('reader.sessionEndPercent'), { target: { value: '80' } })
+    fireEvent.submit(screen.getByText('library.save').closest('form')!)
+    expect(state.mutate.mock.calls[0][0]).toMatchObject({ startFraction: 0, endFraction: 0.8 })
+    expect(state.mutate.mock.calls[0][0]).not.toHaveProperty('startChapterIndex')
+    expect(state.mutate.mock.calls[0][0]).not.toHaveProperty('endChapterIndex')
   })
 })

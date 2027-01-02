@@ -273,7 +273,11 @@ struct ReaderDataSheet: View {
                 }
             }
             .task {
-                await loadOverview()
+                async let overview: Void = loadOverview()
+                if let content {
+                    _ = await ArchiveChapterProgressCache.load(for: content, server: server)
+                }
+                await overview
             }
             .sheet(isPresented: $showAddTimeSheet) {
                 if let content {

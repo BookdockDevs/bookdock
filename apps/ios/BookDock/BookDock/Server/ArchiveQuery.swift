@@ -145,9 +145,103 @@ nonisolated struct ArchiveBookQuery: Hashable {
     }
 }
 
-struct ArchiveChapter: Decodable {
+nonisolated struct ArchiveChapter: Decodable, Sendable {
     let title: String
     let href: String?
+    let level: Int?
+    let startOffset: Int?
+    let endOffset: Int?
+    let wordCount: Int?
+
+    init(
+        title: String,
+        href: String?,
+        level: Int? = nil,
+        startOffset: Int? = nil,
+        endOffset: Int? = nil,
+        wordCount: Int? = nil
+    ) {
+        self.title = title
+        self.href = href
+        self.level = level
+        self.startOffset = startOffset
+        self.endOffset = endOffset
+        self.wordCount = wordCount
+    }
+}
+
+nonisolated struct ChapterProgressRange: Identifiable, Sendable {
+    let index: Int
+    let title: String
+    let depth: Int
+    let startPct: Double
+    let endPct: Double
+
+    var id: Int { index }
+
+    static func build(from chapters: [ArchiveChapter]) -> [ChapterProgressRange]? {
+        guard !chapters.isEmpty else { return nil }
+        let depths = computeDepths(chapters)
+
+        let hasOffsets = chapters.allSatisfy { $0.startOffset != nil && $0.endOffset != nil }
+        if hasOffsets {
+            let totalOffset = chapters.compactMap(\.endOffset).max() ?? 0
+            let hasSpan = chapters.contains { ($0.endOffset ?? 0) > ($0.startOffset ?? 0) }
+            if totalOffset > 0 && hasSpan {
+                return chapters.enumerated().map { index, ch in
+                    let start = min(max(ch.startOffset ?? 0, 0), totalOffset)
+                    let end = min(max(ch.endOffset ?? start, start), totalOffset)
+                    return ChapterProgressRange(
+                        index: index,
+                        title: ch.title,
+                        depth: depths[index],
+                        startPct: Double(start) / Double(totalOffset) * 100.0,
+                        endPct: Double(end) / Double(totalOffset) * 100.0
+                    )
+                }
+            }
+        }
+
+        let counts = chapters.map { max($0.wordCount ?? 0, 0) }
+        let totalWords = counts.reduce(0, +)
+        guard totalWords > 0 else { return nil }
+        var acc = 0
+        return chapters.enumerated().map { index, ch in
+            let startPct = Double(acc) / Double(totalWords) * 100.0
+            acc += counts[index]
+            let endPct = Double(acc) / Double(totalWords) * 100.0
+            return ChapterProgressRange(
+                index: index,
+                title: ch.title,
+                depth: depths[index],
+                startPct: startPct,
+                endPct: endPct
+            )
+        }
+    }
+
+    static func chapterIndex(at percent: Double, in ranges: [ChapterProgressRange]?) -> Int? {
+        guard let ranges, !ranges.isEmpty, percent.isFinite else { return nil }
+        let pct = min(max(percent, 0.0), 100.0)
+        for range in ranges where pct >= range.startPct && pct < range.endPct {
+            return range.index
+        }
+        return ranges.last?.index
+    }
+
+    private static func computeDepths(_ chapters: [ArchiveChapter]) -> [Int] {
+        var depths = Array(repeating: 0, count: chapters.count)
+        var stack: [Int] = []
+        for index in chapters.indices {
+            let level = chapters[index].level ?? 1
+            while let last = stack.last, (chapters[last].level ?? 1) >= level {
+                stack.removeLast()
+            }
+            depths[index] = stack.last.map { depths[$0] + 1 } ?? 0
+            stack.append(index)
+        }
+        return depths
+    }
 }
 
 struct ArchiveNoteChapter: Identifiable {

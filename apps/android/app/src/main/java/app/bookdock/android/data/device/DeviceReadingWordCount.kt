@@ -1,10 +1,13 @@
 package app.bookdock.android.data.device
 
+import app.bookdock.android.model.BookdockJson
+import app.bookdock.android.model.ChapterProgressSource
 import app.bookdock.android.model.DeviceBook
 import app.bookdock.android.model.ReadingSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -21,6 +24,42 @@ object DeviceReadingWordCount {
     private const val SIDECAR_NAME = "epub-word-count-v1.json"
     // Serializes the headless backfill so repeated reader mounts reuse one pass.
     private val backfillMutex = Mutex()
+
+    @Serializable
+    private data class TxtFactsFile(
+        val chapters: List<TxtFactsChapter> = emptyList(),
+    )
+
+    @Serializable
+    private data class TxtFactsChapter(
+        val id: String? = null,
+        val title: String = "",
+        val level: Int = 1,
+        val startOffset: Long? = null,
+        val endOffset: Long? = null,
+        val wordCount: Int? = null,
+    )
+
+    fun readLocalChapterProgress(book: DeviceBook, vault: DeviceVaultDatabase): List<ChapterProgressSource> {
+        if (book.format.equals("epub", ignoreCase = true)) return emptyList()
+        return try {
+            val facts = File(vault.activePublicationDirectory(book), "txt.json")
+            if (!facts.isFile) return emptyList()
+            val parsed = BookdockJson.decodeFromString<TxtFactsFile>(facts.readText())
+            parsed.chapters.mapIndexed { index, ch ->
+                ChapterProgressSource(
+                    id = ch.id?.takeIf { it.isNotBlank() } ?: "ch-$index",
+                    title = ch.title,
+                    level = ch.level,
+                    startOffset = ch.startOffset,
+                    endOffset = ch.endOffset,
+                    wordCount = ch.wordCount,
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 
     fun contentWordCount(book: DeviceBook, vault: DeviceVaultDatabase): Int? {
         return try {

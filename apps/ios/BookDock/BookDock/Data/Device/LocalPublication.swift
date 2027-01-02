@@ -22,6 +22,30 @@ nonisolated struct LocalPublicationChapter: Sendable {
     let title: String
     let href: String
     let markup: String?
+    let level: Int
+    let startOffset: Int?
+    let endOffset: Int?
+    let wordCount: Int?
+
+    init(
+        index: Int,
+        title: String,
+        href: String,
+        markup: String?,
+        level: Int = 1,
+        startOffset: Int? = nil,
+        endOffset: Int? = nil,
+        wordCount: Int? = nil
+    ) {
+        self.index = index
+        self.title = title
+        self.href = href
+        self.markup = markup
+        self.level = level
+        self.startOffset = startOffset
+        self.endOffset = endOffset
+        self.wordCount = wordCount
+    }
 }
 
 nonisolated enum LocalPublicationReader {
@@ -37,7 +61,16 @@ nonisolated enum LocalPublicationReader {
     /// Archive chapters mirror the reader's spine sections: manifest href
     /// resolved to the archive root, with the first matching TOC label.
     static func archiveChapters(for book: DeviceBook) throws -> [ArchiveChapter] {
-        try chapters(for: book).map { ArchiveChapter(title: $0.title, href: $0.href) }
+        try chapters(for: book).map {
+            ArchiveChapter(
+                title: $0.title,
+                href: $0.href,
+                level: $0.level,
+                startOffset: $0.startOffset,
+                endOffset: $0.endOffset,
+                wordCount: $0.wordCount
+            )
+        }
     }
 
     private static func txtChapters(for book: DeviceBook, includeMarkup: Bool) throws -> [LocalPublicationChapter] {
@@ -75,7 +108,16 @@ nonisolated enum LocalPublicationReader {
                     markup = "<html><body><h1>\(escapeXML(resolvedTitle))</h1><p>\(escapeXML(body))</p></body></html>"
                 }
             }
-            return LocalPublicationChapter(index: index, title: resolvedTitle, href: href, markup: markup)
+            return LocalPublicationChapter(
+                index: index,
+                title: resolvedTitle,
+                href: href,
+                markup: markup,
+                level: chapter.level,
+                startOffset: chapter.startOffset,
+                endOffset: chapter.endOffset,
+                wordCount: chapter.wordCount
+            )
         }
     }
 

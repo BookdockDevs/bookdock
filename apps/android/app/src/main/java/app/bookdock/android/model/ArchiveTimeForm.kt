@@ -30,6 +30,8 @@ data class ArchiveTimeInput(
     val replaceSessionIds: List<String> = emptyList(),
     val startFraction: Double? = null,
     val endFraction: Double? = null,
+    val startChapterIndex: Int? = null,
+    val endChapterIndex: Int? = null,
     val finished: Boolean = false,
 ) {
     fun validate(): Boolean {
@@ -64,6 +66,12 @@ data class ArchiveTimeInput(
             }
             put("startFraction", startFraction ?: JSONObject.NULL)
             put("endFraction", endFraction ?: JSONObject.NULL)
+            if (startChapterIndex != null && startChapterIndex >= 0) {
+                put("startChapterIndex", startChapterIndex)
+            }
+            if (endChapterIndex != null && endChapterIndex >= 0) {
+                put("endChapterIndex", endChapterIndex)
+            }
             if (includeFinished && finished) {
                 put("finished", true)
             }
@@ -117,8 +125,99 @@ data class ArchiveTimeInput(
         val startKey = startFraction?.let { String.format(Locale.US, "%.6f", it) } ?: "nil"
         val endKey = endFraction?.let { String.format(Locale.US, "%.6f", it) } ?: "nil"
         val startAtKey = startedAt?.toString() ?: "nil"
-        return "$date|$durationSeconds|$startAtKey|$startKey|$endKey|$finished|${replaceSessionIds.joinToString(",")}"
+        val startChKey = startChapterIndex?.toString() ?: "nil"
+        val endChKey = endChapterIndex?.toString() ?: "nil"
+        return "$date|$durationSeconds|$startAtKey|$startKey|$endKey|$startChKey|$endChKey|$finished|${replaceSessionIds.joinToString(",")}"
     }
+}
+
+data class ChapterProgressSource(
+    val id: String,
+    val title: String,
+    val level: Int = 1,
+    val startOffset: Long? = null,
+    val endOffset: Long? = null,
+    val wordCount: Int? = null,
+)
+
+data class ChapterProgressRange(
+    val index: Int,
+    val id: String,
+    val title: String,
+    val depth: Int,
+    val startPct: Double,
+    val endPct: Double,
+)
+
+/**
+ * Flat chapter-to-percent ranges for manual reading record entry.
+ * Prefers valid offsets (TXT) and falls back to cumulative word counts (EPUB),
+ * allowing zero-word title/volume entries as zero-width points.
+ */
+fun buildChapterProgressRanges(chapters: List<ChapterProgressSource>): List<ChapterProgressRange>? {
+    if (chapters.isEmpty()) return null
+    val depths = computeChapterDepths(chapters)
+
+    val hasOffsets = chapters.all { it.startOffset != null && it.endOffset != null }
+    if (hasOffsets) {
+        val totalOffset = chapters.maxOfOrNull { it.endOffset ?: 0L } ?: 0L
+        val hasSpan = chapters.any { (it.endOffset ?: 0L) > (it.startOffset ?: 0L) }
+        if (totalOffset > 0L && hasSpan) {
+            return chapters.mapIndexed { index, ch ->
+                val start = (ch.startOffset ?: 0L).coerceIn(0L, totalOffset)
+                val end = (ch.endOffset ?: start).coerceIn(start, totalOffset)
+                ChapterProgressRange(
+                    index = index,
+                    id = ch.id,
+                    title = ch.title,
+                    depth = depths[index],
+                    startPct = start.toDouble() / totalOffset.toDouble() * 100.0,
+                    endPct = end.toDouble() / totalOffset.toDouble() * 100.0,
+                )
+            }
+        }
+    }
+
+    val counts = chapters.map { (it.wordCount ?: 0).coerceAtLeast(0) }
+    val totalWords = counts.sumOf { it.toLong() }
+    if (totalWords <= 0L) return null
+    var acc = 0L
+    return chapters.mapIndexed { index, ch ->
+        val startPct = acc.toDouble() / totalWords.toDouble() * 100.0
+        acc += counts[index].toLong()
+        val endPct = acc.toDouble() / totalWords.toDouble() * 100.0
+        ChapterProgressRange(
+            index = index,
+            id = ch.id,
+            title = ch.title,
+            depth = depths[index],
+            startPct = startPct,
+            endPct = endPct,
+        )
+    }
+}
+
+private fun computeChapterDepths(chapters: List<ChapterProgressSource>): IntArray {
+    val depths = IntArray(chapters.size)
+    val stack = ArrayDeque<Int>()
+    for (index in chapters.indices) {
+        val level = chapters[index].level
+        while (stack.isNotEmpty() && chapters[stack.last()].level >= level) {
+            stack.removeLast()
+        }
+        depths[index] = if (stack.isEmpty()) 0 else depths[stack.last()] + 1
+        stack.addLast(index)
+    }
+    return depths
+}
+
+fun chapterIndexAtPercent(ranges: List<ChapterProgressRange>?, percent: Double): Int? {
+    if (ranges.isNullOrEmpty() || !percent.isFinite()) return null
+    val pct = percent.coerceIn(0.0, 100.0)
+    for (r in ranges) {
+        if (pct >= r.startPct && pct < r.endPct) return r.index
+    }
+    return ranges.last().index
 }
 
 sealed interface ProgressRangeParseResult {

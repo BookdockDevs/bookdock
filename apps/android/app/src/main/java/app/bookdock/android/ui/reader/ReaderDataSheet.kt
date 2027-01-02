@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +29,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -92,6 +94,7 @@ internal fun ReaderDataSheet(
     onLoadMoreSessions: () -> Unit,
     onAddTime: suspend (ArchiveTimeInput, String) -> Result<Unit>,
     onUpdateSession: suspend (ReadingSession, ArchiveTimeInput) -> Result<Unit>,
+    onLoadChapters: (suspend () -> List<app.bookdock.android.model.ChapterProgressSource>)? = null,
     onDeleteSession: suspend (String) -> Result<Unit>,
     onUpdateCompletion: suspend (ReadingCompletion, Long) -> Result<Unit>,
     onDeleteCompletion: suspend (String) -> Result<Unit>,
@@ -170,11 +173,14 @@ internal fun ReaderDataSheet(
         effectiveCompletions.isEmpty() &&
         effectiveReadingDays == 0
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     BookdockSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = colors.groupedCanvas,
+        showDragHandle = false,
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.94f)) {
             // Header
             Row(
                 modifier = Modifier
@@ -315,6 +321,7 @@ internal fun ReaderDataSheet(
                     result
                 },
             ),
+            loadChapters = onLoadChapters,
             onDismiss = { showAddTime = false },
         )
     }
@@ -329,6 +336,7 @@ internal fun ReaderDataSheet(
                     result
                 },
             ),
+            loadChapters = onLoadChapters,
             onDismiss = { editingSession = null },
         )
     }

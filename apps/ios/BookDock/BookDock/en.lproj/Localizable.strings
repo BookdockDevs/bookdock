@@ -1980,3 +1980,8 @@
 "保存图片失败" = "Failed to save image";
 "查看书籍" = "View Book";
 "原位置不可用" = "Location unavailable";
+"进度" = "Progress";
+"章节" = "Chapter";
+"起始章节" = "Start Chapter";
+"结束章节" = "End Chapter";
+"请选择" = "Select";

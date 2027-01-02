@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 
 import {
   buildChapterPercentRanges,
+  buildChapterProgressRanges,
   chapterAtPercent,
   chapterIndexAtFraction,
   sectionFractionBoundaries,
@@ -34,6 +35,35 @@ describe('buildChapterPercentRanges', () => {
     expect(buildChapterPercentRanges([])).toBeNull()
     expect(buildChapterPercentRanges([chapter(0)])).toBeNull()
     expect(buildChapterPercentRanges([{ ...chapter(10), wordCount: undefined }])).toBeNull()
+  })
+})
+
+describe('buildChapterProgressRanges', () => {
+  it('prefers valid offsets when present', () => {
+    const ranges = buildChapterProgressRanges([
+      { title: '第一卷', startOffset: 0, endOffset: 0, wordCount: 0 },
+      { title: '第一章', startOffset: 0, endOffset: 250, wordCount: 100 },
+      { title: '第二章', startOffset: 250, endOffset: 1000, wordCount: 900 },
+    ])!
+    expect(ranges[0]).toMatchObject({ startPct: 0, endPct: 0 })
+    expect(ranges[1]).toMatchObject({ startPct: 0, endPct: 25 })
+    expect(ranges[2]).toMatchObject({ startPct: 25, endPct: 100 })
+  })
+
+  it('falls back to cumulative word counts and tolerates zero-word headers', () => {
+    const ranges = buildChapterProgressRanges([
+      { title: '封面', startOffset: 0, endOffset: 0, wordCount: 0 },
+      { title: '第一章', startOffset: 0, endOffset: 0, wordCount: 200 },
+      { title: '第二章', startOffset: 0, endOffset: 0, wordCount: 600 },
+    ])!
+    expect(ranges[0]).toMatchObject({ startPct: 0, endPct: 0 })
+    expect(ranges[1]).toMatchObject({ startPct: 0, endPct: 25 })
+    expect(ranges[2]).toMatchObject({ startPct: 25, endPct: 100 })
+  })
+
+  it('returns null when neither offsets nor word counts are usable', () => {
+    expect(buildChapterProgressRanges([])).toBeNull()
+    expect(buildChapterProgressRanges([{ title: '第一章', startOffset: 0, endOffset: 0, wordCount: 0 }])).toBeNull()
   })
 })
 

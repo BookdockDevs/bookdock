@@ -509,6 +509,7 @@ fun RootScreen(
                                     else Result.failure(IllegalStateException("Book not in library"))
                                 },
                                 onUpdateSession = { session, input -> viewModel.updateArchiveSession(target, libraryBook, session, input) },
+                                onLoadChapters = { viewModel.loadBookChaptersForProgress(target.bookId, target.isDevice) },
                                 onDeleteSession = { sessionId ->
                                     if (libraryBook != null) viewModel.deleteArchiveSession(libraryBook, sessionId)
                                     else Result.failure(IllegalStateException("Book not in library"))
@@ -2091,6 +2092,11 @@ fun RootScreen(
                         val target = readerArchiveTarget
                         if (target != null) viewModel.updateArchiveSession(target, readerLibraryBook, session, input)
                         else Result.failure(IllegalStateException("Sample book"))
+                    },
+                    onLoadReaderChapters = {
+                        val target = readerArchiveTarget
+                        if (target != null) viewModel.loadBookChaptersForProgress(target.bookId, target.isDevice)
+                        else emptyList()
                     },
                     onDeleteReaderDataSession = { sessionId ->
                         if (readerLibraryBook != null) viewModel.deleteArchiveSession(readerLibraryBook, sessionId)

@@ -3,6 +3,7 @@ import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import type { Chapter } from '@bookdock/shared'
 
 import { useBookChapters as useRemoteBookChapters } from '@/api/hooks/useBookChapters'
+import { useLocalCatalog } from '@/features/reading-data/catalog-source-context'
 import { useLocalReader } from '@/features/reading-data/reader-source-context'
 import { useTranslation } from '@/hooks/useTranslation'
 
@@ -14,8 +15,9 @@ export interface ReaderChapterView extends Omit<Chapter, 'startOffset' | 'endOff
 
 export function useBookChapters(bookId: string, enabled = true): UseQueryResult<{ data: ReaderChapterView[] }> {
   const local = useLocalReader()
+  const localCatalog = useLocalCatalog()
   const _ = useTranslation()
-  const remote = useRemoteBookChapters(bookId, enabled && !local)
+  const remote = useRemoteBookChapters(bookId, enabled && !local && !localCatalog)
   const localQuery = useQuery({
     queryKey: ['chapters', local?.namespace ?? null],
     queryFn: async ({ signal }): Promise<{ data: ReaderChapterView[] }> => {

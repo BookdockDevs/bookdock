@@ -731,6 +731,20 @@ class DevicePreferences(context: Context) {
         prefs.edit { putString(KEY_SPEECH_PREFS, preferences.clamped().toJson().toString()) }
     }
 
+    fun loadManualProgressMode(): String =
+        prefs.getString(KEY_MANUAL_PROGRESS_MODE, "percent") ?: "percent"
+
+    fun saveManualProgressMode(mode: String) {
+        prefs.edit { putString(KEY_MANUAL_PROGRESS_MODE, mode) }
+    }
+
+    fun loadManualRecordStartTime(): Boolean =
+        prefs.getBoolean(KEY_MANUAL_RECORD_START_TIME, false)
+
+    fun saveManualRecordStartTime(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_MANUAL_RECORD_START_TIME, enabled) }
+    }
+
     private companion object {
         const val KEY_DEVICE_CONFIG = "bookdock.reader.deviceConfig"
         const val KEY_THEME_MODE = "reader_theme_mode"
@@ -793,5 +807,7 @@ class DevicePreferences(context: Context) {
         const val KEY_TRANSLATION_ENGINE_ID = "bookdock.reader.translationEngineID"
         const val KEY_TRANSLATION_TARGET_LANG = "bookdock.reader.translationTargetLang"
         const val KEY_SPEECH_PREFS = "bookdock.reader.speechPreferences"
+        const val KEY_MANUAL_PROGRESS_MODE = "archive_manual_progress_mode"
+        const val KEY_MANUAL_RECORD_START_TIME = "archive_manual_record_start_time"
     }
 }

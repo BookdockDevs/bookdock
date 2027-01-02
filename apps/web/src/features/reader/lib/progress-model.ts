@@ -30,6 +30,44 @@ export function buildChapterPercentRanges(chapters: Chapter[] | undefined): Chap
   return ranges
 }
 
+export interface ChapterProgressSource {
+  title: string
+  startOffset?: number | null
+  endOffset?: number | null
+  wordCount?: number | null
+}
+
+// Flat chapter-to-percent ranges for manual record entry. Prefers byte/char
+// offsets when populated (TXT) and falls back to cumulative word counts (EPUB,
+// local reader), allowing zero-word title/volume entries as zero-width points.
+export function buildChapterProgressRanges(chapters: readonly ChapterProgressSource[] | undefined): ChapterPercentRange[] | null {
+  if (!chapters || chapters.length === 0) return null
+  const hasOffsets = chapters.every(
+    (c) => typeof c.startOffset === 'number' && Number.isFinite(c.startOffset) && typeof c.endOffset === 'number' && Number.isFinite(c.endOffset),
+  )
+  if (hasOffsets) {
+    const totalOffset = chapters.reduce((max, c) => Math.max(max, c.endOffset ?? 0), 0)
+    const hasSpan = chapters.some((c) => (c.endOffset ?? 0) > (c.startOffset ?? 0))
+    if (totalOffset > 0 && hasSpan) {
+      return chapters.map((c, index) => {
+        const start = Math.max(0, Math.min(totalOffset, c.startOffset ?? 0))
+        const end = Math.max(start, Math.min(totalOffset, c.endOffset ?? start))
+        return { index, title: c.title, startPct: (start / totalOffset) * 100, endPct: (end / totalOffset) * 100 }
+      })
+    }
+  }
+
+  const counts = chapters.map((c) => Math.max(0, typeof c.wordCount === 'number' && Number.isFinite(c.wordCount) ? c.wordCount : 0))
+  const totalWords = counts.reduce((sum, n) => sum + n, 0)
+  if (totalWords <= 0) return null
+  let acc = 0
+  return chapters.map((c, index) => {
+    const startPct = (acc / totalWords) * 100
+    acc += counts[index]!
+    return { index, title: c.title, startPct, endPct: (acc / totalWords) * 100 }
+  })
+}
+
 export function chapterAtPercent(ranges: ChapterPercentRange[] | null, percent: number): ChapterPercentRange | null {
   if (!ranges || ranges.length === 0) return null
   const pct = Math.max(0, Math.min(100, percent))

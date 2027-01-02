@@ -38,6 +38,7 @@
 - Qidian metadata lookup now fills tags from reader tags and uses larger 600px cover images.
 - Collected books from shared libraries now show their source library in the More Info section of book details.
 - Reader contents now show up to two lines for long chapter titles before truncating, so the distinguishing part of a title stays visible on iPhone.
+- Manual reading records now support selecting start and end chapters (in addition to percentage progress) for books with chapter offsets or word counts, converting selections into compatible progress ranges, supporting single-chapter logging, and remembering your preferred input mode and start-time toggle on the device.
 
 ### 中文
 
@@ -75,6 +76,7 @@
 - 起点元数据查询现在会从读者标签填充标签，并使用更清晰的 600px 封面。
 - 从共享书库收藏的书籍现在会在书籍详情的「更多信息」中显示来源书库。
 - 阅读目录中的长章节标题最多显示两行再省略，iPhone 上也能看清标题后半段的区分信息。
+- 补录阅读时长现在除了按百分比填写外，还支持按起止章节选择（适用于具备章节偏移或字数的书籍），自动换算为兼容的进度区间、支持单章记录，并会在本机记住偏好的录入模式与「记录开始时间」开关。
 
 ## [1.0.0]
 

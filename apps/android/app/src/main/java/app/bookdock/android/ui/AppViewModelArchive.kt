@@ -1094,6 +1094,9 @@ fun AppViewModel.loadBookArchive(target: BookArchiveTarget, libraryBook: Library
     if (!target.isDevice && target.accountScope != state.connectedAccount?.scopeKey) return
     val same = state.archiveOwner == target
     if (!same) resetArchiveDetail(target)
+    if (cachedBookChaptersForProgress(target.bookId, target.isDevice) == null) {
+        scope.launch { loadBookChaptersForProgress(target.bookId, target.isDevice) }
+    }
     val cacheKey = archiveBookKey(target)
     val detail = if (force) null else bookCache.fresh(cacheKey)
     val notes = if (force) null else notesCache.fresh(cacheKey)
@@ -1822,6 +1825,45 @@ suspend fun AppViewModel.clearArchiveData(
 
 fun AppViewModel.openBookAtCfi(item: LibraryBookItem, cfi: String, revisionId: String?) {
     openBook(item, overrideCfi = cfi, expectedRevisionId = revisionId)
+}
+
+private val bookChaptersProgressCache =
+    java.util.concurrent.ConcurrentHashMap<String, List<app.bookdock.android.model.ChapterProgressSource>>()
+
+private fun AppViewModel.chapterProgressCacheKey(bookId: String, isDevice: Boolean): String {
+    val scope = if (isDevice) "device" else _state.value.connectedAccount?.scopeKey.orEmpty()
+    return "$scope:$bookId"
+}
+
+fun AppViewModel.cachedBookChaptersForProgress(
+    bookId: String,
+    isDevice: Boolean,
+): List<app.bookdock.android.model.ChapterProgressSource>? =
+    bookChaptersProgressCache[chapterProgressCacheKey(bookId, isDevice)]
+
+suspend fun AppViewModel.loadBookChaptersForProgress(
+    bookId: String,
+    isDevice: Boolean,
+): List<app.bookdock.android.model.ChapterProgressSource> {
+    val cacheKey = chapterProgressCacheKey(bookId, isDevice)
+    bookChaptersProgressCache[cacheKey]?.let { return it }
+    return withContext(Dispatchers.IO) {
+        try {
+            val loaded = if (isDevice) {
+                val book = vault.getBook(bookId, includeTrashed = false) ?: return@withContext emptyList()
+                app.bookdock.android.data.device.DeviceReadingWordCount.readLocalChapterProgress(book, vault)
+            } else {
+                val server = activeServer ?: return@withContext emptyList()
+                server.bookChapters(bookId, showHidden = _state.value.showsHiddenBooks)
+            }
+            bookChaptersProgressCache[cacheKey] = loaded
+            loaded
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 }
 
 suspend fun AppViewModel.addRetroactiveReadingTime(
