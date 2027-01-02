@@ -1325,7 +1325,7 @@ class RemoteReadingStore internal constructor(
                         try {
                             deleteReceipt = deleteMark(bookId, op)
                         } catch (e: ServerException.Api) {
-                            if (e.httpStatus == 404 && e.code == "ANNOTATION_NOT_FOUND") {
+                            if (e.httpStatus == 404 && ReadingSyncFailurePolicy.current.isDeleteAlreadyApplied(e)) {
                                 deleteReceipt = null
                             } else {
                                 throw e
@@ -1450,7 +1450,7 @@ class RemoteReadingStore internal constructor(
                     }
                     if (retryUpload) continue
                 }
-                val annotationNotFound = e is ServerException.Api && e.code == "ANNOTATION_NOT_FOUND"
+                val annotationNotFound = e is ServerException.Api && ReadingSyncFailurePolicy.current.isDeleteAlreadyApplied(e)
                 val failure = if (annotationNotFound || missingFile) ReadingSyncFailureKind.REJECTED else classifySyncFailure(e)
                 val missingId = if (annotationNotFound && op.kind == AnnotationOpKind.EDIT) {
                     try {
@@ -1945,22 +1945,10 @@ class RemoteReadingStore internal constructor(
         private const val SHARED_GRANT_TTL_MS = 5L * 60L * 1000L
 
         /**
-         * Matches `packages/shared/src/reading-sync-failures.json`.
+         * Classifies sync failures using the bundled `reading-sync-failures.json` policy.
          */
-        fun classifySyncFailure(error: ServerException): ReadingSyncFailureKind {
-            if (error.isTransportFailure || error.isUnauthorized) return ReadingSyncFailureKind.TRANSIENT
-            if (error !is ServerException.Api) return ReadingSyncFailureKind.TRANSIENT
-            when (error.code) {
-                "READING_PROGRESS_CONFLICT" -> return ReadingSyncFailureKind.PROGRESS_CONFLICT
-                "READER_REVISION_CHANGED" -> return ReadingSyncFailureKind.REVISION_CHANGED
-                "FORBIDDEN" -> return ReadingSyncFailureKind.PERMISSION
-            }
-            return when (error.httpStatus) {
-                403, 404, 410 -> ReadingSyncFailureKind.PERMISSION
-                400, 409, 413, 422 -> ReadingSyncFailureKind.REJECTED
-                else -> ReadingSyncFailureKind.TRANSIENT
-            }
-        }
+        fun classifySyncFailure(error: ServerException): ReadingSyncFailureKind =
+            ReadingSyncFailurePolicy.current.classify(error)
 
         private fun encodeState(state: ServerBookReadingState): JSONObject = JSONObject().apply {
             put("bookId", state.bookId)

@@ -6,6 +6,7 @@ apps/web/node_modules/.tmp/
 data/
 !/apps/android/app/src/main/java/app/bookdock/android/data/
 !/apps/android/app/src/test/java/app/bookdock/android/data/
+!/apps/ios/BookDock/BookDock/Data/
 .env
 .env.local
 .env.*

@@ -92,7 +92,7 @@ sealed class ServerException(message: String) : IOException(message) {
      * pending writes are preserved until the user signs back in.
      */
     val isPermissionOrMissing: Boolean
-        get() = this is Api && !isUnauthorized && (httpStatus in setOf(403, 404, 410) || code == "FORBIDDEN")
+        get() = this is Api && ReadingSyncFailurePolicy.current.isPermissionOrMissing(this)
 
     val isTransportFailure: Boolean
         get() = this is Transport

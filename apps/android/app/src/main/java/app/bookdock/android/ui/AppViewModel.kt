@@ -904,34 +904,49 @@ data class AppUiState(
             return fields.any { it?.contains(trimmedQuery, ignoreCase = true) == true }
         }
 
+        private val pinyinCollator: ThreadLocal<java.text.Collator> = ThreadLocal.withInitial {
+            java.text.Collator.getInstance(java.util.Locale.forLanguageTag("zh-Hans-u-co-pinyin"))
+        }
+
+        private fun compareCatalogText(left: String, right: String): Int =
+            pinyinCollator.get()?.compare(left, right) ?: left.compareTo(right, ignoreCase = true)
+
+        /**
+         * Mirrors `packages/shared/src/library-sort.ts` (`compareBookSortItems`):
+         * pinned books always lead, missing values stay last regardless of direction,
+         * names use `zh-Hans-u-co-pinyin` collation, and `stableId` breaks ties.
+         */
         internal fun sortLibraryItems(
             items: List<LibraryBookItem>,
             field: BookSortField,
             order: BookSortOrder,
         ): List<LibraryBookItem> {
-            val baseComparator: Comparator<LibraryBookItem> = when (field) {
-                BookSortField.LAST_READ -> compareBy<LibraryBookItem> { effectiveLastReadAtMs(it.lastReadAtMs, it.addedAtMs) }
-                BookSortField.TITLE -> Comparator { a, b -> a.title.compareTo(b.title, ignoreCase = true) }
-                BookSortField.AUTHOR -> Comparator { a, b ->
-                    val aa = a.displayAuthor.orEmpty()
-                    val bb = b.displayAuthor.orEmpty()
-                    when {
-                        aa.isEmpty() && bb.isEmpty() -> a.title.compareTo(b.title, ignoreCase = true)
-                        aa.isEmpty() -> 1
-                        bb.isEmpty() -> -1
-                        else -> aa.compareTo(bb, ignoreCase = true)
+            val dir = if (order == BookSortOrder.ASC) 1 else -1
+            return items.sortedWith { a, b ->
+                if (a.pinned != b.pinned) return@sortedWith if (a.pinned) -1 else 1
+                val compared = when (field) {
+                    BookSortField.LAST_READ -> {
+                        val la = effectiveLastReadAtMs(a.lastReadAtMs, a.addedAtMs)
+                        val lb = effectiveLastReadAtMs(b.lastReadAtMs, b.addedAtMs)
+                        la.compareTo(lb) * dir
                     }
+                    BookSortField.TITLE -> compareCatalogText(a.title, b.title) * dir
+                    BookSortField.AUTHOR -> {
+                        val aa = a.displayAuthor?.takeIf { it.isNotBlank() }
+                        val bb = b.displayAuthor?.takeIf { it.isNotBlank() }
+                        when {
+                            aa == null && bb == null -> 0
+                            aa == null -> 1
+                            bb == null -> -1
+                            else -> compareCatalogText(aa, bb) * dir
+                        }
+                    }
+                    BookSortField.PROGRESS -> a.progressPercent.compareTo(b.progressPercent) * dir
+                    BookSortField.SIZE -> a.fileSize.compareTo(b.fileSize) * dir
+                    BookSortField.CREATED_AT -> a.addedAtMs.compareTo(b.addedAtMs) * dir
                 }
-                BookSortField.PROGRESS -> compareBy<LibraryBookItem> { it.progressPercent }
-                BookSortField.SIZE -> compareBy<LibraryBookItem> { it.fileSize }
-                BookSortField.CREATED_AT -> compareBy<LibraryBookItem> { it.addedAtMs }
+                if (compared != 0) compared else a.stableId.compareTo(b.stableId)
             }
-            val ordered = if (order == BookSortOrder.DESC) baseComparator.reversed() else baseComparator
-            return items.sortedWith(
-                compareByDescending<LibraryBookItem> { it.pinned }
-                    .then(ordered)
-                    .thenBy { it.stableId }
-            )
         }
     }
 }
@@ -1176,8 +1191,9 @@ class AppViewModel(context: Context) {
     private val readerThemeWrites = Mutex()
     @Volatile
     var trialImages: Map<String, PublicationEntryBytes> = emptyMap()
-    val themeCatalogBridge by lazy { app.bookdock.android.data.device.ThemeCatalogBridge(appContext) }
-    val nativeDomainBridge by lazy { app.bookdock.android.data.device.NativeDomainBridge(appContext) }
+    private val nativeJsHost by lazy { app.bookdock.android.data.device.NativeJsHost(appContext) }
+    val themeCatalogBridge by lazy { app.bookdock.android.data.device.ThemeCatalogBridge(nativeJsHost, ownsHost = false) }
+    val nativeDomainBridge by lazy { app.bookdock.android.data.device.NativeDomainBridge(nativeJsHost, ownsHost = false) }
     val deviceTtsStore by lazy {
         app.bookdock.android.data.device.DeviceTtsStore(
             directory = File(appContext.filesDir, "TTS"),
@@ -1209,7 +1225,7 @@ class AppViewModel(context: Context) {
             directory = appContext.filesDir,
             provider = app.bookdock.android.data.device.DeviceAiProvider(metadataSecretStore),
             kvStore = kv,
-            jsEngine = app.bookdock.android.data.device.NativeAiJsBridge(appContext),
+            jsEngine = app.bookdock.android.data.device.NativeAiJsBridge(nativeJsHost, ownsHost = false),
         )
     }
     val deviceHistoryImport = app.bookdock.android.data.device.DeviceHistoryImport(

@@ -1,151 +1,24 @@
 package app.bookdock.android.data.device
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.core.net.toUri
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
 import app.bookdock.android.model.ThemeCatalogOps
 import app.bookdock.android.model.ThemeCssIssue
-import java.io.ByteArrayInputStream
-import java.io.IOException
-import java.nio.charset.StandardCharsets
-import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Lazily-initialized offscreen WebView wrapper around `assets/reader/native-catalog.js`
- * providing shared theme validation, smart palette generation, CSS remapping, and
- * highlight regex capture-group counting.
+ * Wrapper around `assets/reader/native-catalog.js` (`globalThis.BookDockCatalog`) backed by
+ * the shared [NativeJsHost], providing shared theme validation, catalog sorting/projection,
+ * rule transfer normalization, and archive export/stats merging.
  */
-class ThemeCatalogBridge(context: Context) : ThemeCatalogOps {
-    private val appContext = context.applicationContext
-    private val mutex = Mutex()
-    private val seq = AtomicLong(0L)
-    private var webView: WebView? = null
-    private var ready: CompletableDeferred<Unit>? = null
-    private val pending = mutableMapOf<Long, CompletableDeferred<String>>()
+class ThemeCatalogBridge internal constructor(
+    private val host: NativeJsHost,
+    private val ownsHost: Boolean,
+) : ThemeCatalogOps {
+    constructor(context: Context) : this(NativeJsHost(context), ownsHost = true)
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun ensureLoaded(): WebView {
-        webView?.let { existing ->
-            ready?.await()
-            return existing
-        }
-        return withContext(Dispatchers.Main) {
-            webView?.let { existing ->
-                ready?.await()
-                return@withContext existing
-            }
-            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                throw IOException("WebView message listener unavailable")
-            }
-            val loaded = CompletableDeferred<Unit>()
-            ready = loaded
-            val view = WebView(appContext)
-            view.settings.javaScriptEnabled = true
-            view.settings.allowFileAccess = false
-            view.settings.allowContentAccess = false
-            view.settings.domStorageEnabled = false
-            view.webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse {
-                    val uri = request.url
-                    if (uri.scheme == "https" && uri.host == HOST) {
-                        when (uri.path) {
-                            "/index.html" -> {
-                                val bytes = INDEX_HTML.toByteArray(StandardCharsets.UTF_8)
-                                return WebResourceResponse("text/html", "UTF-8", 200, "OK", emptyMap(), ByteArrayInputStream(bytes))
-                            }
-                            "/native-catalog.js" -> {
-                                val bytes = runCatching {
-                                    appContext.assets.open("reader/native-catalog.js").use { it.readBytes() }
-                                }.getOrNull() ?: return notFound()
-                                return WebResourceResponse("text/javascript", "UTF-8", 200, "OK", emptyMap(), ByteArrayInputStream(bytes))
-                            }
-                        }
-                    }
-                    return notFound()
-                }
-
-                override fun onPageFinished(v: WebView?, url: String?) {
-                    loaded.complete(Unit)
-                }
-
-                override fun onRenderProcessGone(v: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                    resetOnError(IOException("Catalog bridge renderer terminated"))
-                    return true
-                }
-            }
-            WebViewCompat.addWebMessageListener(view, "bookdockCatalogHost", setOf(ORIGIN)) {
-                    _, message, sourceOrigin, isMainFrame, _ ->
-                if (!isMainFrame || sourceOrigin != ORIGIN_URI) return@addWebMessageListener
-                val payload = runCatching { JSONObject(message.data ?: return@addWebMessageListener) }.getOrNull()
-                    ?: return@addWebMessageListener
-                val id = payload.optLong("id", -1L)
-                val waiter = pending.remove(id) ?: return@addWebMessageListener
-                if (payload.has("error") && !payload.isNull("error")) {
-                    waiter.completeExceptionally(IOException(payload.optString("error", "Catalog JS error")))
-                } else {
-                    waiter.complete(payload.optString("result", "null"))
-                }
-            }
-            webView = view
-            view.loadUrl("$ORIGIN/index.html")
-            try {
-                withTimeout(15_000L) { loaded.await() }
-            } catch (e: Throwable) {
-                resetOnError(e)
-                throw e
-            }
-            view
-        }
-    }
-
-    private fun resetOnError(error: Throwable) {
-        val toFail = pending.values.toList()
-        pending.clear()
-        toFail.forEach { it.completeExceptionally(error) }
-        ready?.completeExceptionally(error)
-        ready = null
-        val old = webView
-        webView = null
-        old?.post { old.destroy() }
-    }
-
-    private suspend fun callJs(expression: String): String = mutex.withLock {
-        val view = ensureLoaded()
-        val id = seq.incrementAndGet()
-        val waiter = CompletableDeferred<String>()
-        withContext(Dispatchers.Main) {
-            pending[id] = waiter
-            val wrapper = """
-                try {
-                  const value = ($expression);
-                  bookdockCatalogHost.postMessage(JSON.stringify({ id: $id, result: JSON.stringify(value ?? null) }));
-                } catch (e) {
-                  bookdockCatalogHost.postMessage(JSON.stringify({ id: $id, error: (e && e.message) ? e.message : String(e) }));
-                }
-            """.trimIndent()
-            view.evaluateJavascript(wrapper, null)
-        }
-        try {
-            withTimeout(15_000L) { waiter.await() }
-        } finally {
-            pending.remove(id)
-        }
-    }
+    private suspend fun callJs(expression: String): String =
+        host.evalJson(NativeJsHost.BUNDLE_CATALOG, expression, timeoutMs = 15_000L)
 
     override suspend fun initialThemeLibrary(): String {
         val raw = callJs("globalThis.BookDockCatalog.initialThemeLibrary()")
@@ -219,25 +92,74 @@ class ThemeCatalogBridge(context: Context) : ThemeCatalogOps {
         return text to suffix
     }
 
-    fun dispose() {
-        val old = webView
-        webView = null
-        ready = null
-        pending.clear()
-        old?.post { old.destroy() }
+    suspend fun sortCatalogBookIds(rows: JSONArray, sortBy: String, direction: String): List<String> {
+        val out = callJs(
+            "globalThis.BookDockCatalog.sortCatalogBookIDs($rows, ${JSONObject.quote(sortBy)}, ${JSONObject.quote(direction)})",
+        )
+        val arr = runCatching { JSONArray(out) }.getOrNull() ?: return emptyList()
+        return List(arr.length()) { arr.optString(it) }.filter { it.isNotEmpty() }
     }
 
-    private companion object {
-        const val HOST = "bookdock-catalog.androidplatform.net"
-        const val ORIGIN = "https://$HOST"
-        val ORIGIN_URI = ORIGIN.toUri()
-        const val INDEX_HTML = """
-            <!doctype html>
-            <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'">
-            <script src="native-catalog.js"></script>
-        """
+    suspend fun sortBookIds(rows: JSONArray, direction: String): List<String> {
+        val out = callJs("globalThis.BookDockCatalog.sortBookIDs($rows, ${JSONObject.quote(direction)})")
+        val arr = runCatching { JSONArray(out) }.getOrNull() ?: return emptyList()
+        return List(arr.length()) { arr.optString(it) }.filter { it.isNotEmpty() }
+    }
 
-        fun notFound(): WebResourceResponse =
-            WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), null)
+    suspend fun sortSidebarItems(rows: JSONArray, preference: JSONObject?): JSONArray {
+        val prefArg = preference?.toString() ?: "undefined"
+        val out = callJs("globalThis.BookDockCatalog.sortSidebarItems($rows, $prefArg)")
+        return runCatching { JSONArray(out) }.getOrDefault(JSONArray())
+    }
+
+    suspend fun tocRulePresets(): JSONArray {
+        val out = callJs("globalThis.BookDockCatalog.tocRulePresets()")
+        return runCatching { JSONArray(out) }.getOrDefault(JSONArray())
+    }
+
+    suspend fun normalizeRuleTransfer(kind: String, value: JSONObject): JSONObject {
+        val out = callJs("globalThis.BookDockCatalog.normalizeRuleTransfer(${JSONObject.quote(kind)}, $value)")
+        return JSONObject(out)
+    }
+
+    suspend fun mergeNativeReadingSummary(remote: JSONObject, device: JSONObject): JSONObject {
+        val out = callJs("globalThis.BookDockCatalog.mergeNativeReadingSummary($remote, $device)")
+        return JSONObject(out)
+    }
+
+    suspend fun mergeNativeArchiveStats(remote: JSONObject, device: JSONObject): JSONObject {
+        val out = callJs("globalThis.BookDockCatalog.mergeNativeArchiveStats($remote, $device)")
+        return JSONObject(out)
+    }
+
+    suspend fun mergeDaily(remote: JSONArray, device: JSONArray): JSONArray {
+        val out = callJs("globalThis.BookDockCatalog.mergeDaily($remote, $device)")
+        return runCatching { JSONArray(out) }.getOrDefault(JSONArray())
+    }
+
+    suspend fun resolveNativeReadingBackground(input: JSONObject): String? {
+        val out = callJs("globalThis.BookDockCatalog.resolveNativeReadingBackground($input)")
+        val trimmed = out.trim()
+        return if (trimmed == "null" || trimmed.isEmpty()) null else JSONArray("[$trimmed]").optString(0).takeIf { it.isNotEmpty() }
+    }
+
+    suspend fun projectDeviceCatalog(organization: JSONObject, rows: JSONArray, showHidden: Boolean = false): JSONObject {
+        val out = callJs("globalThis.BookDockCatalog.project($organization, $rows, $showHidden)")
+        return JSONObject(out)
+    }
+
+    suspend fun matchingCatalogIds(rows: JSONArray, filter: JSONObject): Set<String> {
+        val out = callJs("globalThis.BookDockCatalog.matchingIDs($rows, $filter)")
+        val arr = runCatching { JSONArray(out) }.getOrNull() ?: return emptySet()
+        return buildSet {
+            for (i in 0 until arr.length()) {
+                val id = arr.optString(i)
+                if (id.isNotEmpty()) add(id)
+            }
+        }
+    }
+
+    fun dispose() {
+        if (ownsHost) host.dispose()
     }
 }

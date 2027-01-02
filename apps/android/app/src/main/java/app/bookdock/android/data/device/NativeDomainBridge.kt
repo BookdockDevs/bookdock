@@ -1,147 +1,84 @@
 package app.bookdock.android.data.device
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.core.net.toUri
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
-import java.io.ByteArrayInputStream
-import java.io.IOException
-import java.nio.charset.StandardCharsets
-import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Lazily-initialized offscreen WebView wrapper around `assets/reader/native-domain.js`
- * (`globalThis.BookDockDomain`) matching iOS `NativeDomain.swift`.
+ * Wrapper around `assets/reader/native-domain.js` (`globalThis.BookDockDomain`) backed by
+ * the shared [NativeJsHost], matching iOS `NativeDomain.swift`.
  */
-class NativeDomainBridge(context: Context) {
-    private val appContext = context.applicationContext
-    private val mutex = Mutex()
-    private val seq = AtomicLong(0L)
-    private var webView: WebView? = null
-    private var ready: CompletableDeferred<Unit>? = null
-    private val pending = mutableMapOf<Long, CompletableDeferred<String>>()
+class NativeDomainBridge internal constructor(
+    private val host: NativeJsHost,
+    private val ownsHost: Boolean,
+) {
+    constructor(context: Context) : this(NativeJsHost(context), ownsHost = true)
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun ensureLoaded(): WebView {
-        webView?.let { existing ->
-            ready?.await()
-            return existing
-        }
-        return withContext(Dispatchers.Main) {
-            webView?.let { existing ->
-                ready?.await()
-                return@withContext existing
-            }
-            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                throw IOException("WebView message listener unavailable")
-            }
-            val loaded = CompletableDeferred<Unit>()
-            ready = loaded
-            val view = WebView(appContext)
-            view.settings.javaScriptEnabled = true
-            view.settings.allowFileAccess = false
-            view.settings.allowContentAccess = false
-            view.settings.domStorageEnabled = false
-            view.webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse {
-                    val uri = request.url
-                    if (uri.scheme == "https" && uri.host == HOST) {
-                        when (uri.path) {
-                            "/index.html" -> {
-                                val bytes = INDEX_HTML.toByteArray(StandardCharsets.UTF_8)
-                                return WebResourceResponse("text/html", "UTF-8", 200, "OK", emptyMap(), ByteArrayInputStream(bytes))
-                            }
-                            "/native-domain.js" -> {
-                                val bytes = runCatching {
-                                    appContext.assets.open("reader/native-domain.js").use { it.readBytes() }
-                                }.getOrNull() ?: return notFound()
-                                return WebResourceResponse("text/javascript", "UTF-8", 200, "OK", emptyMap(), ByteArrayInputStream(bytes))
-                            }
-                        }
-                    }
-                    return notFound()
-                }
+    private suspend fun callJs(expression: String): String =
+        host.evalJson(NativeJsHost.BUNDLE_DOMAIN, expression, timeoutMs = 30_000L)
 
-                override fun onPageFinished(v: WebView?, url: String?) {
-                    loaded.complete(Unit)
-                }
-
-                override fun onRenderProcessGone(v: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                    resetOnError(IOException("Domain bridge renderer terminated"))
-                    return true
-                }
-            }
-            WebViewCompat.addWebMessageListener(view, "bookdockDomainHost", setOf(ORIGIN)) {
-                    _, message, sourceOrigin, isMainFrame, _ ->
-                if (!isMainFrame || sourceOrigin != ORIGIN_URI) return@addWebMessageListener
-                val payload = runCatching { JSONObject(message.data ?: return@addWebMessageListener) }.getOrNull()
-                    ?: return@addWebMessageListener
-                val id = payload.optLong("id", -1L)
-                val waiter = pending.remove(id) ?: return@addWebMessageListener
-                if (payload.has("error") && !payload.isNull("error")) {
-                    waiter.completeExceptionally(IOException(payload.optString("error", "Domain JS error")))
-                } else {
-                    waiter.complete(payload.optString("result", "null"))
-                }
-            }
-            webView = view
-            view.loadUrl("$ORIGIN/index.html")
-            try {
-                withTimeout(15_000L) { loaded.await() }
-            } catch (e: Throwable) {
-                resetOnError(e)
-                throw e
-            }
-            view
-        }
+    suspend fun limits(): JSONObject {
+        val out = callJs("globalThis.BookDockDomain.limits()")
+        return JSONObject(out)
     }
 
-    private fun resetOnError(error: Throwable) {
-        val toFail = pending.values.toList()
-        pending.clear()
-        toFail.forEach { it.completeExceptionally(error) }
-        ready?.completeExceptionally(error)
-        ready = null
-        val old = webView
-        webView = null
-        old?.post { old.destroy() }
+    suspend fun validateTransfer(payloadJson: String): Boolean {
+        val out = callJs("globalThis.BookDockDomain.validateTransfer(${JSONObject.quote(payloadJson)})")
+        return out.trim() == "true"
     }
 
-    private suspend fun callJs(expression: String): String = mutex.withLock {
-        val view = ensureLoaded()
-        val id = seq.incrementAndGet()
-        val waiter = CompletableDeferred<String>()
-        withContext(Dispatchers.Main) {
-            pending[id] = waiter
-            val wrapper = """
-                try {
-                  const value = ($expression);
-                  bookdockDomainHost.postMessage(JSON.stringify({ id: $id, result: JSON.stringify(value ?? null) }));
-                } catch (e) {
-                  bookdockDomainHost.postMessage(JSON.stringify({ id: $id, error: (e && e.message) ? e.message : String(e) }));
-                }
-            """.trimIndent()
-            view.evaluateJavascript(wrapper, null)
+    suspend fun errorKeyByCode(code: String): String? {
+        val out = callJs("globalThis.BookDockDomain.getErrorKeyByCode(${JSONObject.quote(code)})")
+        val trimmed = out.trim()
+        return if (trimmed == "null" || trimmed.isEmpty()) null else JSONArray("[$trimmed]").optString(0).takeIf { it.isNotEmpty() }
+    }
+
+    suspend fun reviewExcerpt(body: String, maxLength: Int? = null): String {
+        val expr = if (maxLength != null) {
+            "globalThis.BookDockDomain.reviewExcerpt(${JSONObject.quote(body)}, $maxLength)"
+        } else {
+            "globalThis.BookDockDomain.reviewExcerpt(${JSONObject.quote(body)})"
         }
-        try {
-            withTimeout(30_000L) { waiter.await() }
-        } finally {
-            pending.remove(id)
-        }
+        val out = callJs(expr)
+        return JSONArray("[$out]").optString(0, "")
+    }
+
+    suspend fun shareSpecification(): JSONObject {
+        val out = callJs("globalThis.BookDockDomain.shareSpecification()")
+        return JSONObject(out)
+    }
+
+    suspend fun shareCopy(body: String, quote: String, idea: Boolean): JSONObject {
+        val out = callJs(
+            "globalThis.BookDockDomain.shareCopy(${JSONObject.quote(body)}, ${JSONObject.quote(quote)}, $idea)",
+        )
+        return JSONObject(out)
+    }
+
+    suspend fun shareDate(year: Int, month: Int, day: Int): JSONObject {
+        val components = JSONObject().put("year", year).put("month", month).put("day", day)
+        val out = callJs("globalThis.BookDockDomain.shareDate($components)")
+        return JSONObject(out)
+    }
+
+    suspend fun shareFileNameForDay(year: Int, month: Int, day: Int): String {
+        val components = JSONObject().put("year", year).put("month", month).put("day", day)
+        val out = callJs("globalThis.BookDockDomain.shareFileNameForDay($components)")
+        return JSONArray("[$out]").getString(0)
+    }
+
+    suspend fun deviceReadingProjection(booksJson: String, range: JSONObject): JSONObject {
+        val out = callJs(
+            "globalThis.BookDockDomain.deviceReadingProjection(${JSONObject.quote(booksJson)}, $range)",
+        )
+        return JSONObject(out)
+    }
+
+    suspend fun deviceReadingSummary(booksJson: String, today: String): JSONObject {
+        val out = callJs(
+            "globalThis.BookDockDomain.deviceReadingSummary(${JSONObject.quote(booksJson)}, ${JSONObject.quote(today)})",
+        )
+        return JSONObject(out)
     }
 
     suspend fun legadoPreview(shelfJson: String, notesJson: String, durationsJson: String): JSONObject {
@@ -212,24 +149,6 @@ class NativeDomainBridge(context: Context) {
     }
 
     fun dispose() {
-        val old = webView
-        webView = null
-        ready = null
-        pending.clear()
-        old?.post { old.destroy() }
-    }
-
-    private companion object {
-        const val HOST = "bookdock-domain.androidplatform.net"
-        const val ORIGIN = "https://$HOST"
-        val ORIGIN_URI = ORIGIN.toUri()
-        const val INDEX_HTML = """
-            <!doctype html>
-            <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'">
-            <script src="native-domain.js"></script>
-        """
-
-        fun notFound(): WebResourceResponse =
-            WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), null)
+        if (ownsHost) host.dispose()
     }
 }

@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application") version "9.2.0"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
+    id("org.jetbrains.kotlin.plugin.serialization") version "2.2.10"
 }
 
 val repositoryRoot = rootProject.layout.projectDirectory.dir("../..")
@@ -26,7 +27,7 @@ val stageReaderAssets by tasks.registering(Sync::class) {
     into(readerAssets)
     into("reader") {
         from(readerOutput) {
-            include("reader.js", "reader-core.js", "native-domain.js", "native-ai.js", "native-catalog.js", "native-dictionary.js", "native-metadata.js", "native-personal-source.js", "native-theme-package.js", "native-reading-import.js", "native-book-export.js", "reader-highlight-worker.js", "reader-replacement-worker.js", "builtin-font-downloads.json", "BookDock-LICENSE.txt")
+            include("reader.js", "reader-core.js", "native-domain.js", "native-ai.js", "native-catalog.js", "native-dictionary.js", "native-metadata.js", "native-personal-source.js", "native-theme-package.js", "native-reading-import.js", "native-book-export.js", "reader-highlight-worker.js", "reader-replacement-worker.js", "reading-sync-failures.json", "builtin-font-downloads.json", "BookDock-LICENSE.txt")
         }
         from(repositoryRoot.file("apps/ios/BookDock/BookDock/epub-sample.epub"))
         into("font-previews") {
@@ -98,6 +99,7 @@ dependencies {
     implementation("androidx.glance:glance-appwidget:1.2.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")

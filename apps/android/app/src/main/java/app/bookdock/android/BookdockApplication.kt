@@ -24,6 +24,7 @@ class BookdockApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        app.bookdock.android.data.server.ReadingSyncFailurePolicy.initialize(this)
         ReadingTimerNotification.clearOrphan(this)
         // Re-render placed widgets on cold start so app upgrades never stay stuck on initialLayout.
         widgetRestoreScope.launch {

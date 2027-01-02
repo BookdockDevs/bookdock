@@ -1,5 +1,6 @@
 package app.bookdock.android.model
 
+import kotlinx.serialization.Serializable
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -55,6 +56,7 @@ data class ServerLibrary(
     val isJoined: Boolean get() = canManage || relation == "member"
 }
 
+@Serializable
 data class DeviceBookMetadata(
     val title: String? = null,
     val authors: List<String> = emptyList(),
@@ -81,12 +83,13 @@ enum class ReaderReadStatus(val rawValue: String) {
     }
 }
 
+@Serializable
 data class DeviceBook(
     val id: String, // UUID string, never a server ID
     val title: String,
     val authors: List<String> = emptyList(),
-    val format: String, // "epub" | "txt"
-    val fileName: String,
+    val format: String = "epub", // "epub" | "txt"
+    val fileName: String = "",
     val fileSize: Long = 0L,
     val contentRevision: String = "initial",
     val hasCover: Boolean = false,
