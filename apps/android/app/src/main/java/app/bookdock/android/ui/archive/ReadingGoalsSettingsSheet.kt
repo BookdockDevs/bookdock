@@ -12,13 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,14 +37,23 @@ import app.bookdock.android.R
 import app.bookdock.android.model.ArchiveTheme
 import app.bookdock.android.model.ReadingGoals
 import app.bookdock.android.model.formatArchiveDuration
+import app.bookdock.android.ui.components.BookdockDualWheelPicker
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
+import app.bookdock.android.ui.components.BookdockSingleWheelPicker
 import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.library.BookDetailSheetHeader
 import app.bookdock.android.ui.theme.BookdockTheme
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private val DAILY_GOAL_HOURS = (0..6).toList()
+private val DAILY_GOAL_MINUTES = (0 until 60 step 5).toList()
+private val WEEKLY_GOAL_HOURS = (0..42).toList()
+private val WEEKLY_GOAL_MINUTES = (0 until 60 step 15).toList()
+private val YEARLY_GOAL_BOOKS = (1..365).toList()
 
 private enum class ExpandedGoal {
     DAILY,
@@ -130,6 +135,9 @@ fun ReadingGoalsSettingsSheet(
                         modifier = Modifier.padding(horizontal = 4.dp),
                     )
                 }
+                val hourUnit = stringResource(R.string.archive_unit_hour)
+                val minuteUnit = stringResource(R.string.archive_unit_minute)
+
                 // Daily Goal Section
                 GoalSettingCard(
                     title = stringResource(R.string.archive_goal_daily_minutes),
@@ -144,11 +152,19 @@ fun ReadingGoalsSettingsSheet(
                         expandedGoal = if (expandedGoal == ExpandedGoal.DAILY) null else ExpandedGoal.DAILY
                     },
                     accent = accent,
-                    onDecrement = { dailyMinutes = (dailyMinutes - 5).coerceAtLeast(5) },
-                    onIncrement = { dailyMinutes = (dailyMinutes + 5).coerceAtMost(360) },
-                    canDecrement = dailyMinutes > 5,
-                    canIncrement = dailyMinutes < 360,
-                )
+                ) {
+                    GoalDurationWheelPicker(
+                        minutes = dailyMinutes,
+                        hoursList = DAILY_GOAL_HOURS,
+                        minuteValues = DAILY_GOAL_MINUTES,
+                        minMinutes = 5,
+                        maxHours = 6,
+                        hourUnit = hourUnit,
+                        minuteUnit = minuteUnit,
+                        enabled = !saving,
+                        onMinutesChange = { dailyMinutes = it },
+                    )
+                }
 
                 // Weekly Goal Section
                 GoalSettingCard(
@@ -164,14 +180,23 @@ fun ReadingGoalsSettingsSheet(
                         expandedGoal = if (expandedGoal == ExpandedGoal.WEEKLY) null else ExpandedGoal.WEEKLY
                     },
                     accent = accent,
-                    onDecrement = { weeklyMinutes = (weeklyMinutes - 15).coerceAtLeast(30) },
-                    onIncrement = { weeklyMinutes = (weeklyMinutes + 15).coerceAtMost(2520) },
-                    canDecrement = weeklyMinutes > 30,
-                    canIncrement = weeklyMinutes < 2520,
-                )
+                ) {
+                    GoalDurationWheelPicker(
+                        minutes = weeklyMinutes,
+                        hoursList = WEEKLY_GOAL_HOURS,
+                        minuteValues = WEEKLY_GOAL_MINUTES,
+                        minMinutes = 30,
+                        maxHours = 42,
+                        hourUnit = hourUnit,
+                        minuteUnit = minuteUnit,
+                        enabled = !saving,
+                        onMinutesChange = { weeklyMinutes = it },
+                    )
+                }
 
                 // Yearly Books Section + footer
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val yearlyFormat = stringResource(R.string.archive_goal_target_books_fmt, 0)
                     GoalSettingCard(
                         title = stringResource(R.string.archive_goal_yearly_books),
                         enabled = yearlyEnabled,
@@ -185,11 +210,20 @@ fun ReadingGoalsSettingsSheet(
                             expandedGoal = if (expandedGoal == ExpandedGoal.YEARLY) null else ExpandedGoal.YEARLY
                         },
                         accent = accent,
-                        onDecrement = { yearlyBooks = (yearlyBooks - 1).coerceAtLeast(1) },
-                        onIncrement = { yearlyBooks = (yearlyBooks + 1).coerceAtMost(365) },
-                        canDecrement = yearlyBooks > 1,
-                        canIncrement = yearlyBooks < 365,
-                    )
+                    ) {
+                        val suffix = yearlyFormat.removePrefix("0")
+                        BookdockSingleWheelPicker(
+                            items = YEARLY_GOAL_BOOKS,
+                            selectedIndex = (yearlyBooks - 1).coerceIn(0, YEARLY_GOAL_BOOKS.lastIndex),
+                            onSelectedIndexChange = { index ->
+                                yearlyBooks = YEARLY_GOAL_BOOKS[index]
+                            },
+                            itemLabel = { "$it$suffix" },
+                            enabled = !saving,
+                            itemHeight = 32.dp,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        )
+                    }
                     Text(
                         text = stringResource(R.string.archive_goals_yearly_footer),
                         fontSize = 12.sp,
@@ -211,10 +245,7 @@ private fun GoalSettingCard(
     expanded: Boolean,
     onValueClick: () -> Unit,
     accent: Color,
-    onDecrement: () -> Unit,
-    onIncrement: () -> Unit,
-    canDecrement: Boolean,
-    canIncrement: Boolean,
+    wheelContent: @Composable () -> Unit,
 ) {
     val colors = BookdockTheme.colors
     BookdockGroupedCard {
@@ -255,22 +286,7 @@ private fun GoalSettingCard(
                 AnimatedVisibility(visible = expanded) {
                     Column {
                         HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            StepCircleButton(Icons.Outlined.Remove, canDecrement, onDecrement)
-                            Text(
-                                text = valueText,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.ink,
-                            )
-                            StepCircleButton(Icons.Outlined.Add, canIncrement, onIncrement)
-                        }
+                        wheelContent()
                     }
                 }
             }
@@ -279,27 +295,51 @@ private fun GoalSettingCard(
 }
 
 @Composable
-private fun StepCircleButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun GoalDurationWheelPicker(
+    minutes: Int,
+    hoursList: List<Int>,
+    minuteValues: List<Int>,
+    minMinutes: Int,
+    maxHours: Int,
+    hourUnit: String,
+    minuteUnit: String,
     enabled: Boolean,
-    onClick: () -> Unit,
+    onMinutesChange: (Int) -> Unit,
 ) {
-    val colors = BookdockTheme.colors
-    Box(
-        modifier = Modifier
-            .size(38.dp)
-            .clip(BookdockShapeTokens.capsule)
-            .background(if (enabled) colors.ink.copy(alpha = 0.08f) else colors.ink.copy(alpha = 0.03f))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (enabled) colors.ink else colors.inkTertiary.copy(alpha = 0.4f),
-            modifier = Modifier.size(18.dp),
-        )
+    val maxMinutes = maxHours * 60
+    val clamped = minutes.coerceIn(minMinutes, maxMinutes)
+    val currentHour = clamped / 60
+    val currentMinute = if (currentHour == maxHours) 0 else clamped % 60
+    val currentMinuteIndex = minuteValues.indices.minByOrNull { abs(minuteValues[it] - currentMinute) } ?: 0
+
+    fun resolveMinutes(selectedHour: Int, selectedMinuteIndex: Int): Int {
+        val selectedMinute = minuteValues[selectedMinuteIndex.coerceIn(0, minuteValues.lastIndex)]
+        if (selectedHour >= maxHours) return maxMinutes
+        val total = selectedHour * 60 + selectedMinute
+        if (total < minMinutes) {
+            return minuteValues.firstOrNull { it >= minMinutes } ?: minuteValues.last()
+        }
+        return total
     }
+
+    BookdockDualWheelPicker(
+        firstItems = hoursList,
+        firstSelectedIndex = currentHour.coerceIn(0, hoursList.lastIndex),
+        onFirstSelectedIndexChange = { hourIndex ->
+            onMinutesChange(resolveMinutes(hoursList[hourIndex], currentMinuteIndex))
+        },
+        firstItemLabel = { "$it $hourUnit" },
+        secondItems = minuteValues,
+        secondSelectedIndex = currentMinuteIndex,
+        onSecondSelectedIndexChange = { minIndex ->
+            onMinutesChange(resolveMinutes(currentHour, minIndex))
+        },
+        secondItemLabel = { "$it $minuteUnit" },
+        firstEnabled = enabled,
+        secondEnabled = enabled,
+        itemHeight = 32.dp,
+        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+    )
 }
 
 private fun snap(value: Int, step: Int, range: IntRange): Int {

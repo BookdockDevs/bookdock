@@ -1,6 +1,5 @@
 package app.bookdock.android.ui.archive
 
-import android.app.TimePickerDialog
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -23,11 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -57,6 +51,7 @@ import app.bookdock.android.model.ReadingSession
 import app.bookdock.android.model.extractReadingConflictDetails
 import app.bookdock.android.model.formatFractionPercent
 import app.bookdock.android.model.parseFractionPercentRange
+import app.bookdock.android.ui.components.BookdockDualWheelPicker
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
@@ -108,6 +103,9 @@ private data class ManualBaseline(
 )
 
 private val TIME_PRESETS_MINUTES = listOf(15, 30, 60, 120)
+private val DURATION_HOURS = (0..24).toList()
+private val DURATION_MINUTES = (0..59).toList()
+private val CLOCK_HOURS_24 = (0..23).toList()
 private val HOUR_MINUTE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -117,7 +115,6 @@ internal fun ArchiveTimeFormSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val zone = remember { ZoneId.systemDefault() }
 
@@ -183,6 +180,7 @@ internal fun ArchiveTimeFormSheet(
     var saving by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var pickingDate by remember { mutableStateOf(false) }
+    var pickingStartTime by remember { mutableStateOf(false) }
 
     fun clearConflicts() {
         if (conflictingIds.isNotEmpty() || replaceOverlaps) {
@@ -435,36 +433,28 @@ internal fun ArchiveTimeFormSheet(
                                 }
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                DurationStepperColumn(
-                                    label = stringResource(R.string.archive_unit_hour),
-                                    value = hours,
-                                    minValue = 0,
-                                    maxValue = 24,
-                                    enabled = !saving,
-                                    modifier = Modifier.weight(1f),
-                                    onValueChange = { next ->
-                                        hours = next
-                                        if (next == 24) minutes = 0
-                                        clearConflicts()
-                                    },
-                                )
-                                DurationStepperColumn(
-                                    label = stringResource(R.string.archive_unit_minute),
-                                    value = minutes,
-                                    minValue = 0,
-                                    maxValue = if (hours == 24) 0 else 59,
-                                    enabled = !saving && hours < 24,
-                                    modifier = Modifier.weight(1f),
-                                    onValueChange = { next ->
-                                        minutes = if (hours == 24) 0 else next
-                                        clearConflicts()
-                                    },
-                                )
-                            }
+                            val hourUnit = stringResource(R.string.archive_unit_hour)
+                            val minuteUnit = stringResource(R.string.archive_unit_minute)
+                            BookdockDualWheelPicker(
+                                firstItems = DURATION_HOURS,
+                                firstSelectedIndex = hours.coerceIn(0, 24),
+                                onFirstSelectedIndexChange = { next ->
+                                    hours = next
+                                    if (next == 24 && minutes != 0) minutes = 0
+                                    clearConflicts()
+                                },
+                                firstItemLabel = { "$it $hourUnit" },
+                                secondItems = DURATION_MINUTES,
+                                secondSelectedIndex = if (hours == 24) 0 else minutes.coerceIn(0, 59),
+                                onSecondSelectedIndexChange = { next ->
+                                    minutes = if (hours == 24) 0 else next
+                                    clearConflicts()
+                                },
+                                secondItemLabel = { "$it $minuteUnit" },
+                                firstEnabled = !saving,
+                                secondEnabled = !saving,
+                                itemHeight = 32.dp,
+                            )
                         }
                     }
                 }
@@ -488,6 +478,7 @@ internal fun ArchiveTimeFormSheet(
                             enabled = !saving,
                             onCheckedChange = {
                                 recordStartTime = it
+                                if (!it) pickingStartTime = false
                                 clearConflicts()
                             },
                         )
@@ -535,19 +526,9 @@ internal fun ArchiveTimeFormSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable(enabled = !saving, role = Role.Button) {
-                                        TimePickerDialog(
-                                            context,
-                                            { _, h, m ->
-                                                startHour = h
-                                                startMinute = m
-                                                clearConflicts()
-                                            },
-                                            startHour,
-                                            startMinute,
-                                            true,
-                                        ).show()
+                                        pickingStartTime = !pickingStartTime
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                                    .padding(horizontal = 16.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -558,10 +539,52 @@ internal fun ArchiveTimeFormSheet(
                                 )
                                 Text(
                                     text = formattedTime,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (pickingStartTime) FontWeight.SemiBold else FontWeight.Medium,
                                     color = colors.ink,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                    modifier = Modifier
+                                        .clip(BookdockShapeTokens.segmentedTrack)
+                                        .background(
+                                            if (pickingStartTime) colors.ink.copy(alpha = 0.12f)
+                                            else colors.ink.copy(alpha = 0.06f),
+                                        )
+                                        .padding(horizontal = 11.dp, vertical = 5.dp),
                                 )
+                            }
+                            AnimatedVisibility(
+                                visible = pickingStartTime,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut(),
+                            ) {
+                                Column {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 16.dp),
+                                        thickness = 0.5.dp,
+                                        color = colors.hairline,
+                                    )
+                                    BookdockDualWheelPicker(
+                                        firstItems = CLOCK_HOURS_24,
+                                        firstSelectedIndex = startHour.coerceIn(0, 23),
+                                        onFirstSelectedIndexChange = { next ->
+                                            startHour = next
+                                            clearConflicts()
+                                        },
+                                        firstItemLabel = { String.format(Locale.US, "%02d", it) },
+                                        secondItems = DURATION_MINUTES,
+                                        secondSelectedIndex = startMinute.coerceIn(0, 59),
+                                        onSecondSelectedIndexChange = { next ->
+                                            startMinute = next
+                                            clearConflicts()
+                                        },
+                                        secondItemLabel = { String.format(Locale.US, "%02d", it) },
+                                        firstEnabled = !saving,
+                                        secondEnabled = !saving,
+                                        centerSeparator = ":",
+                                        itemHeight = 32.dp,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -692,82 +715,6 @@ private fun FormSectionLabel(text: String) {
         color = colors.inkSecondary,
         modifier = Modifier.padding(horizontal = 14.dp),
     )
-}
-
-@Composable
-private fun DurationStepperColumn(
-    label: String,
-    value: Int,
-    minValue: Int,
-    maxValue: Int,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onValueChange: (Int) -> Unit,
-) {
-    val colors = BookdockTheme.colors
-    val decEnabled = enabled && value > minValue
-    val incEnabled = enabled && value < maxValue
-
-    Column(
-        modifier = modifier
-            .clip(BookdockShapeTokens.control)
-            .background(colors.ink.copy(alpha = 0.045f))
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            color = colors.inkSecondary,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(colors.surface)
-                    .clickable(enabled = decEnabled, role = Role.Button) {
-                        onValueChange((value - 1).coerceIn(minValue, maxValue))
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Remove,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = if (decEnabled) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
-                )
-            }
-            Text(
-                text = value.toString(),
-                fontSize = 22.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (enabled) colors.ink else colors.inkTertiary,
-            )
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(colors.surface)
-                    .clickable(enabled = incEnabled, role = Role.Button) {
-                        onValueChange((value + 1).coerceIn(minValue, maxValue))
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = if (incEnabled) colors.ink else colors.inkTertiary.copy(alpha = 0.45f),
-                )
-            }
-        }
-    }
 }
 
 @Composable

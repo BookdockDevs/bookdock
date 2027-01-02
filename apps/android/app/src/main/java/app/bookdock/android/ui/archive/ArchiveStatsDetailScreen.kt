@@ -30,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
-import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -78,8 +77,7 @@ import app.bookdock.android.model.formatArchiveDuration
 import app.bookdock.android.model.summaryCardComparison
 import app.bookdock.android.model.summaryCardContent
 import app.bookdock.android.ui.AppUiState
-import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogActionRow
+import app.bookdock.android.ui.components.BookdockDualWheelPicker
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockLoadFailure
 import app.bookdock.android.ui.components.BookdockMenuDivider
@@ -87,9 +85,11 @@ import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockSegmentedControl
 import app.bookdock.android.ui.components.BookdockShapeTokens
+import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.components.BookdockSkeleton
 import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.components.SkeletonLayout
+import app.bookdock.android.ui.library.BookDetailSheetHeader
 import app.bookdock.android.ui.theme.BookdockTheme
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -689,94 +689,25 @@ fun ArchiveStatsDetailScreen(
 
     if (showMonthJumpDialog) {
         val today = LocalDate.now()
-        var jumpYear by remember { mutableIntStateOf(today.plusMonths(offset.toLong()).year) }
+        val years = remember(today.year) { ((today.year - 15)..today.year).toList() }
+        var jumpYear by remember { mutableIntStateOf(today.plusMonths(offset.toLong()).year.coerceIn(years.first(), years.last())) }
         var jumpMonth by remember { mutableIntStateOf(today.plusMonths(offset.toLong()).monthValue) }
-        var yearDropdown by remember { mutableStateOf(false) }
         val maxMonth = if (jumpYear == today.year) today.monthValue else 12
+        val months = remember(maxMonth) { (1..maxMonth).toList() }
         val effectiveMonth = jumpMonth.coerceIn(1, maxMonth)
+        val monthSuffix = stringResource(R.string.archive_period_month_fmt, 0).removePrefix("0")
 
-        BookdockDialog(
+        @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+        BookdockSheet(
             onDismissRequest = { showMonthJumpDialog = false },
-            title = stringResource(R.string.archive_period_select_month),
-            body = {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.archive_period_year_label),
-                        fontSize = 14.sp,
-                        color = colors.inkSecondary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Box {
-                        Row(
-                            modifier = Modifier
-                                .clip(BookdockShapeTokens.control)
-                                .background(colors.ink.copy(alpha = 0.06f))
-                                .clickable { yearDropdown = true }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(jumpYear.toString(), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.ink)
-                            Icon(Icons.Outlined.ArrowDropDown, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
-                        }
-                        BookdockPopupMenu(expanded = yearDropdown, onDismissRequest = { yearDropdown = false }) {
-                            ((today.year - 15)..today.year).reversed().forEach { y ->
-                                BookdockMenuItem(
-                                    text = y.toString(),
-                                    selected = y == jumpYear,
-                                    onClick = {
-                                        jumpYear = y
-                                        if (y == today.year && jumpMonth > today.monthValue) jumpMonth = today.monthValue
-                                        yearDropdown = false
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    (1..12).toList().chunked(4).forEach { monthRow ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            monthRow.forEach { m ->
-                                val enabledMonth = m <= maxMonth
-                                val selected = m == effectiveMonth
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(BookdockShapeTokens.control)
-                                        .background(
-                                            when {
-                                                selected -> colors.ink.copy(alpha = 0.14f)
-                                                enabledMonth -> colors.ink.copy(alpha = 0.05f)
-                                                else -> Color.Transparent
-                                            },
-                                        )
-                                        .clickable(enabled = enabledMonth) { jumpMonth = m }
-                                        .padding(vertical = 9.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.archive_period_month_fmt, m),
-                                        fontSize = 13.5.sp,
-                                        color = if (enabledMonth) colors.ink else colors.inkTertiary.copy(alpha = 0.35f),
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            actions = {
-                BookdockMenuDivider()
-                BookdockDialogActionRow(
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp),
+            ) {
+                BookDetailSheetHeader(
+                    title = stringResource(R.string.archive_period_select_month),
                     leadingText = stringResource(R.string.action_cancel),
                     onLeadingClick = { showMonthJumpDialog = false },
                     trailingText = stringResource(R.string.archive_confirm_period),
@@ -785,10 +716,29 @@ fun ArchiveStatsDetailScreen(
                         onSelectPeriodOffset(diff.coerceAtMost(0))
                         showMonthJumpDialog = false
                     },
-                    trailingEmphasized = true,
                 )
-            },
-        )
+                BookdockDualWheelPicker(
+                    firstItems = years,
+                    firstSelectedIndex = (jumpYear - years.first()).coerceIn(0, years.lastIndex),
+                    onFirstSelectedIndexChange = { index ->
+                        val nextYear = years[index]
+                        jumpYear = nextYear
+                        if (nextYear == today.year && jumpMonth > today.monthValue) {
+                            jumpMonth = today.monthValue
+                        }
+                    },
+                    firstItemLabel = { it.toString() },
+                    secondItems = months,
+                    secondSelectedIndex = (effectiveMonth - 1).coerceIn(0, months.lastIndex),
+                    onSecondSelectedIndexChange = { index ->
+                        jumpMonth = months[index]
+                    },
+                    secondItemLabel = { "$it$monthSuffix" },
+                    itemHeight = 36.dp,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                )
+            }
+        }
     }
 }
 

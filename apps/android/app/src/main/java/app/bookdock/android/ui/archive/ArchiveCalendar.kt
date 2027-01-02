@@ -13,12 +13,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
@@ -31,8 +33,9 @@ import app.bookdock.android.model.ArchiveDailyPoint
 import app.bookdock.android.model.ArchiveTheme
 import app.bookdock.android.model.ReadingCompletion
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDualWheelPicker
 import app.bookdock.android.ui.components.BookdockGroupedCard
+import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.theme.BookdockTheme
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -113,59 +116,113 @@ private fun MonthGrid(
     val offset = month.atDay(1).dayOfWeek.value - 1
     val today = LocalDate.now()
     val monday = if (week && selected != null) LocalDate.parse(selected).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)) else null
+    var pickingMonthYear by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(month.format(dateFormat), Modifier.weight(1f), fontSize = 14.sp, color = colors.ink, fontWeight = FontWeight.SemiBold)
             if (changeMonth != null) {
-                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, month.minusMonths(1).format(dateFormat),
-                    Modifier.size(36.dp).clip(CircleShape).clickable { changeMonth(month.minusMonths(1)) }.padding(6.dp), tint = colors.ink)
-                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, month.plusMonths(1).format(dateFormat),
-                    Modifier.size(36.dp).clip(CircleShape).clickable(enabled = month < YearMonth.now()) {
-                        changeMonth(month.plusMonths(1))
-                    }.padding(6.dp), tint = if (month < YearMonth.now()) colors.ink else colors.inkTertiary)
+                Row(
+                    modifier = Modifier
+                        .clip(BookdockShapeTokens.control)
+                        .background(if (pickingMonthYear) colors.ink.copy(alpha = 0.08f) else Color.Transparent)
+                        .clickable { pickingMonthYear = !pickingMonthYear }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = month.format(dateFormat),
+                        fontSize = 14.sp,
+                        color = colors.ink,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.ChevronRight,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .rotate(if (pickingMonthYear) 90f else 0f),
+                        tint = if (pickingMonthYear) colors.ink else colors.inkSecondary,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                if (!pickingMonthYear) {
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, month.minusMonths(1).format(dateFormat),
+                        Modifier.size(36.dp).clip(CircleShape).clickable { changeMonth(month.minusMonths(1)) }.padding(6.dp), tint = colors.ink)
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, month.plusMonths(1).format(dateFormat),
+                        Modifier.size(36.dp).clip(CircleShape).clickable(enabled = month < YearMonth.now()) {
+                            changeMonth(month.plusMonths(1))
+                        }.padding(6.dp), tint = if (month < YearMonth.now()) colors.ink else colors.inkTertiary)
+                }
+            } else {
+                Text(month.format(dateFormat), Modifier.weight(1f), fontSize = 14.sp, color = colors.ink, fontWeight = FontWeight.SemiBold)
             }
         }
-        Row {
-            DayOfWeek.entries.forEach { day ->
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    Text(day.getDisplayName(TextStyle.NARROW, locale), color = colors.inkSecondary, fontSize = 11.sp)
+        if (pickingMonthYear && changeMonth != null) {
+            val years = remember(today.year) { ((today.year - 25)..today.year).toList() }
+            val maxMonth = if (month.year == today.year) today.monthValue else 12
+            val months = remember(maxMonth) { (1..maxMonth).toList() }
+            val monthSuffix = stringResource(R.string.archive_period_month_fmt, 0).removePrefix("0")
+            BookdockDualWheelPicker(
+                firstItems = years,
+                firstSelectedIndex = (month.year - years.first()).coerceIn(0, years.lastIndex),
+                onFirstSelectedIndexChange = { index ->
+                    val nextYear = years[index]
+                    val nextMaxMonth = if (nextYear == today.year) today.monthValue else 12
+                    changeMonth(YearMonth.of(nextYear, month.monthValue.coerceAtMost(nextMaxMonth)))
+                },
+                firstItemLabel = { it.toString() },
+                secondItems = months,
+                secondSelectedIndex = (month.monthValue - 1).coerceIn(0, months.lastIndex),
+                onSecondSelectedIndexChange = { index ->
+                    changeMonth(YearMonth.of(month.year, months[index]))
+                },
+                secondItemLabel = { "$it$monthSuffix" },
+                itemHeight = 34.dp,
+                modifier = Modifier.padding(vertical = 6.dp),
+            )
+        } else {
+            Row {
+                DayOfWeek.entries.forEach { day ->
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        Text(day.getDisplayName(TextStyle.NARROW, locale), color = colors.inkSecondary, fontSize = 11.sp)
+                    }
                 }
             }
-        }
-        repeat((offset + month.lengthOfMonth() + 6) / 7) { row ->
-            Row {
-                repeat(7) { col ->
-                    val n = row * 7 + col - offset + 1
-                    Box(Modifier.weight(1f).height(if (changeMonth == null) 29.dp else 36.dp)) {
-                        if (n in 1..month.lengthOfMonth()) {
-                            val date = month.atDay(n)
-                            val key = date.toString()
-                            val seconds = days[key] ?: 0
-                            val isStart = key == start
-                            val isEnd = key in ends
-                            val marked = isStart || isEnd || seconds >= 60
-                            val enabled = if (changeMonth != null) date <= today else marked
-                            val highlighted = key == selected || (monday != null && date in monday..monday.plusDays(6))
-                            val shape = RoundedCornerShape(7.dp)
-                            val tint = when {
-                                isStart -> ArchiveTheme.startTeal(colors.isDark)
-                                isEnd -> ArchiveTheme.endOrange(colors.isDark)
-                                marked -> accent
-                                highlighted -> colors.ink.copy(alpha = .10f)
-                                else -> Color.Transparent
-                            }
-                            Box(Modifier.fillMaxSize().padding(horizontal = 1.dp).clip(shape).background(tint)
-                                .then(if (highlighted) Modifier.border(2.dp, colors.ink, shape) else Modifier)
-                                .semantics { contentDescription = key }
-                                .clickable(enabled = enabled || selected != null && changeMonth == null) {
-                                    onDay(if (enabled) key else selected ?: key)
-                                }, contentAlignment = Alignment.Center) {
-                                Text(
-                                    when { isStart -> "S"; isEnd -> "E"; else -> n.toString() },
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isStart || isEnd) FontWeight.Bold else if (marked) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (marked) Color.White else if (enabled) colors.ink else colors.inkTertiary,
-                                )
+            repeat((offset + month.lengthOfMonth() + 6) / 7) { row ->
+                Row {
+                    repeat(7) { col ->
+                        val n = row * 7 + col - offset + 1
+                        Box(Modifier.weight(1f).height(if (changeMonth == null) 29.dp else 36.dp)) {
+                            if (n in 1..month.lengthOfMonth()) {
+                                val date = month.atDay(n)
+                                val key = date.toString()
+                                val seconds = days[key] ?: 0
+                                val isStart = key == start
+                                val isEnd = key in ends
+                                val marked = isStart || isEnd || seconds >= 60
+                                val enabled = if (changeMonth != null) date <= today else marked
+                                val highlighted = key == selected || (monday != null && date in monday..monday.plusDays(6))
+                                val shape = RoundedCornerShape(7.dp)
+                                val tint = when {
+                                    isStart -> ArchiveTheme.startTeal(colors.isDark)
+                                    isEnd -> ArchiveTheme.endOrange(colors.isDark)
+                                    marked -> accent
+                                    highlighted -> colors.ink.copy(alpha = .10f)
+                                    else -> Color.Transparent
+                                }
+                                Box(Modifier.fillMaxSize().padding(horizontal = 1.dp).clip(shape).background(tint)
+                                    .then(if (highlighted) Modifier.border(2.dp, colors.ink, shape) else Modifier)
+                                    .semantics { contentDescription = key }
+                                    .clickable(enabled = enabled || selected != null && changeMonth == null) {
+                                        onDay(if (enabled) key else selected ?: key)
+                                    }, contentAlignment = Alignment.Center) {
+                                    Text(
+                                        when { isStart -> "S"; isEnd -> "E"; else -> n.toString() },
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isStart || isEnd) FontWeight.Bold else if (marked) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (marked) Color.White else if (enabled) colors.ink else colors.inkTertiary,
+                                    )
+                                }
                             }
                         }
                     }
