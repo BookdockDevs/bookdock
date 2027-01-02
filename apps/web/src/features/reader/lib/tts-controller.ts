@@ -8,6 +8,14 @@ import { EdgeSpeechClient, ServiceAudioClient, SystemSpeechClient, type TtsClien
 
 export type TtsStatus = 'idle' | 'starting' | 'playing' | 'paused' | 'error'
 
+export type TtsSleepTimerMode = 'off' | 'minutes' | 'endOfChapter'
+
+export interface TtsSleepTimerState {
+  mode: TtsSleepTimerMode
+  remainingSeconds: number
+  totalMinutes: number
+}
+
 export interface TtsSessionState {
   status: TtsStatus
   engine: TtsEngine
@@ -16,6 +24,7 @@ export interface TtsSessionState {
   highlighting: boolean
   voices: TtsVoice[]
   error: string | null
+  sleepTimer: TtsSleepTimerState
 }
 
 export interface TtsPreferences {
@@ -66,6 +75,7 @@ export class TtsController {
   private activePreparations = 0
   private preparedCache = new Map<string, TtsPreparedAudio>()
   private activation?: () => Promise<PlaybackClaim>
+  private sleepInterval: ReturnType<typeof setInterval> | null = null
 
   constructor(private renderer: BookReader, preferences: TtsPreferences, clientOverride?: TtsClient, activation?: () => Promise<PlaybackClaim>) {
     this.preferences = preferences
@@ -79,8 +89,78 @@ export class TtsController {
       highlighting: preferences.highlight,
       voices: this.client.listVoices(),
       error: null,
+      sleepTimer: { mode: 'off', remainingSeconds: 0, totalMinutes: 0 },
     }
     this.unbindInvalidation = renderer.on('ttsInvalidated', () => void this.stop())
+  }
+
+  setSleepTimerMinutes(minutes: number) {
+    const clamped = Math.max(1, Math.min(360, Math.round(minutes)))
+    this.clearSleepInterval()
+    this.state = {
+      ...this.state,
+      sleepTimer: { mode: 'minutes', remainingSeconds: clamped * 60, totalMinutes: clamped },
+    }
+    this.emit()
+    this.sleepInterval = setInterval(() => {
+      const current = this.state.sleepTimer
+      if (current.mode !== 'minutes') {
+        this.clearSleepInterval()
+        return
+      }
+      const next = current.remainingSeconds - 1
+      if (next <= 0) {
+        this.cancelSleepTimer()
+        if (this.state.status === 'playing' || this.state.status === 'starting') {
+          void this.pause()
+        }
+        return
+      }
+      this.state = {
+        ...this.state,
+        sleepTimer: { ...current, remainingSeconds: next },
+      }
+      this.emit()
+    }, 1000)
+  }
+
+  setSleepTimerEndOfChapter() {
+    this.clearSleepInterval()
+    this.state = {
+      ...this.state,
+      sleepTimer: { mode: 'endOfChapter', remainingSeconds: 0, totalMinutes: 0 },
+    }
+    this.emit()
+  }
+
+  cancelSleepTimer() {
+    this.clearSleepInterval()
+    if (this.state.sleepTimer.mode !== 'off') {
+      this.state = {
+        ...this.state,
+        sleepTimer: { mode: 'off', remainingSeconds: 0, totalMinutes: 0 },
+      }
+      this.emit()
+    }
+  }
+
+  private clearSleepInterval() {
+    if (this.sleepInterval !== null) {
+      clearInterval(this.sleepInterval)
+      this.sleepInterval = null
+    }
+  }
+
+  private shouldStopAtChapterBoundary(previousChapterIndex: number | undefined, nextSegment: TtsSegment): boolean {
+    if (this.state.sleepTimer.mode !== 'endOfChapter') return false
+    if (previousChapterIndex === undefined || nextSegment.chapterIndex === previousChapterIndex) return false
+    this.cancelSleepTimer()
+    // The utterance has ended. Pausing an empty client can restart playback.
+    void this.cancelPlayback()
+    this.renderer.clearTtsHighlight()
+    this.state = { ...this.state, status: 'paused', segment: nextSegment }
+    this.emit()
+    return true
   }
 
   getSnapshot = () => this.state
@@ -223,6 +303,7 @@ export class TtsController {
   }
 
   async stop() {
+    this.cancelSleepTimer()
     await this.cancelPlayback()
     this.renderer.clearTtsHighlight()
     this.state = { ...this.state, status: 'idle', segment: null, error: null }
@@ -492,6 +573,7 @@ export class TtsController {
         this.emit()
         return
       }
+      if (this.shouldStopAtChapterBoundary(current.segment.chapterIndex, next)) return
       if (this.bufferedQueue[0]?.segment.id !== next.id) this.bufferedQueue.unshift({ segment: next })
       void this.extendBufferedQueue(generation)
       this.pumpPreparations(generation)
@@ -532,7 +614,8 @@ export class TtsController {
       }
 
       const next = this.preferences.autoNext ? this.bufferedQueue[1] : undefined
-      if (next && !scheduled.has(next.segment.id)) {
+      // Keep the chapter boundary interruptible even if the timer is armed mid-sentence.
+      if (next && next.segment.chapterIndex === current.segment.chapterIndex && !scheduled.has(next.segment.id)) {
         try {
           await this.waitForPrepared(next, generation)
           if (generation !== this.generation || controller.signal.aborted || !next.prepared) return
@@ -563,6 +646,7 @@ export class TtsController {
         this.emit()
         return
       }
+      const prevChapter = current.segment.chapterIndex
       const committed = await this.renderer.nextTtsSegment()
       if (generation !== this.generation || controller.signal.aborted) return
       if (!committed) {
@@ -571,6 +655,7 @@ export class TtsController {
         this.emit()
         return
       }
+      if (this.shouldStopAtChapterBoundary(prevChapter, committed)) return
       if (this.bufferedQueue[0]?.segment.id !== committed.id) this.bufferedQueue.unshift({ segment: committed })
       void this.extendBufferedQueue(generation)
       this.pumpPreparations(generation)
@@ -604,6 +689,7 @@ export class TtsController {
       })
     }
     if (generation !== this.generation || this.abortController?.signal.aborted) return
+    const prevChapter = this.state.segment?.chapterIndex
     const next = await this.renderer.nextTtsSegment()
     if (generation !== this.generation) return
     if (!next) {
@@ -612,10 +698,12 @@ export class TtsController {
       this.emit()
       return
     }
+    if (this.shouldStopAtChapterBoundary(prevChapter, next)) return
     await this.startPlayback(next, true)
   }
 
   dispose() {
+    this.clearSleepInterval()
     this.unbindInvalidation?.()
     void this.stop()
     this.listeners.clear()

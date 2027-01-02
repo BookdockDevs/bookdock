@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PlayCircle
@@ -360,7 +361,7 @@ fun ReaderScreen(
     var autoReadingPrefs by remember { mutableStateOf(loadAutoReadingPreferences()) }
     var autoReadingState by remember(mountKey) { mutableStateOf<AutoReadingState?>(null) }
     var mediaOverlayState by remember(mountKey) { mutableStateOf(MediaOverlayState()) }
-    var mediaOverlayMenuExpanded by remember(mountKey) { mutableStateOf(false) }
+    var showMediaOverlaySheet by remember(mountKey) { mutableStateOf(false) }
     var atBookEnd by remember(mountKey) { mutableStateOf(false) }
     var inLastSection by remember(mountKey) { mutableStateOf(false) }
     val nearBookEnd = atBookEnd || inLastSection
@@ -401,28 +402,31 @@ fun ReaderScreen(
         val bytes = coverBytes?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
         readerArtwork = withContext(Dispatchers.IO) { decodeReaderArtwork(bytes, maxPixelSize = 600) }
     }
-    val speechSession = rememberReaderSpeechSession(
+    var audioErrorToast by remember(mountKey) { mutableStateOf<String?>(null) }
+    val audioPlayback = rememberReaderAudioPlayback(
         mountKey = mountKey,
-        account = connectedAccount,
-        host = speechHost,
-        readyProvider = { ready },
-        titleProvider = { session.title },
+        connectedAccount = connectedAccount,
+        speechHost = speechHost,
+        ready = ready,
+        source = session.source,
+        title = session.title,
+        author = session.author,
         artwork = readerArtwork,
-        bridgeProvider = { if (ready) webViewRef else null },
+        bridgeProvider = { webViewRef },
         chapterProvider = { currentChapterTitle },
         anchorKeyProvider = { currentCfi },
         serverProvider = { connectedAccount?.let(serverForSession) },
+        remoteStore = remoteStore,
         onStopAutoReading = { webViewRef?.stopAutoReading() },
         onHideChrome = { chromeVisible = false },
+        onErrorToast = { audioErrorToast = it },
     )
-    val idleSpeechFlow = remember { kotlinx.coroutines.flow.MutableStateFlow(app.bookdock.android.model.ReaderSpeechState.IDLE) }
-    val speechState by (speechSession?.controller?.state ?: idleSpeechFlow).collectAsState()
-    var speechWasSpeaking by remember(mountKey) { mutableStateOf(false) }
-    LaunchedEffect(speechState) {
-        val speaking = speechState.isSpeaking
-        if (speaking && !speechWasSpeaking) webViewRef?.pauseMediaOverlay()
-        speechWasSpeaking = speaking
-    }
+    val sleepTimer = audioPlayback.sleepTimer
+    val sleepTimerState = audioPlayback.sleepTimerState
+    val mediaOverlayController = audioPlayback.mediaOverlayController
+    val mediaOverlayPlaybackState = audioPlayback.mediaOverlayPlaybackState
+    val speechSession = audioPlayback.speechSession
+    val speechState = audioPlayback.speechState
     var selectionReplacementTarget by remember(session.generation) { mutableStateOf<ReaderSelectionEvent?>(null) }
     var dictionaryTarget by remember(session.generation, connectedAccount) { mutableStateOf<String?>(null) }
     var translationTarget by remember(session.generation, connectedAccount) { mutableStateOf<String?>(null) }
@@ -953,6 +957,7 @@ fun ReaderScreen(
     var showDataSheet by remember(session.generation) { mutableStateOf(false) }
     var contentsTab by remember(session.generation) { mutableStateOf(ReaderContentsTab.CONTENTS) }
     var toastMessage by remember(session.generation) { mutableStateOf<String?>(null) }
+    LaunchedEffect(audioErrorToast) { audioErrorToast?.let { toastMessage = it; audioErrorToast = null } }
     var toastUndoAction by remember(session.generation) { mutableStateOf<(() -> Unit)?>(null) }
     val coroutineScope = rememberCoroutineScope()
     val imageSaveLauncher = rememberLauncherForActivityResult(
@@ -1606,6 +1611,8 @@ fun ReaderScreen(
                 ),
                 session.displayedProgressVersion,
                 replacementRulesJson = webView.appliedReplacementRulesJson ?: session.initialReplacementRulesJson,
+                bookmarkState = bookmarkState,
+                mediaOverlayState = mediaOverlayState,
             )
         }
         onClose()
@@ -1779,6 +1786,9 @@ fun ReaderScreen(
                             rtl = event.rtl
                             ready = true
                             localFailure = null
+                            if (!bookmarkState.canToggle) {
+                                webViewRef?.syncReaderState()
+                            }
                             onReady(gen)
                         }
                         is ReaderBridgeEvent.Relocate -> {
@@ -1860,9 +1870,10 @@ fun ReaderScreen(
                         }
                         is ReaderBridgeEvent.MediaOverlayStateChanged -> {
                             mediaOverlayState = event.state
-                            if (event.state.loading || (!event.state.available && !event.state.playing && !event.state.paused)) {
-                                mediaOverlayMenuExpanded = false
-                            }
+                        }
+                        is ReaderBridgeEvent.InlineMediaPlaying -> {
+                            speechSession?.controller?.pause()
+                            mediaOverlayController.pause()
                         }
                         is ReaderBridgeEvent.ReplacementCountsResult -> {
                             pendingCountRequests.remove(event.requestId)?.complete(event.counts to event.complete)
@@ -1966,8 +1977,9 @@ fun ReaderScreen(
                             }
                             if (mediaRequest != null) {
                                 speechSession?.controller?.stop(clearReader = true)
+                                mediaOverlayController.pause()
                                 webViewRef?.pauseAutoReading()
-                                webViewRef?.pauseMediaOverlay()
+                                webViewRef?.clearMediaOverlayHighlight()
                                 activeMediaRequest = mediaRequest
                             } else {
                                 toastMessage = mediaPlayFailedText
@@ -2097,6 +2109,8 @@ fun ReaderScreen(
                                 if (webViewRef === parked.view) {
                                     bridgeListener(session.generation, parked.ready)
                                     bridgeListener(session.generation, parked.position)
+                                    bridgeListener(session.generation, ReaderBridgeEvent.BookmarkStateChanged(parked.bookmarkState))
+                                    bridgeListener(session.generation, ReaderBridgeEvent.MediaOverlayStateChanged(parked.mediaOverlayState))
                                 }
                             }
                             parked.view
@@ -2495,10 +2509,12 @@ fun ReaderScreen(
             val activeAutoState = autoReadingState?.takeIf { it.isActive }
             val showAutoPillControl = showChrome && !searchNavigatorVisible && activeAutoState != null
             val showSpeechPillControl = showChrome && !searchNavigatorVisible && activeAutoState == null && speechState != app.bookdock.android.model.ReaderSpeechState.IDLE
+            val showMediaOverlayPillControl = showChrome && !searchNavigatorVisible && activeAutoState == null && !showSpeechPillControl && mediaOverlayPlaybackState.isActive
+            val showMediaOverlayIdleControl = showChrome && !searchNavigatorVisible && activeAutoState == null && !showSpeechPillControl && !mediaOverlayPlaybackState.isActive && ready && mediaOverlayState.available
             val timerPillEligible = supportsTimer && !searchNavigatorVisible &&
                 failureMessage == null && (showTimerPill || manualTimer != null)
             val showTimerPillControl = showChrome && timerPillEligible
-            if (showHistoryPill || showAutoPillControl || showSpeechPillControl || showTimerPillControl) {
+            if (showHistoryPill || showAutoPillControl || showSpeechPillControl || showMediaOverlayPillControl || showMediaOverlayIdleControl || showTimerPillControl) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2558,7 +2574,7 @@ fun ReaderScreen(
                     }
                     Spacer(modifier = Modifier.weight(1f))
                     AnimatedVisibility(
-                        visible = showAutoPillControl || showSpeechPillControl || showTimerPillControl,
+                        visible = showAutoPillControl || showSpeechPillControl || showMediaOverlayPillControl || showMediaOverlayIdleControl || showTimerPillControl,
                         enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
                         exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
                     ) {
@@ -2576,9 +2592,26 @@ fun ReaderScreen(
                             } else if (showSpeechPillControl) {
                                 ReaderSpeechPill(
                                     state = speechState,
+                                    sleepTimer = sleepTimerState,
                                     onTogglePause = { speechSession?.handlePillToggle(speechState) },
                                     onOpenSettings = { speechSession?.sheetOpen = true },
                                     onStop = { speechSession?.controller?.stop() },
+                                )
+                            } else if (showMediaOverlayPillControl) {
+                                ReaderMediaOverlayPill(
+                                    state = mediaOverlayPlaybackState,
+                                    sleepTimer = sleepTimerState,
+                                    onTogglePause = { mediaOverlayController.toggle(mediaOverlayState) },
+                                    onOpenSettings = { showMediaOverlaySheet = true },
+                                    onStop = { mediaOverlayController.stop() },
+                                )
+                            } else if (showMediaOverlayIdleControl) {
+                                ReaderCapsuleIconButton(
+                                    icon = Icons.Outlined.Headphones,
+                                    contentDescription = mediaOverlayState.label.ifEmpty {
+                                        stringResource(R.string.reader_media_overlay_label)
+                                    },
+                                    onClick = { mediaOverlayController.startFromMetadata(mediaOverlayState) },
                                 )
                             }
                             if (showTimerPillControl) {
@@ -2817,90 +2850,43 @@ fun ReaderScreen(
             }
         }
 
-        // Floating book media overlay button (mirrors iOS ReadingScreen media overlay menu).
-        val showMediaOverlayButton = failureMessage == null && ready &&
-            !speechState.isSpeaking &&
-            (mediaOverlayState.available || (chromeVisible && (mediaOverlayState.playing || mediaOverlayState.paused)))
-        if (showMediaOverlayButton) {
-            val mediaOverlayBottomOffset = stableBottomDp + bottomLiftExtra + when {
-                chromeVisible -> 118.dp
-                searchNavigatorVisible -> 70.dp
-                else -> 12.dp
-            }
-            Box(
+        // Low-interference collapsed playback capsule when reading chrome is hidden and audio is active.
+        val showCollapsedPlaybackCapsule = failureMessage == null && ready &&
+            activeTrial == null && !chromeVisible && !searchNavigatorVisible &&
+            (speechState.isActive || mediaOverlayPlaybackState.isActive)
+        if (showCollapsedPlaybackCapsule) {
+            val isMediaOverlayActive = mediaOverlayPlaybackState.isActive
+            ReaderPlaybackCollapsedCapsule(
+                isPlaying = if (isMediaOverlayActive) {
+                    mediaOverlayPlaybackState.status == app.bookdock.android.model.MediaOverlayPlaybackStatus.PLAYING
+                } else {
+                    speechState == app.bookdock.android.model.ReaderSpeechState.PLAYING
+                },
+                isLoading = if (isMediaOverlayActive) {
+                    mediaOverlayPlaybackState.status == app.bookdock.android.model.MediaOverlayPlaybackStatus.LOADING
+                } else {
+                    speechState == app.bookdock.android.model.ReaderSpeechState.PREPARING
+                },
+                isMediaOverlay = isMediaOverlayActive,
+                sleepTimer = sleepTimerState,
+                onTogglePause = {
+                    if (isMediaOverlayActive) {
+                        mediaOverlayController.toggle(mediaOverlayState)
+                    } else {
+                        speechSession?.handlePillToggle(speechState)
+                    }
+                },
+                onOpenSheet = {
+                    if (isMediaOverlayActive) {
+                        showMediaOverlaySheet = true
+                    } else {
+                        speechSession?.sheetOpen = true
+                    }
+                },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = stableRightDp + 16.dp, bottom = mediaOverlayBottomOffset),
-            ) {
-                if (mediaOverlayState.loading) {
-                    val loadingLabel = stringResource(R.string.reader_media_overlay_loading)
-                    BookdockGlassSurface(shape = CircleShape) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .semantics { contentDescription = loadingLabel },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(19.dp),
-                                color = colors.ink,
-                                strokeWidth = 2.dp,
-                            )
-                        }
-                    }
-                } else {
-                    val mediaOverlayLabel = mediaOverlayState.label.ifEmpty {
-                        stringResource(R.string.reader_media_overlay_label)
-                    }
-                    val playing = mediaOverlayState.playing
-                    ReaderCapsuleIconButton(
-                        icon = if (playing) Icons.Outlined.GraphicEq else Icons.Outlined.MusicNote,
-                        contentDescription = mediaOverlayLabel,
-                        onClick = { mediaOverlayMenuExpanded = true },
-                        size = 44.dp,
-                        iconSize = 20.dp,
-                    )
-                    BookdockPopupMenu(
-                        expanded = mediaOverlayMenuExpanded,
-                        onDismissRequest = { mediaOverlayMenuExpanded = false },
-                    ) {
-                        BookdockMenuItem(
-                            text = stringResource(
-                                if (playing) R.string.reader_media_overlay_pause else R.string.reader_media_overlay_play,
-                            ),
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = null,
-                                    tint = colors.ink,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            onClick = {
-                                mediaOverlayMenuExpanded = false
-                                webViewRef?.toggleMediaOverlay()
-                            },
-                        )
-                        if (playing || mediaOverlayState.paused) {
-                            BookdockMenuItem(
-                                text = stringResource(R.string.reader_media_overlay_stop),
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Stop,
-                                        contentDescription = null,
-                                        tint = colors.ink,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                },
-                                onClick = {
-                                    mediaOverlayMenuExpanded = false
-                                    webViewRef?.stopMediaOverlay()
-                                },
-                            )
-                        }
-                    }
-                }
-            }
+                    .padding(end = stableRightDp + 16.dp, bottom = stableBottomDp + bottomLiftExtra + 12.dp),
+            )
         }
         val currentIdeaHit = activeIdeaHit
         if (currentIdeaHit != null && failureMessage == null && !showContentsSheet && !showAppearanceSheet && !showNotesSheet && !showDataSheet && !showAiSheet) {
@@ -3706,6 +3692,23 @@ fun ReaderScreen(
             onCancelDraft = endOfBookHost.cancelReviewImageDraft,
             loadContentImage = endOfBookHost.loadContentImage,
             onDismiss = { endOfBookReviewMode = null },
+        )
+    }
+
+    if (showMediaOverlaySheet) {
+        ReaderMediaOverlaySheet(
+            state = mediaOverlayPlaybackState,
+            sleepTimer = sleepTimerState,
+            onTogglePlay = { mediaOverlayController.toggle(mediaOverlayState) },
+            onSeek = { mediaOverlayController.seekTo(it) },
+            onPrevious = { mediaOverlayController.previous() },
+            onNext = { mediaOverlayController.next() },
+            onRateChange = { mediaOverlayController.setRate(it) },
+            onStop = { mediaOverlayController.stop() },
+            onSelectSleepMinutes = { sleepTimer.setMinutes(it) },
+            onSelectSleepChapters = { sleepTimer.setChapters(it) },
+            onCancelSleepTimer = { sleepTimer.cancel() },
+            onDismiss = { showMediaOverlaySheet = false },
         )
     }
 

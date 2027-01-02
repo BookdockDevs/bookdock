@@ -13,6 +13,7 @@ import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
@@ -27,6 +28,7 @@ import app.bookdock.android.model.InstanceSpeechAudio
 import app.bookdock.android.model.ReaderSpeechState
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.SpeechSegment
+import app.bookdock.android.model.SystemTtsEngineOption
 import app.bookdock.android.model.speechMessage
 import java.util.Locale
 import java.util.UUID
@@ -48,6 +50,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Android read-aloud controller mirroring iOS `ReaderSpeech.swift`.
@@ -60,9 +63,13 @@ class ReaderSpeechController(
     private val bridgeProvider: () -> PublicationWebView?,
     private val chapterProvider: () -> String?,
     private val anchorKeyProvider: () -> String?,
-) {
+    private val authorProvider: () -> String? = { null },
+    private val sleepTimerLabelProvider: () -> String? = { null },
+    private val onBeforePlay: () -> Unit = {},
+    private val onChapterBoundaryReached: () -> Boolean = { false },
+) : ReaderPlaybackNotificationDelegate {
     sealed interface Engine {
-        data class System(val voiceId: String?) : Engine
+        data class System(val voiceId: String?, val enginePackage: String? = null) : Engine
         data class Edge(val server: BookDockServer?, val account: ServerAccount?, val voice: String?) : Engine
         data class Device(val service: DeviceTtsService, val voice: String?) : Engine
         data class Instance(
@@ -73,7 +80,7 @@ class ReaderSpeechController(
         ) : Engine
 
         fun matches(other: Engine): Boolean = when {
-            this is System && other is System -> voiceId == other.voiceId
+            this is System && other is System -> voiceId == other.voiceId && enginePackage == other.enginePackage
             this is Edge && other is Edge -> server === other.server && account == other.account && voice == other.voice
             this is Device && other is Device -> service == other.service && voice == other.voice
             this is Instance && other is Instance ->
@@ -94,12 +101,21 @@ class ReaderSpeechController(
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
+    private val _voiceSwitchWarning = MutableStateFlow<String?>(null)
+    val voiceSwitchWarning: StateFlow<String?> = _voiceSwitchWarning.asStateFlow()
+
     private var ttsEngine: TextToSpeech? = null
+    private var currentTtsEnginePackage: String? = null
+    private var lastAppliedVoiceId: String? = null
     private var ttsReady = CompletableDeferred<Boolean>()
     private var ttsInitialized = false
     private var activeUtteranceId: String? = null
     private var activeUtteranceDone: CompletableDeferred<Int>? = null
     private var activeUtterancePaused = false
+    private var activeUtteranceResumeOffset = 0
+    private var lastSpokenCharOffset = 0
+    private var pausedCharOffset = 0
+    private val bufferedSegments = ArrayDeque<SpeechSegment>()
 
     private var mediaPlayer: MediaPlayer? = null
     private var job: Job? = null
@@ -158,12 +174,38 @@ class ReaderSpeechController(
         }
     }
 
-    private fun ensureTts(): TextToSpeech {
-        ttsEngine?.let { return it }
+    private fun defaultSystemEnginePackage(): String? = runCatching {
+        Settings.Secure.getString(appContext.contentResolver, Settings.Secure.TTS_DEFAULT_SYNTH)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
+    private fun shutdownTtsEngine() {
+        ttsEngine?.stop()
+        ttsEngine?.shutdown()
+        ttsEngine = null
+        currentTtsEnginePackage = null
+        lastAppliedVoiceId = null
+        ttsInitialized = false
         ttsReady = CompletableDeferred()
-        val instance = TextToSpeech(appContext) { status ->
+    }
+
+    private fun ensureTts(enginePackage: String? = null, forceRebuild: Boolean = false): TextToSpeech {
+        val targetPackage = enginePackage?.takeIf { it.isNotBlank() } ?: defaultSystemEnginePackage()
+        if (!forceRebuild && ttsEngine != null && currentTtsEnginePackage == targetPackage) {
+            return ttsEngine!!
+        }
+        shutdownTtsEngine()
+        val readyDeferred = CompletableDeferred<Boolean>()
+        ttsReady = readyDeferred
+        val listener = TextToSpeech.OnInitListener { status ->
             ttsInitialized = (status == TextToSpeech.SUCCESS)
-            ttsReady.complete(ttsInitialized)
+            readyDeferred.complete(ttsInitialized)
+        }
+        val instance = if (targetPackage != null) {
+            TextToSpeech(appContext, listener, targetPackage)
+        } else {
+            TextToSpeech(appContext, listener)
         }
         instance.setOnUtteranceProgressListener(
             object : UtteranceProgressListener() {
@@ -198,23 +240,69 @@ class ReaderSpeechController(
                     if (end <= start || start < 0) return
                     scope.launch {
                         if (activeUtteranceId == utteranceId && _state.value == ReaderSpeechState.PLAYING) {
-                            highlight(start, end - start)
+                            val absoluteStart = activeUtteranceResumeOffset + start
+                            lastSpokenCharOffset = absoluteStart
+                            highlight(absoluteStart, end - start)
                         }
                     }
                 }
             },
         )
         ttsEngine = instance
+        currentTtsEnginePackage = targetPackage
         return instance
     }
 
-    suspend fun listSystemVoices(): List<Voice> = withContext(Dispatchers.Main.immediate) {
-        val tts = ensureTts()
+    suspend fun listSystemEngines(): List<SystemTtsEngineOption> = withContext(Dispatchers.Main.immediate) {
+        val tts = ensureTts(currentTtsEnginePackage)
+        if (!ttsReady.await()) return@withContext emptyList()
+        val defaultPkg = defaultSystemEnginePackage() ?: runCatching { tts.defaultEngine }.getOrNull()
+        tts.engines.orEmpty().map { info ->
+            SystemTtsEngineOption(
+                packageName = info.name,
+                label = info.label?.takeIf { it.isNotBlank() } ?: info.name,
+                isSystemDefault = info.name == defaultPkg,
+            )
+        }.sortedWith(
+            compareByDescending<SystemTtsEngineOption> { it.isSystemDefault }
+                .thenBy { it.label.lowercase(Locale.ROOT) },
+        )
+    }
+
+    suspend fun listSystemVoices(enginePackage: String? = null): List<Voice> = withContext(Dispatchers.Main.immediate) {
+        val tts = ensureTts(enginePackage)
         if (!ttsReady.await()) return@withContext emptyList()
         tts.voices?.toList().orEmpty().sortedWith(
             compareByDescending<Voice> { it.locale.language.startsWith("zh") }
+                .thenBy { it.isNetworkConnectionRequired }
                 .thenBy { it.name.lowercase(Locale.ROOT) },
         )
+    }
+
+    fun refreshNotification() {
+        if (_state.value.isActive) {
+            publishNotification(playing = _state.value != ReaderSpeechState.PAUSED)
+        }
+    }
+
+    override fun onNotificationPlay() {
+        scope.launch { resume() }
+    }
+
+    override fun onNotificationPause() {
+        scope.launch { pause() }
+    }
+
+    override fun onNotificationNext() {
+        scope.launch { skipNextChapter() }
+    }
+
+    override fun onNotificationPrevious() {
+        scope.launch { skipPreviousChapter() }
+    }
+
+    override fun onNotificationStop() {
+        scope.launch { stop() }
     }
 
     fun updateArtwork(bitmap: Bitmap?) {
@@ -232,6 +320,28 @@ class ReaderSpeechController(
         skip("prevChapter")
     }
 
+    fun recenter() {
+        val bridge = bridgeProvider() ?: return
+        val seg = _currentSegment.value ?: return
+        if (!_state.value.isActive) return
+        scope.launch {
+            runCatching { bridge.speechCommand("recenter", segment = seg) }
+        }
+    }
+
+    fun restartFromCurrentPage() {
+        val engine = activeEngine ?: return
+        if (!_state.value.isActive) return
+        start(
+            engine = engine,
+            rate = activeRate,
+            title = bookTitle,
+            artwork = artwork,
+            fromCfi = null,
+            skipPreparingFlash = engine is Engine.System && ttsInitialized,
+        )
+    }
+
     private fun skip(action: String) {
         val bridge = bridgeProvider() ?: return
         val engine = activeEngine ?: return
@@ -243,7 +353,14 @@ class ReaderSpeechController(
         scope.launch {
             val target = runCatching { bridge.speechCommand(action) }.getOrNull() ?: return@launch
             if (generation != currentGen) return@launch
-            start(engine = engine, rate = rate, title = title, artwork = cover, fromCfi = target.cfi)
+            start(
+                engine = engine,
+                rate = rate,
+                title = title,
+                artwork = cover,
+                fromCfi = target.cfi,
+                skipPreparingFlash = engine is Engine.System && ttsInitialized,
+            )
         }
     }
 
@@ -277,6 +394,8 @@ class ReaderSpeechController(
         title: String? = null,
         artwork: Bitmap? = null,
         fromCfi: String? = null,
+        resumeCharOffset: Int = 0,
+        skipPreparingFlash: Boolean = false,
     ) {
         val bridge = bridgeProvider()
         if (bridge == null || !rate.isFinite() || rate !in 0.5..2.0) {
@@ -286,6 +405,7 @@ class ReaderSpeechController(
         val initialSegment = fromCfi?.let { SpeechSegment(text = "", cfi = it) }
             ?: failedPosition?.takeIf { it.second == anchorKeyProvider() }?.first
         val retainedArtwork = artwork ?: this.artwork
+        onBeforePlay()
         reset(clearReader = false, restarting = true)
         activeEngine = engine
         activeRate = rate
@@ -293,7 +413,8 @@ class ReaderSpeechController(
         this.artwork = retainedArtwork
         val currentGen = generation
         _errorMessage.value = null
-        _state.value = ReaderSpeechState.PREPARING
+        _voiceSwitchWarning.value = null
+        _state.value = if (skipPreparingFlash) ReaderSpeechState.PLAYING else ReaderSpeechState.PREPARING
         if (!acquireAudioFocus()) {
             fail(appContext.getString(R.string.speech_audio_failed))
             return
@@ -307,19 +428,49 @@ class ReaderSpeechController(
                 if (candidate == null) {
                     throw IllegalStateException(appContext.getString(R.string.speech_no_text))
                 }
+                bufferedSegments.clear()
+                var lastSectionIndex = candidate.sectionIndex
+                var pendingResumeOffset = resumeCharOffset.coerceAtLeast(0)
                 while (candidate != null && isActive && currentGen == generation) {
                     val seg = candidate
+                    if (lastSectionIndex >= 0 && seg.sectionIndex >= 0 && seg.sectionIndex != lastSectionIndex) {
+                        if (onChapterBoundaryReached()) {
+                            _currentSegment.value = seg
+                            _state.value = ReaderSpeechState.PAUSED
+                            pendingRestart = Triple(engine, activeRate, seg.cfi)
+                            publishNotification(playing = false)
+                            return@launch
+                        }
+                    }
+                    if (seg.sectionIndex >= 0) {
+                        lastSectionIndex = seg.sectionIndex
+                    }
                     _currentSegment.value = seg
                     publishNotification(playing = true)
-                    bridge.speechCommand("reveal", segment = seg)
+                    // Best-effort reveal so lock-screen WebView throttling never blocks audio progression.
+                    withTimeoutOrNull(1_500L) {
+                        runCatching { bridge.speechCommand("reveal", segment = seg) }
+                    }
+                    if (bufferedSegments.isEmpty()) {
+                        val batch = withTimeoutOrNull(2_000L) {
+                            bridge.speechBatch(48)
+                        }.orEmpty()
+                        batch.forEach { bufferedSegments.addLast(it) }
+                    }
+                    val charOffset = pendingResumeOffset
+                    pendingResumeOffset = 0
                     when (engine) {
-                        is Engine.System -> playSystem(seg, engine.voiceId)
+                        is Engine.System -> playSystem(seg, engine.voiceId, engine.enginePackage, charOffset)
                         else -> {
                             schedulePrefetch(engine, bridge, currentGen)
                             playAudioSegment(seg, engine, currentGen)
                         }
                     }
-                    candidate = bridge.speechCommand("next")
+                    candidate = if (bufferedSegments.isNotEmpty()) {
+                        bufferedSegments.removeFirst()
+                    } else {
+                        bridge.speechCommand("next")
+                    }
                 }
                 if (currentGen == generation) stop()
             } catch (e: CancellationException) {
@@ -341,6 +492,12 @@ class ReaderSpeechController(
             runCatching { player.pause() }
         } else {
             activeUtterancePaused = true
+            val seg = _currentSegment.value
+            pausedCharOffset = if (seg != null && lastSpokenCharOffset > 0) {
+                computeClauseResumeOffset(seg.text, lastSpokenCharOffset)
+            } else {
+                0
+            }
             ttsEngine?.stop()
         }
         _state.value = ReaderSpeechState.PAUSED
@@ -355,7 +512,14 @@ class ReaderSpeechController(
             val title = bookTitle
             val cover = artwork
             pendingRestart = null
-            start(engine = pending.first, rate = pending.second, title = title, artwork = cover, fromCfi = pending.third)
+            start(
+                engine = pending.first,
+                rate = pending.second,
+                title = title,
+                artwork = cover,
+                fromCfi = pending.third,
+                skipPreparingFlash = pending.first is Engine.System && ttsInitialized,
+            )
             return
         }
         val player = mediaPlayer
@@ -370,9 +534,19 @@ class ReaderSpeechController(
         } else if (activeUtterancePaused) {
             val seg = _currentSegment.value
             val engine = activeEngine
+            val resumeOffset = pausedCharOffset
             activeUtterancePaused = false
+            pausedCharOffset = 0
             if (seg != null && engine != null) {
-                start(engine = engine, rate = activeRate, title = bookTitle, artwork = artwork, fromCfi = seg.cfi)
+                start(
+                    engine = engine,
+                    rate = activeRate,
+                    title = bookTitle,
+                    artwork = artwork,
+                    fromCfi = seg.cfi,
+                    resumeCharOffset = resumeOffset,
+                    skipPreparingFlash = engine is Engine.System && ttsInitialized,
+                )
                 return
             }
         }
@@ -400,7 +574,14 @@ class ReaderSpeechController(
             pendingRestart = Triple(engine, rate, cfi)
             return
         }
-        start(engine = engine, rate = rate, title = title, artwork = cover, fromCfi = cfi)
+        start(
+            engine = engine,
+            rate = rate,
+            title = title,
+            artwork = cover,
+            fromCfi = cfi,
+            skipPreparingFlash = engine is Engine.System && ttsInitialized,
+        )
     }
 
     fun fail(message: String) {
@@ -419,6 +600,7 @@ class ReaderSpeechController(
         boundaryJob?.cancel()
         boundaryJob = null
         cancelPrefetch()
+        bufferedSegments.clear()
         if (wasActive && clearReader) {
             bridgeProvider()?.stopSpeechImmediate()
         }
@@ -426,6 +608,9 @@ class ReaderSpeechController(
         activeUtteranceDone?.cancel()
         activeUtteranceDone = null
         activeUtterancePaused = false
+        activeUtteranceResumeOffset = 0
+        lastSpokenCharOffset = 0
+        pausedCharOffset = 0
         ttsEngine?.stop()
         releasePlayer()
         _currentSegment.value = null
@@ -435,36 +620,58 @@ class ReaderSpeechController(
         pendingRestart = null
         bookTitle = null
         interruptedWhilePlaying = false
-        _state.value = ReaderSpeechState.IDLE
+        if (!restarting) {
+            _state.value = ReaderSpeechState.IDLE
+        }
         if (wasActive && !restarting) {
             unregisterNoisyReceiver()
             abandonAudioFocus()
-            ReaderSpeechService.detachAndStop(appContext)
+            ReaderSpeechService.detachAndStop(appContext, owner = this)
         }
     }
 
     fun dispose() {
         stop()
-        ttsEngine?.shutdown()
-        ttsEngine = null
+        shutdownTtsEngine()
         scope.cancel()
     }
 
-    private suspend fun playSystem(segment: SpeechSegment, voiceId: String?) {
+    private suspend fun playSystem(
+        segment: SpeechSegment,
+        voiceId: String?,
+        enginePackage: String?,
+        resumeCharOffset: Int = 0,
+    ) {
         while (_state.value == ReaderSpeechState.PAUSED) delay(50)
-        val tts = ensureTts()
+        // Rebuilding TextToSpeech when returning to system default clears any previously
+        // bound voice in Android's internal mParams bundle (no public clear-voice API exists).
+        val needsResetToDefault = voiceId.isNullOrBlank() && lastAppliedVoiceId != null
+        val tts = ensureTts(enginePackage = enginePackage, forceRebuild = needsResetToDefault)
         if (!ttsReady.await()) {
-            ttsEngine?.shutdown()
-            ttsEngine = null
+            shutdownTtsEngine()
             throw IllegalStateException(appContext.getString(R.string.speech_system_init))
         }
         while (_state.value == ReaderSpeechState.PAUSED) delay(50)
         if (!voiceId.isNullOrBlank()) {
             val match = tts.voices?.firstOrNull { it.name == voiceId }
                 ?: throw IllegalStateException(appContext.getString(R.string.speech_voice_unavailable))
-            tts.voice = match
-        } else if (!segment.language.isNullOrBlank()) {
-            runCatching { tts.language = Locale.forLanguageTag(segment.language) }
+            val status = tts.setVoice(match)
+            if (status != TextToSpeech.SUCCESS) {
+                throw IllegalStateException(appContext.getString(R.string.speech_voice_unavailable))
+            }
+            lastAppliedVoiceId = match.name
+            val actualName = runCatching { tts.voice?.name }.getOrNull()
+            if (actualName != null && actualName != match.name) {
+                _voiceSwitchWarning.value = appContext.getString(R.string.speech_voice_switch_ignored_hint)
+            } else {
+                _voiceSwitchWarning.value = null
+            }
+        } else {
+            _voiceSwitchWarning.value = null
+            lastAppliedVoiceId = null
+            if (!segment.language.isNullOrBlank()) {
+                runCatching { tts.language = Locale.forLanguageTag(segment.language) }
+            }
         }
         tts.setAudioAttributes(
             AudioAttributes.Builder()
@@ -473,19 +680,25 @@ class ReaderSpeechController(
                 .build(),
         )
         tts.setSpeechRate(activeRate.toFloat())
+        val safeOffset = resumeCharOffset.coerceIn(0, (segment.text.length - 1).coerceAtLeast(0))
+        val spokenText = if (safeOffset > 0) segment.text.substring(safeOffset) else segment.text
+        if (spokenText.isBlank()) return
         val uttId = UUID.randomUUID().toString()
         val done = CompletableDeferred<Int>()
         activeUtteranceId = uttId
         activeUtteranceDone = done
         activeUtterancePaused = false
+        activeUtteranceResumeOffset = safeOffset
+        lastSpokenCharOffset = safeOffset
         _state.value = ReaderSpeechState.PLAYING
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
         }
-        val queued = tts.speak(segment.text, TextToSpeech.QUEUE_FLUSH, params, uttId)
+        val queued = tts.speak(spokenText, TextToSpeech.QUEUE_FLUSH, params, uttId)
         if (queued != TextToSpeech.SUCCESS) {
             activeUtteranceId = null
             activeUtteranceDone = null
+            shutdownTtsEngine()
             throw IllegalStateException(appContext.getString(R.string.speech_audio_failed))
         }
         val resultCode = done.await()
@@ -493,6 +706,7 @@ class ReaderSpeechController(
         activeUtteranceDone = null
         while (_state.value == ReaderSpeechState.PAUSED) delay(50)
         if (resultCode != TextToSpeech.SUCCESS) {
+            shutdownTtsEngine()
             throw IllegalStateException(appContext.getString(R.string.speech_system_error, resultCode))
         }
     }
@@ -759,17 +973,25 @@ class ReaderSpeechController(
     }
 
     private fun publishNotification(playing: Boolean) {
-        val chapter = chapterProvider()?.trim().orEmpty()
-        val snippet = _currentSegment.value?.text?.trim()?.take(80)?.ifEmpty { null }
+        val chapter = _currentSegment.value?.chapter?.takeIf { it.isNotBlank() }
+            ?: chapterProvider()?.trim().orEmpty()
+        val (title, artist) = formatSystemMediaLabels(
+            chapterOrTrack = chapter,
+            bookTitle = bookTitle,
+            author = authorProvider(),
+            fallbackTitle = appContext.getString(R.string.speech_now_playing_fallback),
+        )
         ReaderSpeechService.attachAndPublish(
             context = appContext,
-            controller = this,
+            delegate = this,
             snapshot = ReaderSpeechService.NotificationSnapshot(
-                title = bookTitle?.ifBlank { null } ?: appContext.getString(R.string.speech_now_playing_fallback),
-                artist = chapter.ifEmpty { "BookDock" },
-                snippet = snippet,
+                title = title,
+                artist = artist,
                 artwork = artwork,
                 playing = playing,
+                playbackSpeed = activeRate.toFloat(),
+                canSeek = false,
+                sleepTimerLabel = sleepTimerLabelProvider(),
             ),
         )
     }
@@ -795,5 +1017,23 @@ class ReaderSpeechController(
     companion object {
         private const val MAX_CONCURRENT_PREFETCHES = 3
         private const val MAX_PREFETCH_CACHE_ENTRIES = 10
+        private val CLAUSE_DELIMITERS = setOf('，', '。', '！', '？', '；', '：', ',', '.', '!', '?', ';', ':', '\n')
+
+        /**
+         * Steps back from [charOffset] to the start of the current clause so resuming
+         * Android system TTS sounds natural instead of starting mid-word or restarting the whole paragraph.
+         */
+        internal fun computeClauseResumeOffset(text: String, charOffset: Int): Int {
+            if (text.isEmpty() || charOffset <= 0) return 0
+            val clamped = charOffset.coerceAtMost(text.length - 1)
+            for (i in clamped - 1 downTo 0) {
+                if (text[i] in CLAUSE_DELIMITERS) {
+                    var start = i + 1
+                    while (start < text.length && text[start].isWhitespace()) start++
+                    return if (start < text.length) start else 0
+                }
+            }
+            return 0
+        }
     }
 }

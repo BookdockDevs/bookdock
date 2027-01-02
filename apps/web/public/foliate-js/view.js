@@ -82,7 +82,11 @@ export class NotFoundError extends Error {}
 export class UnsupportedTypeError extends Error {}
 
 const isInteractiveAnnotation = value =>
-    typeof value === 'string' && !value.startsWith(SEARCH_PREFIX) && !value.startsWith(SEARCH_ACTIVE_PREFIX)
+    typeof value === 'string' &&
+    !value.startsWith(SEARCH_PREFIX) &&
+    !value.startsWith(SEARCH_ACTIVE_PREFIX) &&
+    !value.startsWith('tts:') &&
+    !value.startsWith('tts-word:')
 
 const fetchFile = async url => {
     const res = await fetch(url)

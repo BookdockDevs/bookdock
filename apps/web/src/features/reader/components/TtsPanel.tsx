@@ -83,9 +83,10 @@ interface ReaderSelectProps {
   options: ReaderSelectOption[]
   onChange: (value: string) => void
   disabled?: boolean
+  placement?: 'down' | 'up'
 }
 
-function ReaderSelect({ label, value, options, onChange, disabled = false }: ReaderSelectProps) {
+function ReaderSelect({ label, value, options, onChange, disabled = false, placement = 'down' }: ReaderSelectProps) {
   const ref = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const selected = options.find((option) => option.value === value)
@@ -110,7 +111,14 @@ function ReaderSelect({ label, value, options, onChange, disabled = false }: Rea
           </span>
         </button>
         {open && !disabled && (
-          <div role="listbox" aria-label={label} className="absolute inset-x-0 top-full z-20 mt-1 max-h-52 overflow-y-auto reader-scrollbar [scrollbar-gutter:stable] rounded-lg border border-[var(--bd-read-accent)] bg-[var(--bd-read-bg)] p-1 shadow-xl">
+          <div
+            role="listbox"
+            aria-label={label}
+            className={cn(
+              'absolute inset-x-0 z-20 max-h-52 overflow-y-auto reader-scrollbar [scrollbar-gutter:stable] rounded-lg border border-[var(--bd-read-accent)] bg-[var(--bd-read-bg)] p-1 shadow-xl',
+              placement === 'up' ? 'bottom-full mb-1' : 'top-full mt-1',
+            )}
+          >
             {options.map((option) => (
               <button
                 key={option.value}
@@ -330,6 +338,38 @@ export default function TtsPanel({ onStart }: { onStart?: () => void }) {
               formatValue={(v) => `${v.toFixed(1)}×`}
               commitOnRelease={false}
               onChange={setTtsRate}
+            />
+
+            <ReaderSelect
+              label={_('reader.ttsSleepTimer')}
+              placement="up"
+              value={
+                state.sleepTimer.mode === 'endOfChapter'
+                  ? 'chapter'
+                  : state.sleepTimer.mode === 'minutes'
+                    ? String(state.sleepTimer.totalMinutes)
+                    : 'off'
+              }
+              onChange={(value) => {
+                if (!controller) return
+                if (value === 'off') controller.cancelSleepTimer()
+                else if (value === 'chapter') controller.setSleepTimerEndOfChapter()
+                else controller.setSleepTimerMinutes(Number(value))
+              }}
+              disabled={!controller}
+              options={[
+                { value: 'off', label: _('reader.ttsSleepOff') },
+                ...[15, 30, 45, 60].map((m) => ({
+                  value: String(m),
+                  label:
+                    state.sleepTimer.mode === 'minutes' && state.sleepTimer.totalMinutes === m && state.sleepTimer.remainingSeconds > 0
+                      ? _('reader.ttsSleepRemaining', {
+                        time: `${String(Math.floor(state.sleepTimer.remainingSeconds / 60)).padStart(2, '0')}:${String(state.sleepTimer.remainingSeconds % 60).padStart(2, '0')}`,
+                      })
+                      : _('reader.ttsSleepMinutes', { minutes: m }),
+                })),
+                { value: 'chapter', label: _('reader.ttsSleepEndOfChapter') },
+              ]}
             />
           </PanelSection>
 

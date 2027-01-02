@@ -33,6 +33,8 @@ object ResidentReaderSlot {
         val position: ReaderBridgeEvent.Relocate,
         val displayedProgressVersion: Long?,
         val replacementRulesJson: String? = null,
+        val bookmarkState: app.bookdock.android.model.BookmarkState = app.bookdock.android.model.BookmarkState(),
+        val mediaOverlayState: MediaOverlayState = MediaOverlayState(),
     )
 
     private var parked: Parked? = null

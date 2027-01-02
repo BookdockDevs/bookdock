@@ -39,6 +39,11 @@
 - Collected books from shared libraries now show their source library in the More Info section of book details.
 - Reader contents now show up to two lines for long chapter titles before truncating, so the distinguishing part of a title stays visible on iPhone.
 - Manual reading records now support selecting start and end chapters (in addition to percentage progress) for books with chapter offsets or word counts, converting selections into compatible progress ranges, supporting single-chapter logging, and remembering your preferred input mode and start-time toggle on the device.
+- EPUB Media Overlay audiobooks now highlight the current sentence as they play for both device and server books. The half-sheet player offers scrubbing, previous and next cue or chapter, and 0.5× to 2× speed, and Media Overlay supports Lock Screen and Control Center play, pause, skipping, and seeking. Starting read-aloud or Media Overlay now stops the other.
+- Read-aloud and Media Overlay now share a sleep timer with fixed durations (10, 15, 30, 60, or 90 minutes), a custom duration, or 1, 2, or 3 chapters. The active timer or remaining chapter count stays visible in the speech and Media Overlay sheets, and playback pauses when the timer ends or the selected chapters finish. When the reading controls are hidden, a compact playback capsule shows the active playback and timer.
+- While read-aloud is active, the speech sheet now offers previous chapter, next chapter, return to the narrated position, and read from the current page. Browsing another part of the book no longer stops narration or pulls the page back to the spoken text until you return to the narrated position or skip chapters.
+- Lock Screen and Control Center playback info now shows the chapter or track as the title and "Author - Book Title" as the subtitle for both read-aloud and Media Overlay, and no longer puts sentence text in the album field.
+- Tapping or selecting text covered by read-aloud highlights now selects or acts on the text normally instead of treating it as an annotation.
 
 ### 中文
 
@@ -77,6 +82,11 @@
 - 从共享书库收藏的书籍现在会在书籍详情的「更多信息」中显示来源书库。
 - 阅读目录中的长章节标题最多显示两行再省略，iPhone 上也能看清标题后半段的区分信息。
 - 补录阅读时长现在除了按百分比填写外，还支持按起止章节选择（适用于具备章节偏移或字数的书籍），自动换算为兼容的进度区间、支持单章记录，并会在本机记住偏好的录入模式与「记录开始时间」开关。
+- EPUB 随书音频（Media Overlay）现在会在播放时高亮当前句子，支持本机书籍和服务端书籍。半屏播放器支持拖动进度、上一段/下一段和上一章/下一章，以及 0.5×–2× 倍速；锁屏和「控制中心」支持播放、暂停、切换和拖动进度。开始朗读或随书音频时，现在会停止另一方。
+- 朗读和随书音频共用定时关闭，可选 10、15、30、60、90 分钟、自定义时长，或播完 1、2、3 章后停止。朗读与随书音频面板会显示当前定时或剩余章数，到点或播完所选章数后自动暂停。隐藏阅读控件时，紧凑播放胶囊会显示当前播放状态和定时信息。
+- 朗读播放期间，朗读面板新增「上一章」「下一章」「回到朗读位置」和「从当前页朗读」。手动翻到书籍的其他位置不再中断朗读，也不会把页面拉回正在朗读的正文，直到你点「回到朗读位置」或切换章节。
+- 朗读和随书音频的锁屏与「控制中心」播放信息现在都以章节或曲目名为标题、以「作者 - 书名」为副标题，不再把句子片段放进专辑一栏。
+- 轻点或划选朗读高亮覆盖的正文现在会正常选中或响应正文操作，不再被当作打开批注。
 
 ## [1.0.0]
 

@@ -1,8 +1,11 @@
 package app.bookdock.android.ui.reader
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,10 +24,13 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -38,12 +45,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.R
 import app.bookdock.android.data.device.DeviceTtsStore
 import app.bookdock.android.data.server.BookDockServer
@@ -55,10 +64,14 @@ import app.bookdock.android.model.InstanceSpeechService
 import app.bookdock.android.model.InstanceSpeechVoice
 import app.bookdock.android.model.ReaderSpeechPreferences
 import app.bookdock.android.model.ReaderSpeechState
+import app.bookdock.android.model.SleepTimerMode
+import app.bookdock.android.model.SleepTimerState
 import app.bookdock.android.model.SpeechEngineType
+import app.bookdock.android.model.SystemTtsEngineOption
 import app.bookdock.android.model.TtsProviderPreset
 import app.bookdock.android.reader.PublicationWebView
 import app.bookdock.android.reader.ReaderSpeechController
+import app.bookdock.android.reader.formatSleepCountdown
 import app.bookdock.android.ui.components.AIBrandIcon
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockInsetDivider
@@ -88,6 +101,7 @@ data class ReaderSpeechHost(
 class ReaderSpeechSession internal constructor(
     val controller: ReaderSpeechController,
     val host: ReaderSpeechHost,
+    val sleepTimer: app.bookdock.android.reader.ReaderSleepTimer? = null,
     private val readyProvider: () -> Boolean,
     private val titleProvider: () -> String,
     private val serverProvider: () -> BookDockServer?,
@@ -97,12 +111,16 @@ class ReaderSpeechSession internal constructor(
     var sheetOpen by mutableStateOf(false)
     var preferences by mutableStateOf(host.loadPreferences())
     var systemVoices by mutableStateOf<List<Voice>>(emptyList())
+    var systemEngines by mutableStateOf<List<SystemTtsEngineOption>>(emptyList())
 
     fun resolveEngine(): ReaderSpeechController.Engine? {
         val store = host.deviceTtsStore
         val srv = serverProvider()
         return when (preferences.engine) {
-            SpeechEngineType.SYSTEM -> ReaderSpeechController.Engine.System(preferences.voiceId)
+            SpeechEngineType.SYSTEM -> ReaderSpeechController.Engine.System(
+                voiceId = preferences.voiceId,
+                enginePackage = preferences.systemEnginePackage,
+            )
             SpeechEngineType.EDGE -> ReaderSpeechController.Engine.Edge(srv, srv?.account, preferences.voiceId)
             SpeechEngineType.DEVICE_SERVICE -> {
                 val id = preferences.serviceId ?: return null
@@ -170,8 +188,13 @@ fun rememberReaderSpeechSession(
     mountKey: Any,
     account: app.bookdock.android.model.ServerAccount?,
     host: ReaderSpeechHost?,
+    sleepTimer: app.bookdock.android.reader.ReaderSleepTimer? = null,
     readyProvider: () -> Boolean,
     titleProvider: () -> String,
+    authorProvider: () -> String? = { null },
+    sleepTimerLabelProvider: () -> String? = { null },
+    onBeforePlay: () -> Unit = {},
+    onChapterBoundaryReached: () -> Boolean = { false },
     artwork: Bitmap?,
     bridgeProvider: () -> PublicationWebView?,
     chapterProvider: () -> String?,
@@ -181,7 +204,7 @@ fun rememberReaderSpeechSession(
     onHideChrome: () -> Unit,
 ): ReaderSpeechSession? {
     val context = LocalContext.current
-    val session = remember(mountKey, account, host) {
+    val session = remember(mountKey, account, host, sleepTimer) {
         host?.let {
             val controller = ReaderSpeechController(
                 context = context,
@@ -189,10 +212,15 @@ fun rememberReaderSpeechSession(
                 bridgeProvider = bridgeProvider,
                 chapterProvider = chapterProvider,
                 anchorKeyProvider = anchorKeyProvider,
+                authorProvider = authorProvider,
+                sleepTimerLabelProvider = sleepTimerLabelProvider,
+                onBeforePlay = onBeforePlay,
+                onChapterBoundaryReached = onChapterBoundaryReached,
             )
             ReaderSpeechSession(
                 controller = controller,
                 host = it,
+                sleepTimer = sleepTimer,
                 readyProvider = readyProvider,
                 titleProvider = titleProvider,
                 serverProvider = serverProvider,
@@ -207,9 +235,12 @@ fun rememberReaderSpeechSession(
     LaunchedEffect(session, artwork) {
         session?.controller?.updateArtwork(artwork)
     }
-    LaunchedEffect(session?.sheetOpen, session) {
-        if (session != null && session.sheetOpen && session.systemVoices.isEmpty()) {
-            session.systemVoices = session.controller.listSystemVoices()
+    LaunchedEffect(session?.sheetOpen, session?.preferences?.systemEnginePackage, session) {
+        if (session != null && session.sheetOpen) {
+            if (session.systemEngines.isEmpty()) {
+                session.systemEngines = session.controller.listSystemEngines()
+            }
+            session.systemVoices = session.controller.listSystemVoices(session.preferences.systemEnginePackage)
         }
     }
     return session
@@ -237,13 +268,22 @@ fun ReaderSpeechOverlay(
     if (session == null || !session.sheetOpen) return
     val state by session.controller.state.collectAsState()
     val error by session.controller.errorMessage.collectAsState()
+    val voiceWarning by session.controller.voiceSwitchWarning.collectAsState()
+    val idleSleepFlow = remember { kotlinx.coroutines.flow.MutableStateFlow(SleepTimerState()) }
+    val sleepTimer by (session.sleepTimer?.state ?: idleSleepFlow).collectAsState()
     ReaderSpeechSheet(
         state = state,
         errorMessage = error,
+        voiceSwitchWarning = voiceWarning,
         server = server,
         deviceTtsStore = session.host.deviceTtsStore,
         preferences = session.preferences,
         systemVoices = session.systemVoices,
+        systemEngines = session.systemEngines,
+        sleepTimer = sleepTimer,
+        onSelectSleepMinutes = { session.sleepTimer?.setMinutes(it) },
+        onSelectSleepChapters = { session.sleepTimer?.setChapters(it) },
+        onCancelSleepTimer = { session.sleepTimer?.cancel() },
         isOwner = isOwner,
         onPreferencesChange = session::updatePreferences,
         onStart = session::begin,
@@ -254,6 +294,18 @@ fun ReaderSpeechOverlay(
             onHideChrome()
         },
         onStop = session.controller::stop,
+        onPrevChapter = session.controller::skipPreviousChapter,
+        onNextChapter = session.controller::skipNextChapter,
+        onRecenter = {
+            session.controller.recenter()
+            session.sheetOpen = false
+            onHideChrome()
+        },
+        onReadFromHere = {
+            session.controller.restartFromCurrentPage()
+            session.sheetOpen = false
+            onHideChrome()
+        },
         onDismiss = { session.sheetOpen = false },
     )
 }
@@ -265,21 +317,25 @@ fun ReaderSpeechOverlay(
 @Composable
 fun ReaderSpeechPill(
     state: ReaderSpeechState,
+    sleepTimer: SleepTimerState = SleepTimerState(),
     onTogglePause: () -> Unit,
     onOpenSettings: () -> Unit,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val label = when (state) {
-        ReaderSpeechState.PREPARING -> stringResource(R.string.speech_preparing)
-        ReaderSpeechState.PLAYING -> stringResource(R.string.speech_playing)
-        ReaderSpeechState.PAUSED -> stringResource(R.string.speech_paused)
-        ReaderSpeechState.FAILED -> stringResource(R.string.speech_failed)
-        ReaderSpeechState.IDLE -> ""
+    val showPreparing = rememberDelayedLoading(state == ReaderSpeechState.PREPARING)
+    val sleepBadge = sleepTimerShortBadge(sleepTimer)
+    val label = when {
+        showPreparing -> stringResource(R.string.speech_preparing)
+        state == ReaderSpeechState.FAILED -> stringResource(R.string.speech_failed)
+        sleepBadge != null -> sleepBadge
+        state == ReaderSpeechState.PLAYING || state == ReaderSpeechState.PREPARING -> stringResource(R.string.speech_playing)
+        state == ReaderSpeechState.PAUSED -> stringResource(R.string.speech_paused)
+        else -> ""
     }
-    val icon = when (state) {
-        ReaderSpeechState.PLAYING -> Icons.Rounded.Pause
-        ReaderSpeechState.FAILED -> Icons.Outlined.ErrorOutline
+    val icon = when {
+        state == ReaderSpeechState.PLAYING || (state == ReaderSpeechState.PREPARING && !showPreparing) -> Icons.Rounded.Pause
+        state == ReaderSpeechState.FAILED -> Icons.Outlined.ErrorOutline
         else -> Icons.Rounded.PlayArrow
     }
     ReaderActivityCapsule(
@@ -306,19 +362,30 @@ fun ReaderSpeechPill(
 fun ReaderSpeechSheet(
     state: ReaderSpeechState,
     errorMessage: String?,
+    voiceSwitchWarning: String? = null,
     server: BookDockServer?,
     deviceTtsStore: DeviceTtsStore,
     preferences: ReaderSpeechPreferences,
     systemVoices: List<Voice>,
+    systemEngines: List<SystemTtsEngineOption> = emptyList(),
+    sleepTimer: SleepTimerState = SleepTimerState(),
+    onSelectSleepMinutes: (Int) -> Unit = {},
+    onSelectSleepChapters: (Int) -> Unit = {},
+    onCancelSleepTimer: () -> Unit = {},
     isOwner: Boolean = false,
     onPreferencesChange: (ReaderSpeechPreferences) -> Unit,
     onStart: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onStop: () -> Unit,
+    onPrevChapter: () -> Unit = {},
+    onNextChapter: () -> Unit = {},
+    onRecenter: () -> Unit = {},
+    onReadFromHere: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var services by remember(server) { mutableStateOf(server?.cachedSpeechServices) }
     var deviceServices by remember { mutableStateOf(deviceTtsStore.standaloneServices()) }
@@ -331,6 +398,7 @@ fun ReaderSpeechSheet(
     var voiceReload by remember { mutableIntStateOf(0) }
     var showingManager by remember { mutableStateOf(false) }
     var engineMenuOpen by remember { mutableStateOf(false) }
+    var systemEngineMenuOpen by remember { mutableStateOf(false) }
     var voiceMenuOpen by remember { mutableStateOf(false) }
 
     val effectiveServices = services ?: server?.cachedSpeechServices.orEmpty()
@@ -502,14 +570,15 @@ fun ReaderSpeechSheet(
         SpeechEngineType.DEVICE_SERVICE -> deviceServiceOptions.firstOrNull { it.id == preferences.serviceId }?.canonicalProvider
     }
     val isActive = state.isActive
-    val primaryTitle = when (state) {
-        ReaderSpeechState.PREPARING -> stringResource(R.string.speech_preparing)
-        ReaderSpeechState.PLAYING -> stringResource(R.string.speech_pause)
-        ReaderSpeechState.PAUSED -> stringResource(R.string.speech_resume)
-        ReaderSpeechState.IDLE -> stringResource(R.string.speech_start)
-        ReaderSpeechState.FAILED -> stringResource(R.string.speech_retry)
+    val showPreparing = rememberDelayedLoading(state == ReaderSpeechState.PREPARING)
+    val primaryTitle = when {
+        showPreparing -> stringResource(R.string.speech_preparing)
+        state == ReaderSpeechState.PLAYING || state == ReaderSpeechState.PREPARING -> stringResource(R.string.speech_pause)
+        state == ReaderSpeechState.PAUSED -> stringResource(R.string.speech_resume)
+        state == ReaderSpeechState.IDLE -> stringResource(R.string.speech_start)
+        else -> stringResource(R.string.speech_retry)
     }
-    val primaryIcon = if (state == ReaderSpeechState.PLAYING) Icons.Rounded.Pause else Icons.Rounded.PlayArrow
+    val primaryIcon = if (state == ReaderSpeechState.PLAYING || state == ReaderSpeechState.PREPARING) Icons.Rounded.Pause else Icons.Rounded.PlayArrow
     val statusFooterText = buildList {
         if (state == ReaderSpeechState.FAILED && !errorMessage.isNullOrBlank()) add(errorMessage)
         if (sourceUnavailable) {
@@ -585,17 +654,17 @@ fun ReaderSpeechSheet(
             ) {
                 BookdockGroupedCard {
                     // Engine row
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clickable(role = Role.Button) { engineMenuOpen = true }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(stringResource(R.string.speech_engine), fontSize = 15.sp, color = colors.ink)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable(role = Role.Button) { engineMenuOpen = true }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(stringResource(R.string.speech_engine), fontSize = 15.sp, color = colors.ink)
+                        Box {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -628,29 +697,94 @@ fun ReaderSpeechSheet(
                                     modifier = Modifier.size(16.dp),
                                 )
                             }
-                        }
-                        BookdockPopupMenu(expanded = engineMenuOpen, onDismissRequest = { engineMenuOpen = false }) {
-                            EngineMenuItem(stringResource(R.string.speech_system_voice), engineSelectionKey == "system") {
-                                engineMenuOpen = false; selectEngine("system")
-                            }
-                            EngineMenuItem("Edge TTS", engineSelectionKey == "edge") {
-                                engineMenuOpen = false; selectEngine("edge")
-                            }
-                            if (server?.account != null && serviceOptions.isNotEmpty()) {
-                                BookdockMenuDivider()
-                                serviceOptions.forEach { svc ->
-                                    val key = "service:${svc.id}"
-                                    EngineMenuItem(svc.name, engineSelectionKey == key) {
-                                        engineMenuOpen = false; selectEngine(key)
+                            BookdockPopupMenu(expanded = engineMenuOpen, onDismissRequest = { engineMenuOpen = false }) {
+                                EngineMenuItem(stringResource(R.string.speech_system_voice), engineSelectionKey == "system") {
+                                    engineMenuOpen = false; selectEngine("system")
+                                }
+                                EngineMenuItem("Edge TTS", engineSelectionKey == "edge") {
+                                    engineMenuOpen = false; selectEngine("edge")
+                                }
+                                if (server?.account != null && serviceOptions.isNotEmpty()) {
+                                    BookdockMenuDivider()
+                                    serviceOptions.forEach { svc ->
+                                        val key = "service:${svc.id}"
+                                        EngineMenuItem(svc.name, engineSelectionKey == key) {
+                                            engineMenuOpen = false; selectEngine(key)
+                                        }
+                                    }
+                                }
+                                if (deviceServiceOptions.isNotEmpty()) {
+                                    BookdockMenuDivider()
+                                    deviceServiceOptions.forEach { svc ->
+                                        val key = "device:${svc.id}"
+                                        EngineMenuItem(svc.name, engineSelectionKey == key) {
+                                            engineMenuOpen = false; selectEngine(key)
+                                        }
                                     }
                                 }
                             }
-                            if (deviceServiceOptions.isNotEmpty()) {
-                                BookdockMenuDivider()
-                                deviceServiceOptions.forEach { svc ->
-                                    val key = "device:${svc.id}"
-                                    EngineMenuItem(svc.name, engineSelectionKey == key) {
-                                        engineMenuOpen = false; selectEngine(key)
+                        }
+                    }
+
+                    // System engine row (Android TTS engine selection)
+                    if (preferences.engine == SpeechEngineType.SYSTEM && systemEngines.size > 1) {
+                        BookdockInsetDivider(startIndent = 14.dp)
+                        val selectedSystemEngineLabel = preferences.systemEnginePackage?.let { pkg ->
+                            systemEngines.firstOrNull { it.packageName == pkg }?.label ?: pkg
+                        } ?: stringResource(R.string.speech_system_engine_default)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable(role = Role.Button) { systemEngineMenuOpen = true }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(stringResource(R.string.speech_system_engine), fontSize = 15.sp, color = colors.ink)
+                            Box {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = selectedSystemEngineLabel,
+                                        fontSize = 14.sp,
+                                        color = colors.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Outlined.UnfoldMore,
+                                        contentDescription = null,
+                                        tint = colors.inkTertiary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                BookdockPopupMenu(
+                                    expanded = systemEngineMenuOpen,
+                                    onDismissRequest = { systemEngineMenuOpen = false },
+                                ) {
+                                    EngineMenuItem(
+                                        stringResource(R.string.speech_system_engine_default),
+                                        preferences.systemEnginePackage.isNullOrBlank(),
+                                    ) {
+                                        systemEngineMenuOpen = false
+                                        onPreferencesChange(preferences.copy(systemEnginePackage = null, voiceId = null))
+                                    }
+                                    systemEngines.forEach { engineInfo ->
+                                        EngineMenuItem(
+                                            engineInfo.label,
+                                            preferences.systemEnginePackage == engineInfo.packageName,
+                                        ) {
+                                            systemEngineMenuOpen = false
+                                            onPreferencesChange(
+                                                preferences.copy(
+                                                    systemEnginePackage = engineInfo.packageName,
+                                                    voiceId = null,
+                                                ),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -702,17 +836,17 @@ fun ReaderSpeechSheet(
                                     }
                                 }
                             }
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .clickable(role = Role.Button) { voiceMenuOpen = true }
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(stringResource(R.string.speech_voice), fontSize = 15.sp, color = colors.ink)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable(role = Role.Button) { voiceMenuOpen = true }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(stringResource(R.string.speech_voice), fontSize = 15.sp, color = colors.ink)
+                                Box {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -731,38 +865,44 @@ fun ReaderSpeechSheet(
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
-                                }
-                                BookdockPopupMenu(expanded = voiceMenuOpen, onDismissRequest = { voiceMenuOpen = false }) {
-                                    when (preferences.engine) {
-                                        SpeechEngineType.SYSTEM -> {
-                                            EngineMenuItem(stringResource(R.string.speech_system_default), preferences.voiceId.isNullOrBlank()) {
-                                                voiceMenuOpen = false; onPreferencesChange(preferences.copy(voiceId = null))
-                                            }
-                                            systemVoices.forEach { voice ->
-                                                val label = "${voice.name} (${voice.locale.toLanguageTag()})"
-                                                EngineMenuItem(label, preferences.voiceId == voice.name) {
-                                                    voiceMenuOpen = false; onPreferencesChange(preferences.copy(voiceId = voice.name))
+                                    BookdockPopupMenu(expanded = voiceMenuOpen, onDismissRequest = { voiceMenuOpen = false }) {
+                                        when (preferences.engine) {
+                                            SpeechEngineType.SYSTEM -> {
+                                                EngineMenuItem(stringResource(R.string.speech_system_default), preferences.voiceId.isNullOrBlank()) {
+                                                    voiceMenuOpen = false; onPreferencesChange(preferences.copy(voiceId = null))
+                                                }
+                                                systemVoices.forEach { voice ->
+                                                    val notInstalled = voice.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true
+                                                    val tag = when {
+                                                        notInstalled -> " · ${stringResource(R.string.speech_voice_tag_not_installed)}"
+                                                        voice.isNetworkConnectionRequired -> " · ${stringResource(R.string.speech_voice_tag_network)}"
+                                                        else -> ""
+                                                    }
+                                                    val label = "${voice.name} (${voice.locale.toLanguageTag()})$tag"
+                                                    EngineMenuItem(label, preferences.voiceId == voice.name) {
+                                                        voiceMenuOpen = false; onPreferencesChange(preferences.copy(voiceId = voice.name))
+                                                    }
                                                 }
                                             }
-                                        }
-                                        SpeechEngineType.EDGE -> {
-                                            EngineMenuItem(stringResource(R.string.speech_default_voice), preferences.voiceId.isNullOrBlank()) {
-                                                voiceMenuOpen = false; onPreferencesChange(preferences.copy(voiceId = null))
-                                            }
-                                            TtsProviderPreset.edgeVoices.forEach { voice ->
-                                                EngineMenuItem(voice.name, preferences.voiceId == voice.id) {
-                                                    voiceMenuOpen = false; onPreferencesChange(preferences.copy(voiceId = voice.id))
+                                            SpeechEngineType.EDGE -> {
+                                                EngineMenuItem(stringResource(R.string.speech_default_voice), preferences.voiceId.isNullOrBlank()) {
+                                                    voiceMenuOpen = false; onPreferencesChange(preferences.copy(voiceId = null))
+                                                }
+                                                TtsProviderPreset.edgeVoices.forEach { voice ->
+                                                    EngineMenuItem(voice.name, preferences.voiceId == voice.id) {
+                                                        voiceMenuOpen = false; onPreferencesChange(preferences.copy(voiceId = voice.id))
+                                                    }
                                                 }
                                             }
-                                        }
-                                        SpeechEngineType.SERVICE, SpeechEngineType.DEVICE_SERVICE -> {
-                                            EngineMenuItem(stringResource(R.string.speech_service_default), preferences.voiceId.isNullOrBlank()) {
-                                                voiceMenuOpen = false; onPreferencesChange(preferences.copy(voiceId = null))
-                                            }
-                                            effectiveServiceVoices.forEach { voice ->
-                                                val label = if (voice.lang.isBlank()) voice.name else "${voice.name} (${voice.lang})"
-                                                EngineMenuItem(label, preferences.voiceId == voice.id) {
-                                                    voiceMenuOpen = false; onPreferencesChange(preferences.copy(voiceId = voice.id))
+                                            SpeechEngineType.SERVICE, SpeechEngineType.DEVICE_SERVICE -> {
+                                                EngineMenuItem(stringResource(R.string.speech_service_default), preferences.voiceId.isNullOrBlank()) {
+                                                    voiceMenuOpen = false; onPreferencesChange(preferences.copy(voiceId = null))
+                                                }
+                                                effectiveServiceVoices.forEach { voice ->
+                                                    val label = if (voice.lang.isBlank()) voice.name else "${voice.name} (${voice.lang})"
+                                                    EngineMenuItem(label, preferences.voiceId == voice.id) {
+                                                        voiceMenuOpen = false; onPreferencesChange(preferences.copy(voiceId = voice.id))
+                                                    }
                                                 }
                                             }
                                         }
@@ -809,6 +949,82 @@ fun ReaderSpeechSheet(
                         incrementContentDescription = stringResource(R.string.speech_rate_faster),
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
+                    BookdockInsetDivider(startIndent = 14.dp)
+                    ReaderSleepTimerRow(
+                        sleepTimer = sleepTimer,
+                        onSelectMinutes = onSelectSleepMinutes,
+                        onSelectChapters = onSelectSleepChapters,
+                        onCancel = onCancelSleepTimer,
+                    )
+                }
+
+                if (preferences.engine == SpeechEngineType.SYSTEM) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (!voiceSwitchWarning.isNullOrBlank()) {
+                            Text(
+                                text = voiceSwitchWarning,
+                                fontSize = 12.5.sp,
+                                color = colors.inkSecondary,
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.speech_open_system_settings),
+                            fontSize = 13.sp,
+                            color = colors.inkTertiary,
+                            modifier = Modifier.clickable(role = Role.Button) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent("com.android.settings.TTS_SETTINGS")
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                            },
+                        )
+                    }
+                }
+
+                if (isActive) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SpeechQuickActionButton(
+                                label = stringResource(R.string.speech_prev_chapter),
+                                icon = Icons.Rounded.SkipPrevious,
+                                onClick = onPrevChapter,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SpeechQuickActionButton(
+                                label = stringResource(R.string.speech_next_chapter),
+                                icon = Icons.Rounded.SkipNext,
+                                onClick = onNextChapter,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SpeechQuickActionButton(
+                                label = stringResource(R.string.speech_recenter),
+                                icon = Icons.Outlined.MyLocation,
+                                onClick = onRecenter,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SpeechQuickActionButton(
+                                label = stringResource(R.string.speech_read_from_here),
+                                icon = Icons.Rounded.PlayArrow,
+                                onClick = onReadFromHere,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
 
                 if (statusFooterText != null) {
@@ -869,12 +1085,47 @@ fun ReaderSpeechSheet(
                     }
                 },
                 primaryEnabled = state != ReaderSpeechState.PREPARING && !(sourceUnavailable && !isActive),
-                primaryLoading = state == ReaderSpeechState.PREPARING,
+                primaryLoading = showPreparing,
                 showStop = isActive,
                 stopContentDescription = stringResource(R.string.speech_stop),
                 onStopClick = onStop,
             )
         }
+    }
+}
+
+@Composable
+private fun SpeechQuickActionButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = BookdockTheme.colors
+    Row(
+        modifier = modifier
+            .height(40.dp)
+            .clip(BookdockShapeTokens.control)
+            .background(colors.ink.copy(alpha = if (colors.isDark) 0.10f else 0.06f))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.ink,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ReaderSpeechPill: View {
     let state: ReaderSpeech.State
+    @ObservedObject var sleepTimer: ReaderSleepTimer
     let onTogglePause: () -> Void
     let onOpenSettings: () -> Void
     let onStop: () -> Void
@@ -13,6 +14,15 @@ struct ReaderSpeechPill: View {
 
     private var isPreparing: Bool {
         state == .preparing
+    }
+
+    private var pillLabel: String {
+        if state == .failed { return bookDockText("朗读失败") }
+        if isPreparing { return bookDockText("准备中…") }
+        if sleepTimer.mode == .minutes && sleepTimer.remainingSeconds > 0 {
+            return sleepTimer.formattedCountdown
+        }
+        return isPlaying ? bookDockText("朗读中") : bookDockText("已暂停")
     }
 
     var body: some View {
@@ -26,15 +36,9 @@ struct ReaderSpeechPill: View {
                         Image(systemName: state == .failed ? "exclamationmark.circle" : (isPlaying ? "pause.fill" : "play.fill"))
                             .font(.caption.weight(.semibold))
                     }
-                    if state == .failed {
-                        Text(bookDockText("朗读失败"))
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                    } else {
-                        Text(isPreparing ? bookDockText("准备中…") : (isPlaying ? bookDockText("朗读中") : bookDockText("已暂停")))
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                    }
+                    Text(pillLabel)
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .lineLimit(1)
                 }
                 .padding(.leading, 12)
                 .padding(.trailing, 8)
@@ -92,10 +96,15 @@ struct ReaderSpeechSheet: View {
     let errorMessage: String?
     let server: BookDockServer?
     @Binding var preferences: ReaderSpeechPreferences
+    var sleepTimer: ReaderSleepTimer? = nil
     let onStart: () -> Void
     let onPause: () -> Void
     let onResume: () -> Void
     let onStop: () -> Void
+    var onPrevChapter: () -> Void = {}
+    var onNextChapter: () -> Void = {}
+    var onRecenter: () -> Void = {}
+    var onReadFromHere: () -> Void = {}
     var onConfigure: () -> Void = {}
 
     @Environment(\.colorScheme) private var colorScheme
@@ -330,9 +339,60 @@ struct ReaderSpeechSheet: View {
                         decreaseLabel: bookDockText("减慢语速"),
                         increaseLabel: bookDockText("加快语速")
                     )
+
+                    if let sleepTimer {
+                        ReaderSleepTimerRow(sleepTimer: sleepTimer)
+                    }
                 } footer: {
                     if let statusFooterText {
                         Text(statusFooterText)
+                    }
+                }
+
+                if isActive {
+                    Section {
+                        HStack(spacing: 8) {
+                            Button {
+                                onPrevChapter()
+                            } label: {
+                                Label(bookDockText("上一章"), systemImage: "backward.end.fill")
+                                    .font(.footnote.weight(.medium))
+                                    .frame(maxWidth: .infinity, minHeight: 36)
+                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                onNextChapter()
+                            } label: {
+                                Label(bookDockText("下一章"), systemImage: "forward.end.fill")
+                                    .font(.footnote.weight(.medium))
+                                    .frame(maxWidth: .infinity, minHeight: 36)
+                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        HStack(spacing: 8) {
+                            Button {
+                                onRecenter()
+                            } label: {
+                                Label(bookDockText("回到朗读位置"), systemImage: "scope")
+                                    .font(.footnote.weight(.medium))
+                                    .frame(maxWidth: .infinity, minHeight: 36)
+                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                onReadFromHere()
+                            } label: {
+                                Label(bookDockText("从当前页朗读"), systemImage: "play.fill")
+                                    .font(.footnote.weight(.medium))
+                                    .frame(maxWidth: .infinity, minHeight: 36)
+                                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
 

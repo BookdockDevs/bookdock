@@ -4,7 +4,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 
 import { useTtsSession } from '../hooks/useTtsSession'
-import type { TtsController, TtsStatus } from '../lib/tts-controller'
+import type { TtsController, TtsSleepTimerState, TtsStatus } from '../lib/tts-controller'
 
 interface TtsPillProps {
   inline?: boolean
@@ -57,10 +57,16 @@ interface TtsPillViewProps {
   controller: TtsController
   inline: boolean
   status: TtsStatus
+  sleepTimer: TtsSleepTimerState
 }
 
-const TtsPillView = memo(function TtsPillView({ controller, inline, status }: TtsPillViewProps) {
+const TtsPillView = memo(function TtsPillView({ controller, inline, status, sleepTimer }: TtsPillViewProps) {
   const _ = useTranslation()
+  const sleepBadge = sleepTimer.mode === 'minutes' && sleepTimer.remainingSeconds > 0
+    ? `${String(Math.floor(sleepTimer.remainingSeconds / 60)).padStart(2, '0')}:${String(sleepTimer.remainingSeconds % 60).padStart(2, '0')}`
+    : sleepTimer.mode === 'endOfChapter'
+      ? _('reader.ttsSleepEndOfChapter')
+      : null
 
   return (
     <div className={cn('pointer-events-auto z-[60]', inline ? 'relative' : 'absolute bottom-14 right-3')}>
@@ -98,6 +104,11 @@ const TtsPillView = memo(function TtsPillView({ controller, inline, status }: Tt
         >
           <NextIcon />
         </button>
+        {sleepBadge && (
+          <span className="px-1 font-mono text-[11px] tabular-nums text-[var(--bd-read-sub)] select-none whitespace-nowrap">
+            {sleepBadge}
+          </span>
+        )}
         <button
           type="button"
           onClick={() => void controller.stop()}
@@ -117,5 +128,5 @@ export default function TtsPill({ inline = false }: TtsPillProps) {
   const active = state.status === 'starting' || state.status === 'playing' || state.status === 'paused'
 
   if (!active || !controller) return null
-  return <TtsPillView controller={controller} inline={inline} status={state.status} />
+  return <TtsPillView controller={controller} inline={inline} status={state.status} sleepTimer={state.sleepTimer} />
 }

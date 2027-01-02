@@ -33,7 +33,7 @@ actor ReaderContentCache {
         guard let metadata = metadata(in: directory),
               let manifest = try? Data(contentsOf: directory.appending(component: "manifest.json")),
               let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path),
-              files.contains(where: { $0.hasSuffix(".entry") }),
+              files.contains(where: { $0.hasSuffix(".entry") || $0.contains(".media.") }),
               !Task.isCancelled,
               let decoded = try? JSONDecoder().decode(ManifestEnvelope.self, from: manifest) else { return nil }
         return Record(book: metadata.book, manifest: manifest, manifestMetadata: decoded.data, revision: metadata.revision)
@@ -110,6 +110,44 @@ actor ReaderContentCache {
         try? payload.write(to: directory.appending(component: key + ".entry"), options: .atomic)
     }
 
+    func mediaURL(scope: String, book: String, revision: String, key: String, ext: String) -> URL? {
+        let directory = directory(scope: scope, book: book)
+        guard metadata(in: directory)?.revision == revision else { return nil }
+        let safeExt = ext.filter { $0.isLetter || $0.isNumber }.lowercased()
+        let file = directory.appending(component: "\(key).media.\(safeExt.isEmpty ? "mp3" : safeExt)")
+        guard FileManager.default.fileExists(atPath: file.path),
+              let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else {
+            return nil
+        }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: directory.path)
+        return file
+    }
+
+    func storeMedia(scope: String, book: String, revision: String, key: String, ext: String, from tempURL: URL) {
+        let directory = directory(scope: scope, book: book)
+        guard !Task.isCancelled, !pinned.contains(directory),
+              metadata(in: directory)?.revision == revision,
+              let size = try? tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else {
+            try? FileManager.default.removeItem(at: tempURL)
+            return
+        }
+        if !hasSpace(for: size) {
+            try? FileManager.default.removeItem(at: tempURL)
+            return
+        }
+        let safeExt = ext.filter { $0.isLetter || $0.isNumber }.lowercased()
+        let target = directory.appending(component: "\(key).media.\(safeExt.isEmpty ? "mp3" : safeExt)")
+        do {
+            if FileManager.default.fileExists(atPath: target.path) {
+                try FileManager.default.removeItem(at: target)
+            }
+            try FileManager.default.moveItem(at: tempURL, to: target)
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: directory.path)
+        } catch {
+            try? FileManager.default.removeItem(at: tempURL)
+        }
+    }
+
     func remove(scope: String, book: String, fullDownload: Bool = false) throws {
         let directory = directory(scope: scope, book: book)
         generations[directory] = UUID()
@@ -125,7 +163,7 @@ actor ReaderContentCache {
         return directories.compactMap { directory in
             guard let metadata = metadata(in: directory),
                   let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey]),
-                  files.contains(where: { $0.pathExtension == "entry" }) else { return nil }
+                  files.contains(where: { $0.pathExtension == "entry" || $0.lastPathComponent.contains(".media.") }) else { return nil }
             let bytes = files.reduce(into: Int64(0)) { total, file in
                 total += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
             }

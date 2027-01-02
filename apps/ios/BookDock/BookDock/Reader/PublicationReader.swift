@@ -171,6 +171,10 @@ final class ReaderControls: ObservableObject {
     @Published fileprivate(set) var mediaOverlayPaused = false
     @Published fileprivate(set) var mediaOverlayLoading = false
     @Published fileprivate(set) var mediaOverlayLabel = ""
+    @Published fileprivate(set) var mediaOverlayMetadata = MediaOverlayMetadata()
+    var onInlineMediaPlaying: (() -> Void)?
+    private var nextMediaOverlayRequest: Int64 = 0
+    private var mediaOverlaySectionRequests: [Int64: CheckedContinuation<MediaOverlayMetadata?, Never>] = [:]
     @Published private(set) var chineseConversion = ChineseConversion(rawValue:
         UserDefaults.standard.string(forKey: "bookdock.reader.chineseConversion") ?? "") ?? .off
     @Published private(set) var cleanReading = false
@@ -213,6 +217,46 @@ final class ReaderControls: ObservableObject {
         command("goForward", "")
     }
 
+    func prepareMediaOverlay() {
+        command("mediaOverlay", "prepare")
+    }
+
+    func highlightMediaOverlayCue(sectionIndex: Int, cueIndex: Int) {
+        view?.evaluateJavaScript(
+            "window.bookdockReader?.mediaOverlay('highlight', { sectionIndex: \(sectionIndex), cueIndex: \(cueIndex) })",
+            completionHandler: nil
+        )
+    }
+
+    func clearMediaOverlayHighlight() {
+        command("mediaOverlay", "clearHighlight")
+    }
+
+    func loadMediaOverlaySection(_ sectionIndex: Int) async -> MediaOverlayMetadata? {
+        guard ready, let view else { return nil }
+        nextMediaOverlayRequest += 1
+        let requestID = nextMediaOverlayRequest
+        return await withCheckedContinuation { continuation in
+            mediaOverlaySectionRequests[requestID] = continuation
+            view.evaluateJavaScript(
+                "window.bookdockReader?.mediaOverlay('loadSection', { requestId: \(requestID), sectionIndex: \(sectionIndex) })",
+                completionHandler: nil
+            )
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                if let pending = self?.mediaOverlaySectionRequests.removeValue(forKey: requestID) {
+                    pending.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    fileprivate func resolveMediaOverlaySection(requestID: Int64, metadata: MediaOverlayMetadata?) {
+        if let pending = mediaOverlaySectionRequests.removeValue(forKey: requestID) {
+            pending.resume(returning: metadata)
+        }
+    }
+
     func toggleMediaOverlay() {
         command("mediaOverlay", "toggle")
     }
@@ -244,6 +288,7 @@ final class ReaderControls: ObservableObject {
         mediaOverlayPaused = false
         mediaOverlayLoading = false
         mediaOverlayLabel = ""
+        mediaOverlayMetadata = MediaOverlayMetadata()
         selection = nil
         selectionRect = nil
         selectionGeometry = nil
@@ -319,6 +364,23 @@ final class ReaderControls: ObservableObject {
         command("clearSelection", "")
     }
 
+    private func parseSpeechSegment(_ payload: [String: Any]) -> ReaderSpeech.Segment? {
+        guard let text = payload["text"] as? String,
+              let cfi = payload["cfi"] as? String,
+              cfi.hasPrefix("epubcfi("),
+              !text.isEmpty, text.utf16.count <= 20_000 else { return nil }
+        let lang = (payload["language"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sectionIndex = (payload["sectionIndex"] as? NSNumber)?.intValue ?? -1
+        let chapter = (payload["chapter"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ReaderSpeech.Segment(
+            text: text,
+            cfi: cfi,
+            language: lang?.isEmpty == false ? lang : nil,
+            sectionIndex: sectionIndex,
+            chapter: chapter?.isEmpty == false ? chapter : nil
+        )
+    }
+
     func speechCommand(_ action: String, segment: ReaderSpeech.Segment? = nil,
                        range: NSRange? = nil) async throws -> ReaderSpeech.Segment? {
         guard ready, let view else { throw ReaderServiceError.unavailable }
@@ -332,30 +394,33 @@ final class ReaderControls: ObservableObject {
             })
         }
         guard self.view === view else { throw CancellationError() }
-        guard let payload = result as? [String: String] else { return nil }
-        guard let text = payload["text"], let cfi = payload["cfi"], cfi.hasPrefix("epubcfi("),
-              !text.isEmpty, text.utf16.count <= 20_000 else { throw ReaderServiceError.invalidResponse }
-        return ReaderSpeech.Segment(text: text, cfi: cfi, language: payload["language"])
+        guard let payload = result as? [String: Any] else { return nil }
+        guard let parsed = parseSpeechSegment(payload) else { throw ReaderServiceError.invalidResponse }
+        return parsed
     }
 
     func speechPeek() async -> [ReaderSpeech.Segment] {
+        await speechSegmentList(["action": "peek"])
+    }
+
+    func speechBatch(limit: Int = 48) async -> [ReaderSpeech.Segment] {
+        await speechSegmentList(["action": "batch", "limit": max(1, min(128, limit))])
+    }
+
+    private func speechSegmentList(_ arguments: [String: Any]) async -> [ReaderSpeech.Segment] {
         guard ready, let view else { return [] }
         do {
             let result: Any = try await withCheckedThrowingContinuation { continuation in
                 view.callAsyncJavaScript(
                     "return await window.bookdockReader.speech(request)",
-                    arguments: ["request": ["action": "peek"]],
+                    arguments: ["request": arguments],
                     in: nil,
                     in: .page,
                     completionHandler: { continuation.resume(with: $0) }
                 )
             }
-            guard self.view === view, let items = result as? [[String: String]] else { return [] }
-            return items.compactMap { payload in
-                guard let text = payload["text"], let cfi = payload["cfi"], cfi.hasPrefix("epubcfi("),
-                      !text.isEmpty, text.utf16.count <= 20_000 else { return nil }
-                return ReaderSpeech.Segment(text: text, cfi: cfi, language: payload["language"])
-            }
+            guard self.view === view, let items = result as? [[String: Any]] else { return [] }
+            return items.compactMap(parseSpeechSegment)
         } catch {
             return []
         }
@@ -1892,11 +1957,19 @@ struct PublicationReader: UIViewRepresentable {
                     let data = try JSONSerialization.data(withJSONObject: body)
                     reader.controls.autoReadingState = try JSONDecoder().decode(ReaderControls.AutoReadingState.self, from: data)
                 case "media-overlay-state":
-                    reader.controls.mediaOverlayAvailable = body["available"] as? Bool == true
+                    let parsed = MediaOverlayMetadata.parse(body)
+                    reader.controls.mediaOverlayMetadata = parsed
+                    reader.controls.mediaOverlayAvailable = parsed.available
                     reader.controls.mediaOverlayPlaying = body["playing"] as? Bool == true
                     reader.controls.mediaOverlayPaused = body["paused"] as? Bool == true
                     reader.controls.mediaOverlayLoading = body["loading"] as? Bool == true
-                    reader.controls.mediaOverlayLabel = (body["label"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    reader.controls.mediaOverlayLabel = parsed.label
+                case "media-overlay-section":
+                    let requestID = (body["requestId"] as? NSNumber)?.int64Value ?? -1
+                    let parsed = MediaOverlayMetadata.parse(body)
+                    reader.controls.resolveMediaOverlaySection(requestID: requestID, metadata: parsed)
+                case "inline-media-playing":
+                    reader.controls.onInlineMediaPlaying?()
                 case "inline-media-failed":
                     if ready { reader.onInlineMediaFailure?() }
                 case "open-publication-media":

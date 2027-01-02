@@ -1,130 +1,170 @@
-export function createMediaOverlay(reader, book, source, send, beforePlay) {
-  let mediaOverlayStatus = 'stopped'
-  let mediaOverlayPreparing = false
-  let mediaOverlayRequest = 0
-  let activeMediaOverlayTitle = ''
-  let bgAudio = null
-  let bgAudioUrl = null
-  const stopBgAudio = () => {
-    if (bgAudio) {
-      bgAudio.pause()
-      bgAudio.src = ''
-      bgAudio = null
-    }
-    if (bgAudioUrl) {
-      URL.revokeObjectURL(bgAudioUrl)
-      bgAudioUrl = null
-    }
-    mediaOverlayStatus = 'stopped'
-    activeMediaOverlayTitle = ''
+import { parseMediaOverlay, rangeForMediaOverlayCue } from '@/features/reader/lib/media-overlay'
+
+function resolveFallbackAudioHrefs(xml, smilHref) {
+  const doc = new DOMParser().parseFromString(xml, 'application/xml')
+  if (doc.querySelector('parsererror')) return []
+  const root = 'https://book.local'
+  const base = `${root}/${smilHref.replace(/^\/+/, '')}`
+  const seen = new Set()
+  const cues = []
+  for (const audioEl of Array.from(doc.querySelectorAll('audio[src]'))) {
+    const rawSrc = audioEl.getAttribute('src')?.trim()
+    if (!rawSrc) continue
+    try {
+      const url = new URL(rawSrc, base)
+      if (url.origin !== root) continue
+      const audioHref = decodeURIComponent(url.pathname.slice(1).replace(/%2f/gi, '%252f'))
+      if (!audioHref || seen.has(audioHref)) continue
+      seen.add(audioHref)
+      cues.push({
+        index: cues.length,
+        textHref: '',
+        textFragment: null,
+        audioHref,
+        clipBegin: 0,
+        clipEnd: null,
+      })
+    } catch { /* ignore malformed src */ }
   }
+  return cues
+}
+
+export function createMediaOverlay(reader, book, source, send, beforePlay, isSpeechActive = () => false) {
+  const cueCache = new Map()
+  let publishToken = 0
+  let highlightActive = false
+
   const currentSectionMediaTitle = idx => {
     const doc = reader.renderer?.getContents?.()?.find(item => item.index === idx)?.doc
     const heading = doc?.querySelector?.('.musicname, h1, h2, h3')?.textContent?.trim()
     return (heading || reader.lastLocation?.tocItem?.label || '').trim()
   }
-  const resolveSmilAudioHref = async section => {
-    const smilHref = section?.mediaOverlay?.href
-    if (!smilHref) return null
-    const xml = await source.loadText(smilHref)
-    if (!xml) return null
-    const doc = new DOMParser().parseFromString(xml, 'application/xml')
-    const audioEl = doc.querySelector('audio[src]')
-    const rawSrc = audioEl?.getAttribute('src')?.trim()
-    if (!rawSrc) return null
-    const root = 'https://book.local'
-    const url = new URL(rawSrc, `${root}/${smilHref.replace(/^\/+/, '')}`)
-    if (url.origin !== root) return null
-    return decodeURIComponent(url.pathname.slice(1).replace(/%2f/gi, '%252f'))
+
+  const sectionHasMediaOverlay = idx => {
+    if (typeof idx !== 'number' || idx < 0 || !book.sections || idx >= book.sections.length) return false
+    return Boolean(book.sections[idx]?.mediaOverlay?.href)
   }
-  const publishMediaOverlayState = () => {
+
+  const loadSectionCues = async idx => {
+    if (!sectionHasMediaOverlay(idx)) return []
+    if (cueCache.has(idx)) return cueCache.get(idx)
+    const section = book.sections[idx]
+    const smilHref = section?.mediaOverlay?.href
+    if (!smilHref) return []
+    try {
+      const xml = await source.loadText(smilHref)
+      if (!xml) {
+        cueCache.set(idx, [])
+        return []
+      }
+      let cues = parseMediaOverlay(xml, smilHref)
+      if (cues.length === 0) {
+        cues = resolveFallbackAudioHrefs(xml, smilHref)
+      }
+      cueCache.set(idx, cues)
+      return cues
+    } catch {
+      return []
+    }
+  }
+
+  const serializeCues = cues => cues.map(cue => ({
+    index: cue.index,
+    audioHref: cue.audioHref,
+    clipBegin: cue.clipBegin,
+    clipEnd: cue.clipEnd,
+  }))
+
+  const clearHighlight = async () => {
+    if (!highlightActive) return
+    highlightActive = false
+    if (!isSpeechActive()) {
+      try { await reader.initTTS?.(true) } catch {}
+    }
+  }
+
+  const highlightCue = async (sectionIndex, cueIndex) => {
+    const cues = await loadSectionCues(sectionIndex)
+    const cue = cues[cueIndex]
+    if (!cue || !cue.textFragment) {
+      await clearHighlight()
+      return
+    }
+    const section = book.sections?.[sectionIndex]
+    const content = reader.renderer?.getContents?.()?.find(item => item.index === sectionIndex)
+    if (!section || !content?.doc) return
+    const range = rangeForMediaOverlayCue(cue, section.id ?? '', content.doc)
+    if (!range) {
+      await clearHighlight()
+      return
+    }
+    try {
+      const cfi = reader.getCFI?.(sectionIndex, range)
+      if (!cfi) return
+      const tts = await reader.initTTS?.(false) ?? reader.tts
+      tts?.clearWordHighlight?.()
+      tts?.highlightCfi?.(cfi)
+      highlightActive = true
+    } catch { /* ignore */ }
+  }
+
+  const publish = async () => {
+    const token = ++publishToken
     const currentIdx = reader.lastLocation?.section?.current
-    const section = typeof currentIdx === 'number' ? book.sections?.[currentIdx] : null
-    const available = Boolean(section?.mediaOverlay)
-    const label = mediaOverlayStatus !== 'stopped' && activeMediaOverlayTitle
-      ? activeMediaOverlayTitle
-      : (available ? currentSectionMediaTitle(currentIdx) : '')
+    if (typeof currentIdx !== 'number' || !sectionHasMediaOverlay(currentIdx)) {
+      send('media-overlay-state', {
+        available: false,
+        sectionIndex: typeof currentIdx === 'number' ? currentIdx : -1,
+        label: '',
+        cues: [],
+        hasPrevSection: typeof currentIdx === 'number' ? sectionHasMediaOverlay(currentIdx - 1) : false,
+        hasNextSection: typeof currentIdx === 'number' ? sectionHasMediaOverlay(currentIdx + 1) : false,
+      })
+      return
+    }
+    const cues = await loadSectionCues(currentIdx)
+    if (token !== publishToken) return
     send('media-overlay-state', {
-      available,
-      playing: mediaOverlayStatus === 'playing',
-      loading: mediaOverlayPreparing,
-      paused: mediaOverlayStatus === 'paused',
-      label,
+      available: cues.length > 0,
+      sectionIndex: currentIdx,
+      label: currentSectionMediaTitle(currentIdx),
+      cues: serializeCues(cues),
+      hasPrevSection: sectionHasMediaOverlay(currentIdx - 1),
+      hasNextSection: sectionHasMediaOverlay(currentIdx + 1),
     })
   }
-  window.addEventListener('pagehide', stopBgAudio, { once: true })
 
-  async function control(action) {
-    if (action === 'toggle') {
-      if (mediaOverlayStatus === 'playing' && bgAudio) {
-        bgAudio.pause()
-        mediaOverlayStatus = 'paused'
-      } else if (mediaOverlayStatus === 'paused' && bgAudio) {
-        await bgAudio.play().catch(() => {
-          stopBgAudio()
-          send('inline-media-failed')
-        })
-        if (bgAudio) mediaOverlayStatus = 'playing'
-      } else {
-        const idx = reader.lastLocation?.section?.current ?? 0
-        const section = book.sections?.[idx]
-        if (!section?.mediaOverlay) return
-        await beforePlay()
-        if (mediaOverlayPreparing) return
-        const request = ++mediaOverlayRequest
-        mediaOverlayPreparing = true
-        publishMediaOverlayState()
-        let blob
-        try {
-          const audioHref = await resolveSmilAudioHref(section)
-          blob = audioHref ? await source.loadBlob(audioHref) : null
-        } catch {
-          blob = null
-        } finally {
-          if (request === mediaOverlayRequest) {
-            mediaOverlayPreparing = false
-            publishMediaOverlayState()
-          }
-        }
-        if (request !== mediaOverlayRequest) return
-        if (!blob) {
-          send('inline-media-failed')
-          return
-        }
-        stopBgAudio()
-        activeMediaOverlayTitle = currentSectionMediaTitle(idx)
-        bgAudioUrl = URL.createObjectURL(blob)
-        const audio = new Audio(bgAudioUrl)
-        bgAudio = audio
-        audio.addEventListener('ended', () => {
-          if (bgAudio !== audio) return
-          stopBgAudio()
-          publishMediaOverlayState()
-        })
-        audio.addEventListener('error', () => {
-          if (bgAudio !== audio) return
-          stopBgAudio()
-          publishMediaOverlayState()
-          send('inline-media-failed')
-        })
-        mediaOverlayStatus = 'playing'
-        publishMediaOverlayState()
-        await audio.play().catch(() => {
-          if (bgAudio !== audio) return
-          stopBgAudio()
-          send('inline-media-failed')
-        })
-      }
-    } else if (action === 'pause' || action === 'stop') {
-      mediaOverlayRequest++
-      mediaOverlayPreparing = false
-      if (action === 'stop') stopBgAudio()
-      else if (bgAudio && mediaOverlayStatus === 'playing') {
-        bgAudio.pause()
-        mediaOverlayStatus = 'paused'
-      }
+  async function control(action, payload = {}) {
+    if (action === 'prepare') {
+      await beforePlay()
+      return
     }
-    publishMediaOverlayState()
+    if (action === 'highlight') {
+      const sectionIndex = Number(payload?.sectionIndex)
+      const cueIndex = Number(payload?.cueIndex)
+      if (Number.isInteger(sectionIndex) && Number.isInteger(cueIndex) && cueIndex >= 0) {
+        await highlightCue(sectionIndex, cueIndex)
+      }
+      return
+    }
+    if (action === 'clearHighlight' || action === 'stop' || action === 'pause') {
+      await clearHighlight()
+      return
+    }
+    if (action === 'loadSection') {
+      const requestId = payload?.requestId
+      const sectionIndex = Number(payload?.sectionIndex)
+      const cues = Number.isInteger(sectionIndex) ? await loadSectionCues(sectionIndex) : []
+      send('media-overlay-section', {
+        requestId,
+        sectionIndex: Number.isInteger(sectionIndex) ? sectionIndex : -1,
+        label: Number.isInteger(sectionIndex) ? currentSectionMediaTitle(sectionIndex) : '',
+        cues: serializeCues(cues),
+        hasPrevSection: Number.isInteger(sectionIndex) ? sectionHasMediaOverlay(sectionIndex - 1) : false,
+        hasNextSection: Number.isInteger(sectionIndex) ? sectionHasMediaOverlay(sectionIndex + 1) : false,
+      })
+    }
   }
-  return { control, publish: publishMediaOverlayState }
+
+  return { control, publish }
 }

@@ -8,6 +8,7 @@ All notable changes to Bookdock are documented here.
 
 - The external API now includes `readStatus`, `progress`, `lastReadAt`, and `pinnedAt` on `GET /api/v1/ext/books` and `GET /api/v1/ext/books/:versionId` (for private libraries), adds `readStatus` and `pinned` filters along with `author`, `lastReadAt`, and `progress` sorting, supports updating private `readStatus` and `pinned` on `PATCH /api/v1/ext/books/:versionId`, and adds `POST /api/v1/ext/books/batch` for batch organization under `ext:update-book`.
 - Manual reading records on Web, iOS, and Android now support selecting start and end chapters (in addition to percentage progress) for books with chapter offsets or word counts, converting selections into compatible progress ranges, supporting single-chapter logging, and remembering your preferred input mode and start-time toggle on the device.
+- Web read-aloud and Media Overlay playback now offer sleep timers. Read-aloud can stop after 15, 30, 45, or 60 minutes or at the end of the chapter, showing the countdown in the panel and on the floating player; the Media Overlay pill has a sleep timer button that cycles through 15, 30, and 60 minutes, end of chapter, and off. Playback pauses when the timer or chapter limit is reached.
 
 ### Changed
 
@@ -35,6 +36,7 @@ All notable changes to Bookdock are documented here.
 - The Web app now loads the latest app shell on a normal page load or refresh after an update, instead of serving the previous build from the offline service worker cache; hashed assets remain cached for offline use.
 - Downloading or copying a book cover now fetches the current image instead of a browser-cached earlier cover after the artwork changes, and unversioned cover requests revalidate instead of caching immutable responses.
 - Web metadata lookup now lets you apply a result that only adds tags or fills an empty category without updating the cover, and no longer overwrites an existing category unless "Replace existing" is selected, matching iOS and Android.
+- Clicking or selecting text covered by read-aloud sentence or word highlights no longer acts as an annotation click or shows a pointer cursor; highlights no longer intercept taps or selection in the reader.
 
 ## [0.8.20] - 2026-12-27
 
@@ -1799,6 +1801,7 @@ All notable changes to Bookdock are documented here.
 #### 新增
 
 - 外部 API 的 `GET /api/v1/ext/books` 与 `GET /api/v1/ext/books/:versionId` 现在返回私有书库的 `readStatus`、`progress`、`lastReadAt` 和 `pinnedAt` 字段，新增 `readStatus`/`pinned` 筛选与 `author`/`lastReadAt`/`progress` 排序，`PATCH /api/v1/ext/books/:versionId` 支持更新私有书库的 `readStatus` 与 `pinned`，并新增 `POST /api/v1/ext/books/batch` 批量整理接口（沿用 `ext:update-book` 权限）。
+- Web 朗读和 Media Overlay 播放新增定时关闭。朗读可选择 15、30、45、60 分钟或播完当前章后停止，在面板和悬浮朗读控件上显示倒计时；Media Overlay 胶囊新增定时按钮，可在 15、30、60 分钟、播完当前章和关闭之间循环切换。到点或当前章结束后会自动暂停播放。
 
 #### 优化
 
@@ -1825,6 +1828,7 @@ All notable changes to Bookdock are documented here.
 - Web 发版后普通打开页面或刷新现在会加载最新的前端壳，不再从离线 Service Worker 缓存返回旧构建；带哈希的静态资源仍保留离线缓存。
 - 修改封面后，下载或复制封面现在会获取当前图片，不再拿到浏览器缓存的旧封面；未带版本参数的封面请求改为重新验证，不再按永久缓存返回。
 - Web 元数据刮削现在支持仅新增标签或补全空分类时直接点击「应用」，无需更新封面；未勾选「替换已有信息」时也不再覆盖已有分类，与 iOS、Android 行为一致。
+- 点击或选中朗读高亮覆盖的正文时，不再触发笔记操作或显示手型指针。
 
 ### [0.8.20] - 2026-12-27
 

@@ -1861,7 +1861,62 @@ class RemoteReadingStore internal constructor(
 
     private fun hasAnyCachedEntry(account: ServerAccount, bookId: String, revisionId: String): Boolean {
         val dir = autoCacheBookDir(account, bookId, revisionId)
-        return dir.listFiles()?.any { it.name.endsWith(".entry") } == true
+        return dir.listFiles()?.any { it.name.endsWith(".entry") || it.name.endsWith(".media") } == true
+    }
+
+    /**
+     * Returns an existing account/book/revision-scoped cached media file managed by
+     * [RemoteReadingStore]'s unified auto-cache and Storage Management, or null on miss.
+     */
+    fun cachedMediaFile(
+        account: ServerAccount,
+        bookId: String,
+        revisionId: String,
+        path: String,
+    ): File? = synchronized(autoCacheLock) {
+        val bookRoot = autoCacheBookRootDir(account, bookId)
+        val file = File(autoCacheBookDir(account, bookId, revisionId), "${sha256Hex(path).take(24)}.media")
+        if (file.exists() && file.length() > 0L) {
+            val now = System.currentTimeMillis()
+            file.setLastModified(now)
+            bookRoot.setLastModified(now)
+            file
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Commits a downloaded media file into the book's unified auto-cache directory under
+     * [ensureCacheSpace] budget control so Storage Management accounts for and clears it.
+     */
+    fun storeCachedMediaFile(
+        account: ServerAccount,
+        bookId: String,
+        revisionId: String,
+        path: String,
+        tempFile: File,
+    ): File? = synchronized(autoCacheLock) {
+        if (!tempFile.exists() || tempFile.length() <= 0L) {
+            tempFile.delete()
+            return null
+        }
+        val size = tempFile.length()
+        if (!ensureCacheSpace(account, bookId, size)) {
+            tempFile.delete()
+            return null
+        }
+        val bookRoot = autoCacheBookRootDir(account, bookId)
+        val dir = autoCacheBookDir(account, bookId, revisionId).apply { mkdirs() }
+        val target = File(dir, "${sha256Hex(path).take(24)}.media")
+        if (!tempFile.renameTo(target)) {
+            tempFile.copyTo(target, overwrite = true)
+            tempFile.delete()
+        }
+        val now = System.currentTimeMillis()
+        target.setLastModified(now)
+        bookRoot.setLastModified(now)
+        target
     }
 
     private fun writeCachedManifest(

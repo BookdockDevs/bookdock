@@ -29,17 +29,20 @@ data class ReaderSpeechPreferences(
     val serviceId: String? = null,
     val voiceId: String? = null,
     val rate: Double = 1.0,
+    val systemEnginePackage: String? = null,
 ) {
     fun clamped(): ReaderSpeechPreferences = copy(
         serviceId = serviceId?.takeIf { it.isNotBlank() },
         voiceId = voiceId?.takeIf { it.isNotBlank() },
         rate = if (rate.isFinite()) rate.coerceIn(0.5, 2.0) else 1.0,
+        systemEnginePackage = systemEnginePackage?.takeIf { it.isNotBlank() },
     )
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("engine", engine.rawValue)
         if (!serviceId.isNullOrBlank()) put("serviceID", serviceId)
         if (!voiceId.isNullOrBlank()) put("voiceID", voiceId)
+        if (!systemEnginePackage.isNullOrBlank()) put("systemEnginePackage", systemEnginePackage)
         put("rate", if (rate.isFinite()) rate.coerceIn(0.5, 2.0) else 1.0)
     }
 
@@ -49,8 +52,15 @@ data class ReaderSpeechPreferences(
             val engine = SpeechEngineType.fromRaw(obj.optString("engine", SpeechEngineType.SYSTEM.rawValue))
             val serviceId = obj.optString("serviceID").ifBlank { obj.optString("serviceId") }.ifBlank { null }
             val voiceId = obj.optString("voiceID").ifBlank { obj.optString("voiceId") }.ifBlank { null }
+            val systemEnginePackage = obj.optString("systemEnginePackage").ifBlank { null }
             val rate = obj.optDouble("rate", 1.0)
-            return ReaderSpeechPreferences(engine = engine, serviceId = serviceId, voiceId = voiceId, rate = rate).clamped()
+            return ReaderSpeechPreferences(
+                engine = engine,
+                serviceId = serviceId,
+                voiceId = voiceId,
+                rate = rate,
+                systemEnginePackage = systemEnginePackage,
+            ).clamped()
         }
     }
 }
@@ -71,8 +81,83 @@ data class SpeechSegment(
     val text: String,
     val cfi: String,
     val language: String? = null,
+    val sectionIndex: Int = -1,
+    val chapter: String? = null,
 ) {
     val prefetchKey: String get() = "$cfi::$text"
+}
+
+data class SystemTtsEngineOption(
+    val packageName: String,
+    val label: String,
+    val isSystemDefault: Boolean = false,
+)
+
+enum class SleepTimerMode {
+    OFF,
+    MINUTES,
+    END_OF_CHAPTER,
+}
+
+data class SleepTimerState(
+    val mode: SleepTimerMode = SleepTimerMode.OFF,
+    val remainingSeconds: Int = 0,
+    val totalMinutes: Int = 0,
+    val remainingChapters: Int = 0,
+    val totalChapters: Int = 0,
+) {
+    val isActive: Boolean
+        get() = (mode == SleepTimerMode.END_OF_CHAPTER && remainingChapters > 0) ||
+            (mode == SleepTimerMode.MINUTES && remainingSeconds > 0)
+}
+
+data class MediaOverlayCue(
+    val index: Int,
+    val audioHref: String,
+    val clipBegin: Double? = null,
+    val clipEnd: Double? = null,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject?): MediaOverlayCue? {
+            if (obj == null) return null
+            val href = obj.optString("audioHref").trim()
+            if (href.isEmpty()) return null
+            val begin = if (obj.isNull("clipBegin")) null else obj.optDouble("clipBegin").takeIf { it.isFinite() && it >= 0.0 }
+            val end = if (obj.isNull("clipEnd")) null else obj.optDouble("clipEnd").takeIf { it.isFinite() && it >= 0.0 }
+            return MediaOverlayCue(
+                index = obj.optInt("index", 0),
+                audioHref = href,
+                clipBegin = begin,
+                clipEnd = end,
+            )
+        }
+    }
+}
+
+enum class MediaOverlayPlaybackStatus {
+    IDLE,
+    LOADING,
+    PLAYING,
+    PAUSED,
+    FAILED,
+    ;
+
+    val isActive: Boolean get() = this == LOADING || this == PLAYING || this == PAUSED
+}
+
+data class MediaOverlayPlaybackState(
+    val status: MediaOverlayPlaybackStatus = MediaOverlayPlaybackStatus.IDLE,
+    val sectionIndex: Int = -1,
+    val cueIndex: Int = 0,
+    val currentTimeSec: Double = 0.0,
+    val durationSec: Double = 0.0,
+    val rate: Double = 1.0,
+    val label: String = "",
+    val hasPrevSection: Boolean = false,
+    val hasNextSection: Boolean = false,
+    val errorMessage: String? = null,
+) {
+    val isActive: Boolean get() = status.isActive
 }
 
 sealed interface TtsOptionValue {

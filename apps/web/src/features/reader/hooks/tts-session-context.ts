@@ -16,6 +16,7 @@ export const IDLE_TTS_STATE: TtsSessionState = {
   highlighting: true,
   voices: [],
   error: null,
+  sleepTimer: { mode: 'off', remainingSeconds: 0, totalMinutes: 0 },
 }
 
 export const TtsSessionContext = createContext<TtsSessionContextValue>({ controller: null, state: IDLE_TTS_STATE })

@@ -10,6 +10,8 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         let text: String
         let cfi: String
         let language: String?
+        var sectionIndex: Int = -1
+        var chapter: String? = nil
     }
 
     enum Engine {
@@ -71,7 +73,11 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     private var activeRate: Double = 1
     private var pendingRestart: (engine: Engine, rate: Double, cfi: String?)?
     private var bookTitle: String?
+    private var bookAuthor: String?
     private var artworkImage: UIImage?
+    private var bufferedSegments: [Segment] = []
+    var onBeforePlay: (() -> Void)?
+    var onChapterBoundaryReached: (() -> Bool)?
     private var remoteTargets: [Any] = []
     private var interruptedWhilePlaying = false
     private nonisolated(unsafe) var interruptionObserver: NSObjectProtocol?
@@ -174,6 +180,20 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         skip(action: "prevChapter")
     }
 
+    func recenter() {
+        guard let controls, let segment,
+              state == .playing || state == .paused || state == .preparing else { return }
+        Task { @MainActor [weak controls] in
+            _ = try? await controls?.speechCommand("recenter", segment: segment)
+        }
+    }
+
+    func restartFromCurrentPage() {
+        guard let engine = activeEngine,
+              state == .playing || state == .paused || state == .preparing else { return }
+        start(engine: engine, rate: activeRate, title: bookTitle, author: bookAuthor, artwork: artworkImage, fromCFI: nil)
+    }
+
     private func skip(action: String) {
         guard let controls, let engine = activeEngine,
               state == .playing || state == .paused || state == .preparing else { return }
@@ -190,7 +210,7 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     }
 
     func start(engine: Engine = .system(voiceID: nil), rate: Double = 1, title: String? = nil,
-               artwork: UIImage? = nil, fromCFI: String? = nil) {
+               author: String? = nil, artwork: UIImage? = nil, fromCFI: String? = nil) {
         guard let controls, controls.ready, rate.isFinite, (0.5...2).contains(rate) else {
             fail(PlaybackError.unavailable)
             return
@@ -198,10 +218,13 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         let initialSegment = fromCFI.map { Segment(text: "", cfi: $0, language: nil) }
             ?? (failedPosition?.anchor == controls.position ? failedPosition?.segment : nil)
         let retainedArtwork = artwork ?? artworkImage
+        let retainedAuthor = author ?? bookAuthor
+        onBeforePlay?()
         stop()
         activeEngine = engine
         activeRate = rate
         bookTitle = title
+        bookAuthor = retainedAuthor
         artworkImage = retainedArtwork
         let current = generation
         error = nil
@@ -217,12 +240,29 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
                 var candidate = try await controls.speechCommand("start", segment: initialSegment)
                 try Task.checkCancellation()
                 guard candidate != nil else { throw PlaybackError.noText }
+                self.bufferedSegments.removeAll()
+                var lastSectionIndex = candidate?.sectionIndex ?? -1
                 while let currentSegment = candidate {
                     try Task.checkCancellation()
+                    if lastSectionIndex >= 0, currentSegment.sectionIndex >= 0, currentSegment.sectionIndex != lastSectionIndex {
+                        if self.onChapterBoundaryReached?() == true {
+                            self.segment = currentSegment
+                            self.state = .paused
+                            self.pendingRestart = (engine, self.activeRate, currentSegment.cfi)
+                            self.updateNowPlaying(playing: false)
+                            return
+                        }
+                    }
+                    if currentSegment.sectionIndex >= 0 {
+                        lastSectionIndex = currentSegment.sectionIndex
+                    }
                     segment = currentSegment
                     updateNowPlaying(playing: true)
-                    _ = try await controls.speechCommand("reveal", segment: currentSegment)
+                    _ = try? await controls.speechCommand("reveal", segment: currentSegment)
                     try Task.checkCancellation()
+                    if self.bufferedSegments.isEmpty {
+                        self.bufferedSegments = await controls.speechBatch(limit: 48)
+                    }
                     switch engine {
                     case let .system(voiceID):
                         try await playSystem(currentSegment, voiceID: voiceID, rate: activeRate)
@@ -230,7 +270,11 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
                         schedulePrefetch(engine: engine, controls: controls)
                         try await playAudioSegment(currentSegment, engine: engine, rate: activeRate)
                     }
-                    candidate = try await controls.speechCommand("next")
+                    if !self.bufferedSegments.isEmpty {
+                        candidate = self.bufferedSegments.removeFirst()
+                    } else {
+                        candidate = try await controls.speechCommand("next")
+                    }
                 }
                 if current == generation { stop() }
             } catch {
@@ -314,6 +358,7 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
         boundaryTask?.cancel()
         boundaryTask = nil
         cancelPrefetch()
+        bufferedSegments.removeAll()
         if wasActive && clearReader { controls?.command("speech", ["action": "stop"]) }
         utterance = nil
         synthesizer.stopSpeaking(at: .immediate)
@@ -378,15 +423,19 @@ final class ReaderSpeech: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
 
     private func updateNowPlaying(playing: Bool) {
         let center = MPNowPlayingInfoCenter.default()
-        let chapter = controls?.position?.chapter?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chapter = segment?.chapter?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? controls?.position?.chapter?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let formatted = ReaderSystemMediaLabels.format(
+            chapterOrTrack: chapter,
+            bookTitle: bookTitle,
+            author: bookAuthor,
+            fallbackTitle: bookDockText("正在朗读")
+        )
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: bookTitle ?? bookDockText("正在朗读"),
-            MPMediaItemPropertyArtist: (chapter?.isEmpty == false ? chapter! : "BookDock"),
+            MPMediaItemPropertyTitle: formatted.title,
+            MPMediaItemPropertyArtist: formatted.artist,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0
         ]
-        if let text = segment?.text.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-            info[MPMediaItemPropertyAlbumTitle] = String(text.prefix(80))
-        }
         if let image = artworkImage {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         }

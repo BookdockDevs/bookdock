@@ -266,17 +266,25 @@ extension BookDockServer {
     }
 
     func publicationPlayerItem(_ entry: ServerPublicationManifest.Entry, content: ReadingContent) throws -> AVPlayerItem {
+        try publicationPlayerItem(path: entry.path, content: content, mimeType: entry.mediaType)
+    }
+
+    func publicationPlayerItem(path: String, content: ReadingContent, mimeType: String? = nil) throws -> AVPlayerItem {
         let scope = try readingScope(content)
+        let normalized = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !normalized.isEmpty else { throw ServerError.address }
         let request = try request(["books", scope.book, "reader", "media"], query: [
             URLQueryItem(name: "revisionId", value: scope.revision),
-            URLQueryItem(name: "path", value: entry.path)
+            URLQueryItem(name: "path", value: normalized)
         ])
         guard let url = request.url else { throw ServerError.address }
         let sessionCookies = cookies?.cookies(for: url)?.filter { $0.name == "bd_token" } ?? []
-        let asset = AVURLAsset(url: url, options: [
-            AVURLAssetHTTPCookiesKey: sessionCookies,
-            AVURLAssetOverrideMIMETypeKey: entry.mediaType
-        ])
+        var options: [String: Any] = [AVURLAssetHTTPCookiesKey: sessionCookies]
+        if let mimeType, !mimeType.isEmpty {
+            options[AVURLAssetOverrideMIMETypeKey] = mimeType
+        }
+        let asset = AVURLAsset(url: url, options: options)
         return AVPlayerItem(asset: asset)
     }
 

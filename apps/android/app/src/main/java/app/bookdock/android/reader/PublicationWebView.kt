@@ -159,16 +159,32 @@ data class MediaOverlayState(
     val loading: Boolean = false,
     val paused: Boolean = false,
     val label: String = "",
+    val sectionIndex: Int = -1,
+    val cues: List<app.bookdock.android.model.MediaOverlayCue> = emptyList(),
+    val hasPrevSection: Boolean = false,
+    val hasNextSection: Boolean = false,
 ) {
     companion object {
         fun fromJson(obj: JSONObject?): MediaOverlayState? {
             if (obj == null) return null
+            val cuesArray = obj.optJSONArray("cues")
+            val parsedCues = buildList {
+                if (cuesArray != null) {
+                    for (i in 0 until cuesArray.length()) {
+                        app.bookdock.android.model.MediaOverlayCue.fromJson(cuesArray.optJSONObject(i))?.let(::add)
+                    }
+                }
+            }
             return MediaOverlayState(
                 available = obj.optBoolean("available"),
                 playing = obj.optBoolean("playing"),
                 loading = obj.optBoolean("loading"),
                 paused = obj.optBoolean("paused"),
                 label = if (obj.isNull("label")) "" else obj.optString("label").trim(),
+                sectionIndex = obj.optInt("sectionIndex", -1),
+                cues = parsedCues,
+                hasPrevSection = obj.optBoolean("hasPrevSection"),
+                hasNextSection = obj.optBoolean("hasNextSection"),
             )
         }
     }
@@ -223,6 +239,7 @@ sealed interface ReaderBridgeEvent {
     data class EndOfBookAction(val action: String) : ReaderBridgeEvent
     data class AutoReadingStateChanged(val state: AutoReadingState) : ReaderBridgeEvent
     data class MediaOverlayStateChanged(val state: MediaOverlayState) : ReaderBridgeEvent
+    data object InlineMediaPlaying : ReaderBridgeEvent
     data object SpeechInterrupted : ReaderBridgeEvent
     data class CurlAutoTurn(val requestId: Long, val direction: String) : ReaderBridgeEvent
 
@@ -613,6 +630,17 @@ class PublicationWebView(
                     "media-overlay-state" -> MediaOverlayState.fromJson(data)?.let {
                         emit(ReaderBridgeEvent.MediaOverlayStateChanged(it))
                     }
+                    "media-overlay-section" -> {
+                        val requestId = data.optLong("requestId", -1L)
+                        val waiter = mediaOverlaySectionRequests.remove(requestId)
+                        if (waiter != null) {
+                            val parsed = MediaOverlayState.fromJson(data)?.let { state ->
+                                state.copy(available = state.cues.isNotEmpty())
+                            }
+                            waiter.complete(parsed)
+                        }
+                    }
+                    "inline-media-playing" -> emit(ReaderBridgeEvent.InlineMediaPlaying)
                     "curl-result" -> {
                         val requestId = data.optLong("requestId", -1L)
                         val waiter = curlRequests.remove(requestId)
@@ -1180,6 +1208,11 @@ class PublicationWebView(
         eventListener = listener
         onResume()
         setPrefetchActive(true)
+        syncReaderState()
+    }
+
+    fun syncReaderState() {
+        evaluateJavascript("window.bookdockReader?.syncState?.()", null)
     }
 
     fun turn(direction: PageDirection) {
@@ -1393,6 +1426,21 @@ class PublicationWebView(
         evaluateJavascript("window.bookdockReader?.autoReading({ action: 'stop' })", null)
     }
 
+    fun prepareMediaOverlay() {
+        evaluateJavascript("window.bookdockReader?.mediaOverlay('prepare')", null)
+    }
+
+    fun highlightMediaOverlayCue(sectionIndex: Int, cueIndex: Int) {
+        evaluateJavascript(
+            "window.bookdockReader?.mediaOverlay('highlight', { sectionIndex: $sectionIndex, cueIndex: $cueIndex })",
+            null,
+        )
+    }
+
+    fun clearMediaOverlayHighlight() {
+        evaluateJavascript("window.bookdockReader?.mediaOverlay('clearHighlight')", null)
+    }
+
     fun toggleMediaOverlay() {
         evaluateJavascript("window.bookdockReader?.mediaOverlay('toggle')", null)
     }
@@ -1405,8 +1453,44 @@ class PublicationWebView(
         evaluateJavascript("window.bookdockReader?.mediaOverlay('stop')", null)
     }
 
+    private var nextMediaOverlayRequest = 0L
+    private val mediaOverlaySectionRequests = ConcurrentHashMap<Long, CompletableDeferred<MediaOverlayState?>>()
+
+    suspend fun loadMediaOverlaySection(sectionIndex: Int): MediaOverlayState? {
+        val requestId = ++nextMediaOverlayRequest
+        val waiter = CompletableDeferred<MediaOverlayState?>()
+        mediaOverlaySectionRequests[requestId] = waiter
+        return try {
+            evaluateJavascript(
+                "window.bookdockReader?.mediaOverlay('loadSection', { requestId: $requestId, sectionIndex: $sectionIndex })",
+                null,
+            )
+            withTimeout(10_000L) { waiter.await() }
+        } catch (_: Exception) {
+            null
+        } finally {
+            mediaOverlaySectionRequests.remove(requestId)
+        }
+    }
+
     private var nextSpeechRequest = 0L
     private val speechRequests = ConcurrentHashMap<Long, CompletableDeferred<Any?>>()
+
+    private fun parseSpeechSegment(obj: JSONObject): app.bookdock.android.model.SpeechSegment? {
+        val text = obj.optString("text", "")
+        val cfi = obj.optString("cfi", "")
+        if (!cfi.startsWith("epubcfi(") || text.isEmpty() || text.length > 20_000) return null
+        val lang = obj.optString("language").ifBlank { null }
+        val sectionIndex = obj.optInt("sectionIndex", -1)
+        val chapter = obj.optString("chapter").ifBlank { null }
+        return app.bookdock.android.model.SpeechSegment(
+            text = text,
+            cfi = cfi,
+            language = lang,
+            sectionIndex = sectionIndex,
+            chapter = chapter,
+        )
+    }
 
     suspend fun speechCommand(
         action: String,
@@ -1428,21 +1512,22 @@ class PublicationWebView(
             evaluateJavascript("window.bookdockReader?.speech($requestId, $payload)", null)
             val result = withTimeout(15_000L) { waiter.await() }
             if (result !is JSONObject) return null
-            val text = result.optString("text", "")
-            val cfi = result.optString("cfi", "")
-            if (!cfi.startsWith("epubcfi(") || text.isEmpty() || text.length > 20_000) return null
-            val lang = result.optString("language").ifBlank { null }
-            return app.bookdock.android.model.SpeechSegment(text = text, cfi = cfi, language = lang)
+            return parseSpeechSegment(result)
         } finally {
             speechRequests.remove(requestId)
         }
     }
 
-    suspend fun speechPeek(): List<app.bookdock.android.model.SpeechSegment> {
+    suspend fun speechPeek(): List<app.bookdock.android.model.SpeechSegment> =
+        speechSegmentList(JSONObject().put("action", "peek"))
+
+    suspend fun speechBatch(limit: Int = 48): List<app.bookdock.android.model.SpeechSegment> =
+        speechSegmentList(JSONObject().put("action", "batch").put("limit", limit.coerceIn(1, 128)))
+
+    private suspend fun speechSegmentList(payload: JSONObject): List<app.bookdock.android.model.SpeechSegment> {
         val requestId = ++nextSpeechRequest
         val waiter = CompletableDeferred<Any?>()
         speechRequests[requestId] = waiter
-        val payload = JSONObject().put("action", "peek")
         return try {
             evaluateJavascript("window.bookdockReader?.speech($requestId, $payload)", null)
             val result = withTimeout(10_000L) { waiter.await() }
@@ -1450,16 +1535,7 @@ class PublicationWebView(
             buildList {
                 for (i in 0 until result.length()) {
                     val obj = result.optJSONObject(i) ?: continue
-                    val text = obj.optString("text", "")
-                    val cfi = obj.optString("cfi", "")
-                    if (!cfi.startsWith("epubcfi(") || text.isEmpty() || text.length > 20_000) continue
-                    add(
-                        app.bookdock.android.model.SpeechSegment(
-                            text = text,
-                            cfi = cfi,
-                            language = obj.optString("language").ifBlank { null },
-                        ),
-                    )
+                    parseSpeechSegment(obj)?.let(::add)
                 }
             }
         } catch (_: Exception) {

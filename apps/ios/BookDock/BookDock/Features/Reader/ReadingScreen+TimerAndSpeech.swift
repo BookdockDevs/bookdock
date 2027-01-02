@@ -412,7 +412,13 @@ extension ReadingScreen {
             }
         }
         controls.stopAutoReading()
-        controls.speech.start(engine: engine, rate: speechPrefs.rate, title: publication.title, fromCFI: fromCFI)
+        controls.speech.start(
+            engine: engine,
+            rate: speechPrefs.rate,
+            title: publication.title,
+            author: publication.author,
+            fromCFI: fromCFI
+        )
         if controls.speech.state == .preparing {
             let content = publication.content
             let currentServer = server
@@ -426,6 +432,7 @@ extension ReadingScreen {
                 }
                 if let data, let image = await DiskImageCache.decodeThumbnailAsync(data: data, maxPixelSize: 600) {
                     controls.speech.updateArtwork(image)
+        mediaOverlayPlayer.updateArtwork(image)
                 }
             }
         }

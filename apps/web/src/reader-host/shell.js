@@ -287,6 +287,7 @@ function prepareInlineMedia(doc, section, index, mediaTarget) {
     void autoReading?.pause()
     if (speechActive) stopSpeech()
     void mediaOverlay?.control('pause')
+    send('inline-media-playing')
   }, true)
   doc.addEventListener('pause', event => {
     if (activeInlineMedia !== event.target) return
@@ -1277,6 +1278,7 @@ function bindSectionDocument(doc, index) {
 }
 
 let speechActive = false
+let speechFollowDetached = false
 let speechGeneration = 0
 let speechBoundaryGeneration = 0
 let activeSpeechCfi = null
@@ -1294,6 +1296,7 @@ function applyTtsHighlightStyle(doc) {
 
 function stopSpeech(notify = true) {
   speechActive = false
+  speechFollowDetached = false
   speechGeneration++
   speechBoundaryGeneration++
   activeSpeechCfi = null
@@ -1305,7 +1308,12 @@ function speechDetail(tts) {
   const detail = tts?.currentDetail?.()
   if (!detail?.cfi) return null
   const root = tts.doc?.documentElement
-  return { ...detail, language: root?.getAttribute('lang') || root?.getAttribute('xml:lang') || '' }
+  return {
+    ...detail,
+    language: root?.getAttribute('lang') || root?.getAttribute('xml:lang') || '',
+    sectionIndex: typeof view.renderer?.primaryIndex === 'number' ? view.renderer.primaryIndex : -1,
+    chapter: (view.lastLocation?.tocItem?.label || '').trim(),
+  }
 }
 
 function speechViewport() {
@@ -1535,7 +1543,7 @@ async function navigate(target, operation, activity = 'jump') {
   currentActivity = activity
   lastNavigationTarget = passive ? null : target
   if (!passive) {
-    if (speechActive) stopSpeech()
+    if (speechActive) speechFollowDetached = true
     publishAutoEvent('userJump')
     publishBookmarkState()
     reportSectionLoading()
@@ -1556,8 +1564,8 @@ async function navigate(target, operation, activity = 'jump') {
   } finally {
     currentActivity = 'continuous'
     navigating = false
+    publishBookmarkState()
     if (!passive) {
-      publishBookmarkState()
       reportSectionLoading()
     }
     publishAutoEvent('navigatePending', { pending: false })
@@ -1882,7 +1890,7 @@ async function startReading(init) {
         await autoReading.stop()
         if (speechActive) stopSpeech()
         pauseInlineMedia()
-      })
+      }, () => speechActive)
     }
 
     const applied = await appearanceController.apply(
@@ -2332,7 +2340,12 @@ async function applyAppearance(options, resolved) {
 }
 
 globalThis.bookdockReader = {
-  mediaOverlay: action => mediaOverlay?.control(action),
+  mediaOverlay: (action, payload) => mediaOverlay?.control(action, payload),
+  syncState() {
+    lastBookmarkStateKey = ''
+    publishBookmarkState()
+    mediaOverlay?.publish()
+  },
   setEndOfBookState: state => endOfBook?.setState(state),
   async exportNotes(requestId, data, format, language) {
     try {
@@ -2600,6 +2613,7 @@ globalThis.bookdockReader = {
       if (action === 'start') {
         stopSpeech(false)
         speechActive = true
+        speechFollowDetached = false
         const generation = speechGeneration
         await autoReading?.stop()
         if (generation !== speechGeneration) { reply(null); return }
@@ -2620,7 +2634,7 @@ globalThis.bookdockReader = {
               speechViewport(),
             )
             for (let step = 0; step < chosenIndex; step++) {
-              if (!tts.next()) break
+              if (!tts.next({ highlight: false })) break
             }
           }
         }
@@ -2641,16 +2655,40 @@ globalThis.bookdockReader = {
         if (generation !== speechGeneration || !tts?.collectDetails) { reply([]); return }
         const root = tts.doc?.documentElement
         const language = root?.getAttribute('lang') || root?.getAttribute('xml:lang') || ''
+        const sectionIndex = typeof view.renderer?.primaryIndex === 'number' ? view.renderer.primaryIndex : -1
+        const chapter = (view.lastLocation?.tocItem?.label || '').trim()
         const candidates = tts.collectDetails(TTS_PREFETCH_MAX_SEGMENTS, { offset: 1 })
           .filter(item => item?.cfi && item?.text)
         reply(selectTtsPrefetchWindow(candidates).map(item => ({
           text: item.text,
           cfi: item.cfi,
           language,
+          sectionIndex,
+          chapter,
+        })))
+        return
+      }
+      if (activeAction === 'batch') {
+        const tts = await view.initTTS(false) ?? view.tts
+        if (generation !== speechGeneration || !tts?.collectDetails) { reply([]); return }
+        const limit = Math.max(1, Math.min(128, Number(request.limit) || 48))
+        const root = tts.doc?.documentElement
+        const language = root?.getAttribute('lang') || root?.getAttribute('xml:lang') || ''
+        const sectionIndex = typeof view.renderer?.primaryIndex === 'number' ? view.renderer.primaryIndex : -1
+        const chapter = (view.lastLocation?.tocItem?.label || '').trim()
+        const items = tts.collectDetails(limit, { offset: 1 })
+          .filter(item => item?.cfi && item?.text)
+        reply(items.map(item => ({
+          text: item.text,
+          cfi: item.cfi,
+          language,
+          sectionIndex,
+          chapter,
         })))
         return
       }
       if (activeAction === 'prevChapter' || activeAction === 'nextChapter') {
+        speechFollowDetached = false
         const move = activeAction === 'prevChapter'
           ? () => view.renderer.prevSection?.()
           : () => view.renderer.nextSection?.()
@@ -2687,10 +2725,21 @@ globalThis.bookdockReader = {
         reply(null)
         return
       }
+      if (activeAction === 'recenter') {
+        speechFollowDetached = false
+        const targetCfi = segment?.cfi || activeSpeechCfi
+        if (targetCfi) {
+          await navigate(null, () => view.goTo(targetCfi), 'passive')
+          const tts = await view.initTTS(false) ?? view.tts
+          tts?.highlightCfi?.(targetCfi)
+        }
+        reply(null)
+        return
+      }
       if (activeAction === 'reveal') {
         activeSpeechCfi = segment.cfi
         speechBoundaryGeneration++
-        if (shouldRevealTtsSegment(cfiViewportRects(segment.cfi), speechViewport())) {
+        if (!speechFollowDetached && shouldRevealTtsSegment(cfiViewportRects(segment.cfi), speechViewport())) {
           await navigate(null, () => view.goTo(segment.cfi), 'passive')
         }
         if (generation !== speechGeneration || activeSpeechCfi !== segment.cfi) { reply(null); return }
@@ -2710,7 +2759,7 @@ globalThis.bookdockReader = {
           const base = anchor(doc)
           const range = base && ttsBoundaryRange(base, segment.text, start, length)
           if (range) {
-            if (!navigating && shouldRevealTtsSegment(rangeViewportRects(doc, range), speechViewport())) {
+            if (!speechFollowDetached && !navigating && shouldRevealTtsSegment(rangeViewportRects(doc, range), speechViewport())) {
               const wordCfi = view.getCFI(index, range)
               if (wordCfi) await navigate(null, () => view.goTo(wordCfi), 'passive')
               if (generation !== speechGeneration || activeSpeechCfi !== segment.cfi || boundaryGen !== speechBoundaryGeneration) {

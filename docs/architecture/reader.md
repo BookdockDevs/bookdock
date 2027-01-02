@@ -144,3 +144,23 @@ Because focus lives inside the section iframe, its keydown never reaches window-
 `FoliateReader` therefore re-dispatches space on a deep parent element with `bubbles`, the same
 bridge already used for Escape; paging keys are not forwarded because the paginator's own document
 handler owns them inside the iframe.
+
+## Audio playback, Media Overlays, and sleep timer
+
+EPUB 3 Media Overlays (SMIL) and read-aloud TTS share the reader's mutual-exclusion playback
+model alongside inline `<audio>` / `<video>` elements: starting TTS pauses or stops Media Overlay
+and inline media, starting Media Overlay stops TTS and pauses inline media, and starting inline
+media pauses active TTS or Media Overlay.
+
+Web TTS offers 15, 30, 45 or 60 minutes and an end-of-chapter stop. Web Media Overlays
+cycle through 15, 30 or 60 minutes, end of chapter and off. These controls are independent.
+Android and iOS share one timer between TTS and Media Overlays within the reader. Both offer
+10, 15, 30, 60 or 90 minutes, a custom duration, or a stop after 1, 2 or 3 chapters.
+Native playback follows SMIL clip boundaries even when adjacent sections share an audio file.
+Contiguous clips can play together. Without a final clip end, playback uses the file end.
+
+On native clients, Media Overlay audio is played by the platform-native player rather than inside
+the reader WebView: the reader host parses SMIL cues and manages DOM highlight synchronization,
+while the native host streams remote server book audio over the existing authenticated
+`GET/HEAD /api/v1/books/:id/reader/media` 206 Range endpoint (or local archive/file streams for
+device and cached books). Both TTS and Media Overlay share the platform media session (`MPNowPlayingInfoCenter` / `MPRemoteCommandCenter` on iOS; `MediaSession` + `mediaPlayback` foreground service on Android) using a unified metadata hierarchy: chapter or track title as primary `Title`, `Author - Book Title` (falling back cleanly when author or chapter is absent) as `Artist`, and cover artwork without flooding `Album` with sentence snippets. Media Overlay reports real duration and elapsed time and accepts lock-screen seek commands.

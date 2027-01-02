@@ -111,6 +111,8 @@ struct ReadingScreen: View {
     @Environment(\.scenePhase) var scenePhase
     @Environment(\.undoManager) var undoManager
     @StateObject var controls = ReaderControls()
+    @StateObject var sleepTimer = ReaderSleepTimer()
+    @StateObject var mediaOverlayPlayer = ReaderMediaOverlayPlayer()
     @State var initialized = false
     @State var showLoadingIndicator = false
     @State var failure: String?
@@ -216,7 +218,7 @@ struct ReadingScreen: View {
     }
 
     enum Panel: String, Identifiable {
-        case contents, appearance, trialEditor, notes, data, autoReading, speech, ai
+        case contents, appearance, trialEditor, notes, data, autoReading, speech, mediaOverlay, ai
         var id: String { rawValue }
     }
 
@@ -486,7 +488,8 @@ struct ReadingScreen: View {
                         pauseAutomatic()
                         controls.pauseAutoReading()
                         controls.speech.stop()
-                        controls.pauseMediaOverlay()
+                        mediaOverlayPlayer.pause()
+                    controls.clearMediaOverlayHighlight()
                         mediaPlayback = MediaPlayback(player: AVPlayer(playerItem: item))
                     },
                     onOpenImage: { image in
@@ -783,43 +786,36 @@ struct ReadingScreen: View {
                 Spacer()
             }
 
-            if controls.ready, !speechPlaying,
-               controls.mediaOverlayAvailable || (chromeVisible && (controls.mediaOverlayPlaying || controls.mediaOverlayPaused)) {
+            if controls.ready, !chromeVisible, !searchNavigatorVisible, trial == nil,
+               speechState != .idle || mediaOverlayPlayer.isActive {
                 VStack {
                     Spacer()
                     HStack {
                         Spacer()
-                        if controls.mediaOverlayLoading {
-                            ProgressView()
-                                .frame(width: 44, height: 44)
-                                .background(.regularMaterial, in: Circle())
-                                .accessibilityLabel(bookDockText("正在加载音频…"))
-                        } else {
-                            Menu {
-                                Button {
-                                    controls.toggleMediaOverlay()
-                                } label: {
-                                    Label(controls.mediaOverlayPlaying ? bookDockText("暂停") : bookDockText("播放"),
-                                          systemImage: controls.mediaOverlayPlaying ? "pause.fill" : "play.fill")
+                        let isMediaOverlay = mediaOverlayPlayer.isActive
+                        ReaderPlaybackCollapsedCapsule(
+                            isPlaying: isMediaOverlay ? mediaOverlayPlayer.status == .playing : speechState == .playing,
+                            isLoading: isMediaOverlay ? mediaOverlayPlayer.status == .loading : speechState == .preparing,
+                            isMediaOverlay: isMediaOverlay,
+                            sleepTimer: sleepTimer,
+                            onTogglePause: {
+                                if isMediaOverlay {
+                                    mediaOverlayPlayer.toggle(from: controls.mediaOverlayMetadata)
+                                } else if speechState == .playing {
+                                    controls.speech.pause()
+                                } else if speechState == .paused {
+                                    controls.speech.resume()
+                                } else if speechState == .failed {
+                                    panel = .speech
                                 }
-                                if controls.mediaOverlayPlaying || controls.mediaOverlayPaused {
-                                    Button {
-                                        controls.stopMediaOverlay()
-                                    } label: {
-                                        Label(bookDockText("停止"), systemImage: "stop.fill")
-                                    }
-                                }
-                            } label: {
-                                Image(systemName: controls.mediaOverlayPlaying ? "waveform" : "music.note")
-                                    .foregroundStyle(.primary)
-                                    .frame(width: 44, height: 44)
-                                    .background(.regularMaterial, in: Circle())
+                            },
+                            onOpenSheet: {
+                                panel = isMediaOverlay ? .mediaOverlay : .speech
                             }
-                            .accessibilityLabel(controls.mediaOverlayLabel.isEmpty ? bookDockText("随书音频") : controls.mediaOverlayLabel)
-                        }
+                        )
                     }
                     .padding(.trailing, 16)
-                    .padding(.bottom, chromeVisible ? 118 : (searchNavigatorVisible ? 70 : 12))
+                    .padding(.bottom, 12)
                 }
             }
 
@@ -902,8 +898,36 @@ struct ReadingScreen: View {
             if let server, server.cachedAIStatus == nil {
                 Task { _ = try? await server.readerAIStatus() }
             }
+            sleepTimer.onExpired = { [weak controls, weak mediaOverlayPlayer] in
+                controls?.speech.pause()
+                mediaOverlayPlayer?.pause()
+            }
+            controls.speech.onBeforePlay = { [weak mediaOverlayPlayer] in
+                mediaOverlayPlayer?.stop(clearHighlight: true)
+            }
+            controls.speech.onChapterBoundaryReached = { [weak sleepTimer] in
+                sleepTimer?.onChapterBoundaryReached() ?? false
+            }
+            mediaOverlayPlayer.configure(
+                controls: controls,
+                serverProvider: { server },
+                publicationProvider: { publication },
+                onBeforePlay: { [weak controls] in
+                    controls?.speech.stop()
+                    controls?.stopAutoReading()
+                },
+                onChapterBoundaryReached: { [weak sleepTimer] in
+                    sleepTimer?.onChapterBoundaryReached() ?? false
+                }
+            )
+            controls.onInlineMediaPlaying = { [weak controls, weak mediaOverlayPlayer] in
+                controls?.speech.pause()
+                mediaOverlayPlayer?.pause()
+            }
         }
         .onDisappear {
+            sleepTimer.cancel()
+            mediaOverlayPlayer.stop(clearHighlight: false)
             syncedPositionTask?.cancel()
             if let server, isRemote { remoteStore?.scheduleProgressFlush(using: server, immediately: true) }
             suspendManualTimer()
@@ -941,7 +965,7 @@ struct ReadingScreen: View {
             let speaking = state == .playing || state == .preparing
             if speaking && !speechPlaying {
                 pauseAutomatic()
-                controls.pauseMediaOverlay()
+                mediaOverlayPlayer.stop(clearHighlight: true)
             }
             speechState = state
         }
@@ -1495,6 +1519,7 @@ struct ReadingScreen: View {
                 } else if speechState != .idle {
                     ReaderSpeechPill(
                         state: speechState,
+                        sleepTimer: sleepTimer,
                         onTogglePause: {
                             if speechState == .playing {
                                 controls.speech.pause()
@@ -1507,6 +1532,26 @@ struct ReadingScreen: View {
                         onOpenSettings: { panel = .speech },
                         onStop: { controls.speech.stop() }
                     )
+                } else if mediaOverlayPlayer.isActive {
+                    ReaderMediaOverlayPill(
+                        player: mediaOverlayPlayer,
+                        sleepTimer: sleepTimer,
+                        onTogglePause: { mediaOverlayPlayer.toggle(from: controls.mediaOverlayMetadata) },
+                        onOpenSettings: { panel = .mediaOverlay },
+                        onStop: { mediaOverlayPlayer.stop() }
+                    )
+                } else if controls.ready && controls.mediaOverlayMetadata.available {
+                    Button {
+                        mediaOverlayPlayer.start(from: controls.mediaOverlayMetadata)
+                    } label: {
+                        Image(systemName: "headphones")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 40, height: 40)
+                            .readerGlass(in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(controls.mediaOverlayMetadata.label.isEmpty ? bookDockText("随书音频") : controls.mediaOverlayMetadata.label)
                 }
                 if chromePrefs.showTimerPill || timerStart != nil {
                     ReaderTimerPill(
@@ -1855,6 +1900,7 @@ struct ReadingScreen: View {
                 errorMessage: controls.speech.error?.localizedDescription,
                 server: server,
                 preferences: $speechPrefs,
+                sleepTimer: sleepTimer,
                 onStart: beginSpeech,
                 onPause: {
                     controls.speech.pause()
@@ -1867,9 +1913,31 @@ struct ReadingScreen: View {
                 onStop: {
                     controls.speech.stop()
                 },
+                onPrevChapter: {
+                    controls.speech.skipPreviousChapter()
+                },
+                onNextChapter: {
+                    controls.speech.skipNextChapter()
+                },
+                onRecenter: {
+                    controls.speech.recenter()
+                    panel = nil
+                    chromeVisible = false
+                },
+                onReadFromHere: {
+                    controls.speech.restartFromCurrentPage()
+                    panel = nil
+                    chromeVisible = false
+                },
                 onConfigure: {
                     reconfigureSpeechIfActive()
                 }
+            )
+        case .mediaOverlay:
+            ReaderMediaOverlaySheet(
+                player: mediaOverlayPlayer,
+                sleepTimer: sleepTimer,
+                metadata: controls.mediaOverlayMetadata
             )
         case .ai:
             ReaderAIChatSheet(

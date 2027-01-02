@@ -116,6 +116,7 @@ fun ReaderActivityCapsule(
     secondaryContentDescription: String? = null,
     onSecondaryClick: (() -> Unit)? = null,
     enabled: Boolean = true,
+    stopEnabled: Boolean = enabled,
     primaryTint: Color = BookdockTheme.colors.ink,
     secondaryTint: Color = BookdockTheme.colors.ink,
     stopTint: Color = BookdockTheme.colors.ink,
@@ -210,12 +211,12 @@ fun ReaderActivityCapsule(
                     .height(36.dp)
                     .clip(CircleShape)
                     .clickable(
-                        enabled = enabled,
+                        enabled = stopEnabled,
                         role = Role.Button,
                         onClick = onStopClick,
                     )
                     .semantics { contentDescription = stopContentDescription }
-                    .alpha(if (enabled) 1f else 0.45f),
+                    .alpha(if (stopEnabled) 1f else 0.45f),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

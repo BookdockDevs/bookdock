@@ -70,6 +70,14 @@ function CloseIcon() {
   )
 }
 
+function MoonIcon() {
+  return (
+    <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+    </svg>
+  )
+}
+
 const actionButton = 'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--bd-read-sub)] transition-colors hover:bg-stone-500/10 hover:text-[var(--bd-read-text)] disabled:pointer-events-none disabled:opacity-35'
 
 export const MediaOverlayPill = memo(function MediaOverlayPill({ coordinator, inline = false }: MediaOverlayPillProps) {
@@ -83,6 +91,11 @@ export const MediaOverlayPill = memo(function MediaOverlayPill({ coordinator, in
   const [cueIndex, setCueIndex] = useState(0)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
+  const [sleepMode, setSleepMode] = useState<'off' | 'minutes' | 'endOfChapter'>('off')
+  const [sleepRemainingSec, setSleepRemainingSec] = useState(0)
+  const [sleepTotalMin, setSleepTotalMin] = useState(0)
+  const sleepModeRef = useRef(sleepMode)
+  sleepModeRef.current = sleepMode
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const objectUrlRef = useRef<string | null>(null)
@@ -201,6 +214,11 @@ export const MediaOverlayPill = memo(function MediaOverlayPill({ coordinator, in
       if (nextIdx < cuesRef.current.length && activeSectionRef.current !== null) {
         void playCue(activeSectionRef.current, nextIdx)
         return
+      }
+      if (sleepModeRef.current === 'endOfChapter') {
+        setSleepMode('off')
+        setSleepRemainingSec(0)
+        setSleepTotalMin(0)
       }
       releaseAudio()
       renderer?.clearMediaOverlayHighlight()
@@ -410,6 +428,46 @@ export const MediaOverlayPill = memo(function MediaOverlayPill({ coordinator, in
     }
   }, [currentChapterIndex, renderer])
 
+  // Sleep timer countdown for Media Overlay
+  useEffect(() => {
+    if (sleepMode !== 'minutes') return
+    const id = window.setInterval(() => {
+      setSleepRemainingSec((prev) => {
+        if (prev <= 1) {
+          audioRef.current?.pause()
+          setStatus((s) => (s === 'playing' ? 'paused' : s))
+          setSleepMode('off')
+          setSleepTotalMin(0)
+          return 0
+        }
+        return prev - 1
+      })
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [sleepMode])
+
+  const cycleSleepTimer = useCallback(() => {
+    if (sleepMode === 'off') {
+      setSleepMode('minutes')
+      setSleepTotalMin(15)
+      setSleepRemainingSec(15 * 60)
+    } else if (sleepMode === 'minutes' && sleepTotalMin === 15) {
+      setSleepTotalMin(30)
+      setSleepRemainingSec(30 * 60)
+    } else if (sleepMode === 'minutes' && sleepTotalMin === 30) {
+      setSleepTotalMin(60)
+      setSleepRemainingSec(60 * 60)
+    } else if (sleepMode === 'minutes') {
+      setSleepMode('endOfChapter')
+      setSleepTotalMin(0)
+      setSleepRemainingSec(0)
+    } else {
+      setSleepMode('off')
+      setSleepTotalMin(0)
+      setSleepRemainingSec(0)
+    }
+  }, [sleepMode, sleepTotalMin])
+
   // Full cleanup on unmount
   useEffect(() => {
     return () => {
@@ -571,6 +629,22 @@ export const MediaOverlayPill = memo(function MediaOverlayPill({ coordinator, in
               {formatTime(currentTime)}<span className="mx-0.5 opacity-40">/</span>{formatTime(duration)}
             </span>
           </div>
+
+          {/* Sleep Timer */}
+          <button
+            type="button"
+            onClick={cycleSleepTimer}
+            title={_('reader.ttsSleepTimer')}
+            aria-label={_('reader.ttsSleepTimer')}
+            className={cn(
+              'flex h-8 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-mono tabular-nums transition-colors hover:bg-stone-500/10',
+              sleepMode === 'off' ? 'text-[var(--bd-read-sub)]' : 'text-[var(--bd-read-text)]',
+            )}
+          >
+            <MoonIcon />
+            {sleepMode === 'minutes' && sleepRemainingSec > 0 && <span>{formatTime(sleepRemainingSec)}</span>}
+            {sleepMode === 'endOfChapter' && <span className="font-sans text-[10px]">{_('reader.ttsSleepEndOfChapter')}</span>}
+          </button>
 
           {/* Stop / Close */}
           <button

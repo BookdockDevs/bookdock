@@ -279,6 +279,33 @@ fun BookDockServer.publicationMediaRequest(
     )
 }
 
+/**
+ * Builds an authenticated streaming request for an EPUB media entry by archive path
+ * (used by native Media Overlay streaming over HTTP 206 Range).
+ */
+fun BookDockServer.publicationMediaRequestByPath(
+    bookId: String,
+    revisionId: String,
+    path: String,
+    mimeType: String = "audio/*",
+): PublicationMediaRequest? {
+    val activeAccount = account ?: return null
+    val normalized = path.trim().removePrefix("/")
+    if (normalized.isEmpty()) return null
+    val url = apiUrl("books", bookId, "reader", "media").newBuilder()
+        .addQueryParameter("revisionId", revisionId)
+        .addQueryParameter("path", normalized)
+        .build()
+    val headers = cookies.session(activeAccount)?.let { session ->
+        mapOf("Cookie" to "bd_token=${session.token}")
+    } ?: emptyMap()
+    return PublicationMediaRequest(
+        url = url.toString(),
+        headers = headers,
+        mimeType = mimeType,
+    )
+}
+
 suspend fun BookDockServer.searchPublication(
     bookId: String,
     revisionId: String,

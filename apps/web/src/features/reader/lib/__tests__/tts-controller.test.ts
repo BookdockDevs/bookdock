@@ -261,6 +261,34 @@ describe('TtsController', () => {
     controller.dispose()
   })
 
+  it('holds the next chapter until resume and clears the countdown on stop', async () => {
+    const segments = [
+      { id: 's1', text: '第一章', cfi: 'epubcfi(/6/2)', chapterIndex: 0 },
+      { id: 's2', text: '第二章', cfi: 'epubcfi(/6/4)', chapterIndex: 1 },
+    ]
+    const controller = new TtsController(fakeRenderer(segments).renderer, {
+      engine: 'system', voiceId: '', rate: 1, autoNext: true, highlight: false,
+    })
+    controller.setSleepTimerEndOfChapter()
+    const start = controller.start()
+    await vi.waitFor(() => expect(speech.speak).toHaveBeenCalledTimes(1))
+    speech.current?.onstart?.()
+    speech.current?.onend?.()
+    await start
+    await vi.waitFor(() => expect(controller.getSnapshot()).toMatchObject({
+      status: 'paused', segment: segments[1], sleepTimer: { mode: 'off' },
+    }))
+    expect(speech.speak).toHaveBeenCalledTimes(1)
+    const resume = controller.resume()
+    await vi.waitFor(() => expect(speech.current?.text).toBe('第二章'))
+    speech.current?.onstart?.()
+    controller.setSleepTimerMinutes(15)
+    await controller.stop()
+    await resume
+    expect(controller.getSnapshot().sleepTimer.mode).toBe('off')
+    controller.dispose()
+  })
+
   it('leaves a natural gap before starting the next system sentence', async () => {
     vi.useFakeTimers()
     try {
@@ -361,6 +389,23 @@ describe('TtsController', () => {
     client.finish('s3')
     await start
     expect(controller.getSnapshot()).toMatchObject({ status: 'idle', segment: null })
+    controller.dispose()
+  })
+
+  it('keeps the next chapter out of the audio schedule when a timer is armed during playback', async () => {
+    const fake = fakeRenderer([
+      { id: 's1', text: '第一章', cfi: 'epubcfi(/6/2)', chapterIndex: 0 },
+      { id: 's2', text: '第二章', cfi: 'epubcfi(/6/4)', chapterIndex: 1 },
+    ])
+    const client = new FakeScheduledClient()
+    const controller = new TtsController(fake.renderer, { engine: 'service', voiceId: '', rate: 1, autoNext: true, highlight: false }, client)
+    const start = controller.start()
+    await vi.waitFor(() => expect(client.schedulePrepared).toHaveBeenCalledTimes(1))
+    controller.setSleepTimerEndOfChapter()
+    client.finish('s1')
+    await start
+    expect(client.schedulePrepared).toHaveBeenCalledTimes(1)
+    expect(controller.getSnapshot()).toMatchObject({ status: 'paused', segment: { id: 's2' } })
     controller.dispose()
   })
 
