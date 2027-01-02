@@ -1,5 +1,7 @@
 package app.bookdock.android.ui.reader
 
+import app.bookdock.android.ui.*
+
 import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap

@@ -30,7 +30,7 @@ import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import app.bookdock.android.R
-import app.bookdock.android.data.server.BookDockServer
+import app.bookdock.android.data.server.*
 import app.bookdock.android.data.server.PublicationEntryBytes
 import app.bookdock.android.data.server.RemoteReadingStore
 import app.bookdock.android.model.BookmarkAction

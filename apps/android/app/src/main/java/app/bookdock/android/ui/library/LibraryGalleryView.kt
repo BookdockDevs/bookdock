@@ -127,6 +127,100 @@ import kotlin.math.roundToInt
 private enum class GalleryStageDragAxis { NONE, HORIZONTAL, VERTICAL_UP }
 private enum class GalleryDrawerDragAxis { NONE, HORIZONTAL, VERTICAL_DOWN }
 
+private fun galleryCoverHeight(maxWidth: Dp, usableHeight: Dp): Dp =
+    (usableHeight * 0.58f).coerceIn(300.dp, 520.dp)
+        .coerceAtMost(maxWidth * 0.84f)
+        .coerceAtMost((usableHeight - 190.dp).coerceAtLeast(64.dp))
+
+private fun galleryCardWidth(maxWidth: Dp): Dp {
+    val hPadding = if (maxWidth > 560.dp) 72.dp else 30.dp
+    return (maxWidth - hPadding * 2).coerceIn(240.dp, 380.dp)
+}
+
+/**
+ * Loading skeleton matching [LibraryGalleryView]'s cover geometry, vertical centering,
+ * title/author proportions, and bottom scrubber footprint so cold start transitions without a jump.
+ */
+@Composable
+internal fun LibraryGallerySkeleton(
+    topContentPadding: Dp,
+    bottomContentPadding: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val label = stringResource(R.string.loading)
+    val placeholderColor = BookdockTheme.colors.ink.copy(alpha = 0.075f)
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .clearAndSetSemantics { contentDescription = label },
+    ) {
+        val cardWidth = galleryCardWidth(maxWidth)
+        val usableHeight = (maxHeight - topContentPadding - bottomContentPadding).coerceAtLeast(0.dp)
+        val coverHeight = galleryCoverHeight(maxWidth, usableHeight)
+        val coverWidth = (coverHeight * 0.72f).coerceAtMost(cardWidth)
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = topContentPadding, bottom = bottomContentPadding),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(modifier = Modifier.weight(1f).heightIn(min = 10.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp)
+                    .height(coverHeight),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = coverWidth, height = coverHeight)
+                        .background(placeholderColor, ContinuousRoundedCornerShape(8.dp)),
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 28.dp)
+                    .padding(top = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.56f)
+                        .height(22.dp)
+                        .background(placeholderColor, ContinuousRoundedCornerShape(6.dp)),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.28f)
+                        .height(14.dp)
+                        .background(placeholderColor, ContinuousRoundedCornerShape(6.dp)),
+                )
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            Box(
+                modifier = Modifier
+                    .padding(bottom = 18.dp)
+                    .height(36.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 140.dp, height = 10.dp)
+                        .background(placeholderColor, CircleShape),
+                )
+            }
+        }
+    }
+}
+
 /**
  * Full-bleed gallery view aligned with iOS `LibraryGalleryView.swift`:
  * - Ambient dominant-color gradient extends edge-to-edge behind transparent top/bottom bars.
@@ -293,13 +387,10 @@ fun LibraryGalleryView(
         val stageWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val stageHeightPx = with(density) { (maxHeight - topContentPadding - bottomContentPadding).toPx() }.coerceAtLeast(1f)
         val pageStridePx = stageWidthPx + with(density) { 24.dp.toPx() }
-        val hPadding = if (maxWidth > 560.dp) 72.dp else 30.dp
-        val cardWidth = (maxWidth - hPadding * 2).coerceIn(240.dp, 380.dp)
+        val cardWidth = galleryCardWidth(maxWidth)
         val usableHeight = maxHeight - topContentPadding - bottomContentPadding
         // Match the iOS gallery's side margins for a 3:4 cover on tall phones.
-        val coverHeight = (usableHeight * 0.58f).coerceIn(300.dp, 520.dp)
-            .coerceAtMost(maxWidth * 0.84f)
-            .coerceAtMost((usableHeight - 190.dp).coerceAtLeast(64.dp))
+        val coverHeight = galleryCoverHeight(maxWidth, usableHeight)
 
         // Smooth ambient background (edge-to-edge behind transparent bars!)
         val rawAmbientTarget = ambientFor(activeBook)

@@ -64,9 +64,10 @@ class RemoteAnnotationSyncTest {
                     mark.copy(id = "server", images = listOf(uploaded))
                 },
                 editMark = { _, op ->
-                    assertEquals("server", op.mark!!.id)
-                    assertEquals(uploaded.id, op.mark.images!!.single().id)
-                    op.mark
+                    val edited = op.mark!!
+                    assertEquals("server", edited.id)
+                    assertEquals(uploaded.id, edited.images!!.single().id)
+                    edited
                 }, deleteMark = { _, _ -> null }, undoMutation = {}, loadMarks = { emptyList() })
         }
         replay()
@@ -135,11 +136,67 @@ class RemoteAnnotationSyncTest {
         val legacy = JSONObject(state.readText()).apply {
             remove("snapshotMarks")
             remove("marksConfirmed")
-            remove("pendingAnnotations")
         }
         state.writeText(legacy.toString())
         assertEquals(1, store.getSyncStatus(account).pendingCount)
         assertTrue(store.snapshotMarks(account, "b1", "rev-1").isEmpty())
+    }
+
+    @Test
+    fun unifiedOperationsQueuePersistsAndReplaysInOrderAcrossRestart() = runBlocking {
+        val reading = tempFolder.newFolder("unified-queue-reading")
+        val cache = tempFolder.newFolder("unified-queue-cache")
+        val store = RemoteReadingStore(reading, cache, availableCacheBytes = { 1024L * 1024L * 1024L })
+        val mark = ReaderMark(
+            id = "queued-mark-1",
+            type = ReaderMarkType.HIGHLIGHT,
+            cfiRange = "epubcfi(/6/4!/4/2)",
+            text = "excerpt",
+            style = "highlight",
+            color = "yellow",
+            revisionId = "rev-1",
+        )
+        store.enqueueProgress(
+            account = account,
+            bookId = "b1",
+            revisionId = "rev-1",
+            cfi = "epubcfi(/6/4!/4/2)",
+            contentCfi = "epubcfi(/6/4!/4/2)",
+            fraction = 0.42,
+            chapter = "Ch 1",
+            chapterHref = "ch1.xhtml",
+            expectedUpdatedAtMs = null,
+        )
+        store.enqueueAnnotationCreate(account, "b1", "rev-1", mark)
+
+        val reloaded = RemoteReadingStore(reading, cache, availableCacheBytes = { 1024L * 1024L * 1024L })
+        assertEquals(2, reloaded.getSyncStatus(account).pendingCount)
+        assertEquals(listOf("queued-mark-1"), reloaded.snapshotMarks(account, "b1", "rev-1").map { it.id })
+
+        val replayed = mutableListOf<String>()
+        reloaded.replayPending(
+            account = account,
+            canReplay = { true },
+            requireReadingSync = {},
+            loadRevision = { "rev-1" },
+            saveProgress = { _, op ->
+                replayed.add("progress")
+                ReadingProgress(cfi = op.progress!!.cfi, fraction = op.progress!!.fraction, updatedAtMs = 2000L)
+            },
+            loadProgress = { null },
+            createMark = { _, op ->
+                replayed.add("create:${op.mark!!.id}")
+                op.mark!!.copy(id = "server-mark-1")
+            },
+            editMark = { _, op -> op.mark!! },
+            deleteMark = { _, _ -> null },
+            undoMutation = {},
+            loadMarks = { emptyList() },
+        )
+
+        assertEquals(listOf("progress", "create:queued-mark-1"), replayed)
+        assertEquals(0, reloaded.getSyncStatus(account).pendingCount)
+        assertEquals(listOf("server-mark-1"), reloaded.snapshotMarks(account, "b1", "rev-1").map { it.id })
     }
 
     @Test
@@ -170,8 +227,9 @@ class RemoteAnnotationSyncTest {
             loadProgress = { null },
             createMark = { _, op -> op.mark!!.copy(id = "srv-99") },
             editMark = { _, op ->
-                editedIds.add(op.mark!!.id)
-                op.mark
+                val edited = op.mark!!
+                editedIds.add(edited.id)
+                edited
             },
             deleteMark = { _, op ->
                 deletedIds.add(op.targetId!!)

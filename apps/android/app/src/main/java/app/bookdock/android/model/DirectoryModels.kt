@@ -1,7 +1,10 @@
 package app.bookdock.android.model
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import java.net.URI
 
+@Serializable
 data class ServerShelf(
     val id: String,
     val name: String,
@@ -9,11 +12,12 @@ data class ServerShelf(
     val pinned: Boolean = false,
     val hidden: Boolean = false,
     val sortOrder: Int = 0,
-    val createdAtMs: Long = 0L,
-    val updatedAtMs: Long = 0L,
+    @SerialName("createdAt") val createdAtMs: Long = 0L,
+    @SerialName("updatedAt") val updatedAtMs: Long = 0L,
     val visibleCount: Int = bookCount,
 )
 
+@Serializable
 data class ServerCategory(
     val id: String,
     val path: List<String>,
@@ -25,19 +29,20 @@ data class ServerCategory(
     val pinned: Boolean = false,
     val hidden: Boolean = false,
     val sortOrder: Int = 0,
-    val createdAtMs: Long = 0L,
-    val updatedAtMs: Long = 0L,
+    @SerialName("createdAt") val createdAtMs: Long = 0L,
+    @SerialName("updatedAt") val updatedAtMs: Long = 0L,
     val visibleCount: Int = bookCount,
 )
 
+@Serializable
 data class ServerTag(
     val name: String,
     val bookCount: Int = 0,
     val pinned: Boolean = false,
     val hidden: Boolean = false,
     val sortOrder: Int = 0,
-    val createdAtMs: Long = 0L,
-    val updatedAtMs: Long = 0L,
+    @SerialName("createdAt") val createdAtMs: Long = 0L,
+    @SerialName("updatedAt") val updatedAtMs: Long = 0L,
     val visibleCount: Int = bookCount,
 )
 
@@ -132,6 +137,7 @@ sealed interface DirectoryRow {
     }
 }
 
+@Serializable
 data class LibraryInvitePreview(
     val libraryId: String,
     val libraryName: String,

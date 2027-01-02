@@ -1443,7 +1443,9 @@ private fun TocChapterRow(
                 }
                 .semantics { selected = isCurrent }
                 .heightIn(min = 44.dp)
-                .padding(vertical = 10.dp),
+                // Single-line rows still get 44dp from heightIn; tighter padding only
+                // compacts two-line titles so long chapter names remain scannable.
+                .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val emphasized = isCurrent || row.isParent
@@ -1452,6 +1454,8 @@ private fun TocChapterRow(
                 modifier = Modifier.weight(1f),
                 fontSize = 15.sp,
                 lineHeight = 19.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (emphasized || row.chapter.depth <= 1) ink else ink.copy(alpha = 0.86f),
             )

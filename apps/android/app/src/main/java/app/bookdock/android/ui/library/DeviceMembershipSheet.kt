@@ -24,7 +24,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.runtime.collectAsState
 import app.bookdock.android.model.LibraryBookItem
-import app.bookdock.android.ui.AppViewModel
+import app.bookdock.android.ui.*
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.theme.BookdockTheme
 import androidx.compose.runtime.Composable

@@ -123,7 +123,7 @@ import app.bookdock.android.ui.settings.ReplacementRuleScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import app.bookdock.android.data.server.BookDockServer
+import app.bookdock.android.data.server.*
 import app.bookdock.android.data.server.PublicationEntryBytes
 import app.bookdock.android.data.server.ReaderIdea
 import app.bookdock.android.data.server.ReaderAnnotationSnapshot

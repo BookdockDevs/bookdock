@@ -37,6 +37,7 @@
 - Book covers in the profile reading card now use a soft shadow.
 - Qidian metadata lookup now fills tags from reader tags and uses larger 600px cover images.
 - Collected books from shared libraries now show their source library in the More Info section of book details.
+- Reader contents now show up to two lines for long chapter titles before truncating, so the distinguishing part of a title stays visible on iPhone.
 
 ### 中文
 
@@ -73,6 +74,7 @@
 - 档案个人页阅读卡片中的书籍封面改用柔和阴影。
 - 起点元数据查询现在会从读者标签填充标签，并使用更清晰的 600px 封面。
 - 从共享书库收藏的书籍现在会在书籍详情的「更多信息」中显示来源书库。
+- 阅读目录中的长章节标题最多显示两行再省略，iPhone 上也能看清标题后半段的区分信息。
 
 ## [1.0.0]
 

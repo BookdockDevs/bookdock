@@ -85,7 +85,7 @@ import app.bookdock.android.data.device.ReaderReplacementRule
 import app.bookdock.android.data.device.ReadingRuleValidationException
 import app.bookdock.android.data.device.ReadingRulesStore
 import app.bookdock.android.data.device.RuleResource
-import app.bookdock.android.data.server.BookDockServer
+import app.bookdock.android.data.server.*
 import app.bookdock.android.data.server.ServerException
 import app.bookdock.android.model.ReaderSelectionEvent
 import app.bookdock.android.model.ServerAccount

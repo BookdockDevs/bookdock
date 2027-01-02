@@ -56,7 +56,7 @@ import app.bookdock.android.data.device.InstanceTocRule
 import app.bookdock.android.data.device.ReadingRuleValidationException
 import app.bookdock.android.data.device.ReadingRulesStore
 import app.bookdock.android.data.device.RuleResource
-import app.bookdock.android.data.server.BookDockServer
+import app.bookdock.android.data.server.*
 import app.bookdock.android.data.server.ServerException
 import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.ServerAccount

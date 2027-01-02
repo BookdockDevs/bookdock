@@ -689,15 +689,26 @@ fun LibraryScreen(
             ) {
                 when {
                     state.awaitingLibraryContent(visibleBooks.isNotEmpty()) -> {
-                        Box(modifier = Modifier.fillMaxSize().padding(top = headerHeightDp)) {
-                            when (effectiveViewMode) {
-                                LibraryViewMode.LIST -> BookdockSkeleton(SkeletonLayout.BOOKS)
-                                LibraryViewMode.GALLERY -> BookdockSkeleton(SkeletonLayout.GALLERY)
-                                else -> BookdockDelayedLoading {
-                                    LibrarySkeletonGrid(
-                                        gridColumns = state.gridColumns,
-                                        coverDisplayMode = state.coverDisplayMode,
-                                    )
+                        if (effectiveViewMode == LibraryViewMode.GALLERY) {
+                            val navBottomPadding = WindowInsets.navigationBarsIgnoringVisibility
+                                .asPaddingValues()
+                                .calculateBottomPadding()
+                            BookdockDelayedLoading {
+                                LibraryGallerySkeleton(
+                                    topContentPadding = headerHeightDp,
+                                    bottomContentPadding = 54.dp + navBottomPadding,
+                                )
+                            }
+                        } else {
+                            Box(modifier = Modifier.fillMaxSize().padding(top = headerHeightDp)) {
+                                when (effectiveViewMode) {
+                                    LibraryViewMode.LIST -> BookdockSkeleton(SkeletonLayout.BOOKS)
+                                    else -> BookdockDelayedLoading {
+                                        LibrarySkeletonGrid(
+                                            gridColumns = state.gridColumns,
+                                            coverDisplayMode = state.coverDisplayMode,
+                                        )
+                                    }
                                 }
                             }
                         }

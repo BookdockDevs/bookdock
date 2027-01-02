@@ -31,7 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
-import app.bookdock.android.data.server.BookDockServer
+import app.bookdock.android.data.server.*
 import app.bookdock.android.model.ReaderContentImage
 import app.bookdock.android.ui.components.ContinuousRoundedCornerShape
 import app.bookdock.android.ui.theme.BookdockTheme

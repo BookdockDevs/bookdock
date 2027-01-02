@@ -5,7 +5,7 @@ import android.content.Context
 import app.bookdock.android.reader.ReaderWebViewWarmup
 import app.bookdock.android.reader.ReadingTimerNotification
 import app.bookdock.android.reader.ResidentReaderSlot
-import app.bookdock.android.ui.AppViewModel
+import app.bookdock.android.ui.*
 import app.bookdock.android.widget.WidgetSyncManager
 import coil3.ImageLoader
 import coil3.SingletonImageLoader

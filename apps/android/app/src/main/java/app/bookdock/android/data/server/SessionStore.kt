@@ -6,10 +6,11 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import androidx.core.content.edit
+import app.bookdock.android.model.BookdockJson
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.model.ServerSession
-import org.json.JSONException
-import org.json.JSONObject
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import java.io.IOException
 import java.security.KeyStore
 import java.util.Base64
@@ -18,6 +19,14 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+@Serializable
+private data class PersistedSessionPayload(
+    val instanceUrl: String,
+    val userId: String,
+    val token: String,
+    val expiresAtMs: Long? = null,
+)
 
 class SessionCorruptException(cause: Throwable? = null) : IOException("session_corrupt", cause)
 
@@ -38,12 +47,15 @@ class SessionStore internal constructor(
     private val lock = Any()
 
     fun save(session: ServerSession) = synchronized(lock) {
-        val payload = JSONObject().apply {
-            put("instanceUrl", session.account.instanceUrl)
-            put("userId", session.account.userId)
-            put("token", session.token)
-            if (session.expiresAtMs != null) put("expiresAtMs", session.expiresAtMs)
-        }.toString()
+        val payload = BookdockJson.encodeToString(
+            PersistedSessionPayload.serializer(),
+            PersistedSessionPayload(
+                instanceUrl = session.account.instanceUrl,
+                userId = session.account.userId,
+                token = session.token,
+                expiresAtMs = session.expiresAtMs,
+            ),
+        )
 
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, readSecretKey() ?: generateSecretKey())
@@ -87,19 +99,15 @@ class SessionStore internal constructor(
             val key = readSecretKey() ?: throw SessionCorruptException()
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
             val plain = String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-            val obj = JSONObject(plain)
-            val instanceUrl = obj.getString("instanceUrl")
-            val userId = obj.getString("userId")
-            val token = obj.getString("token")
-            val expiresAtMs = if (obj.has("expiresAtMs") && !obj.isNull("expiresAtMs")) obj.getLong("expiresAtMs") else null
+            val persisted = BookdockJson.decodeFromString(PersistedSessionPayload.serializer(), plain)
             ServerSession(
-                account = ServerAccount(instanceUrl = instanceUrl, userId = userId),
-                token = token,
-                expiresAtMs = expiresAtMs,
+                account = ServerAccount(instanceUrl = persisted.instanceUrl, userId = persisted.userId),
+                token = persisted.token,
+                expiresAtMs = persisted.expiresAtMs,
             )
         } catch (e: Exception) {
             when (e) {
-                is SessionCorruptException, is AEADBadTagException, is KeyPermanentlyInvalidatedException, is JSONException -> {
+                is SessionCorruptException, is AEADBadTagException, is KeyPermanentlyInvalidatedException, is SerializationException -> {
                     clear()
                     throw if (e is SessionCorruptException) e else SessionCorruptException(e)
                 }

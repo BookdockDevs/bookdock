@@ -1,5 +1,6 @@
 package app.bookdock.android.model
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.json.JSONArray
 import org.json.JSONObject
@@ -7,6 +8,7 @@ import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@Serializable
 data class ServerAccount(
     val instanceUrl: String,
     val userId: String,
@@ -15,12 +17,14 @@ data class ServerAccount(
         get() = sha256Hex("$instanceUrl\u0000$userId")
 }
 
+@Serializable
 data class ServerSession(
     val account: ServerAccount,
     val token: String,
     val expiresAtMs: Long? = null,
 )
 
+@Serializable
 data class AccountProfile(
     val id: String,
     val username: String,
@@ -34,12 +38,14 @@ data class AccountProfile(
         get() = displayName?.takeIf { it.isNotBlank() } ?: username
 }
 
+@Serializable
 data class InstanceInfo(
     val allowUserUpload: Boolean = true,
     val allowUserResourceUpload: Boolean = true,
     val uploadMaxBytes: Long? = null,
 )
 
+@Serializable
 data class ServerLibrary(
     val id: String,
     val name: String,
@@ -70,12 +76,13 @@ data class DeviceBookMetadata(
     val subjects: List<String> = emptyList(),
 )
 
+@Serializable
 enum class ReaderReadStatus(val rawValue: String) {
-    WISHLIST("wishlist"),
-    IDLE("idle"),
-    READING("reading"),
-    FINISHED("finished"),
-    ABANDONED("abandoned");
+    @SerialName("wishlist") WISHLIST("wishlist"),
+    @SerialName("idle") IDLE("idle"),
+    @SerialName("reading") READING("reading"),
+    @SerialName("finished") FINISHED("finished"),
+    @SerialName("abandoned") ABANDONED("abandoned");
 
     companion object {
         fun fromRaw(raw: String?): ReaderReadStatus =
@@ -117,6 +124,7 @@ data class DeviceBook(
         }
 }
 
+@Serializable
 data class ServerBook(
     val id: String,
     val title: String,
@@ -306,8 +314,10 @@ sealed interface ReadingContent {
     }
 }
 
+@Serializable
 data class ReadingPositionAnchor(val revisionId: String, val cfi: String?)
 
+@Serializable
 data class ReadingProgress(
     val cfi: String? = null,
     val contentCfi: String? = null,
@@ -315,8 +325,8 @@ data class ReadingProgress(
     val percent: Double? = null,
     val chapter: String? = null,
     val chapterHref: String? = null,
-    val updatedAtMs: Long? = null,
-    val revisionId: String? = null,
+    @SerialName("updatedAt") val updatedAtMs: Long? = null,
+    @SerialName("progressRevisionId") val revisionId: String? = null,
     val locationAvailable: Boolean = true,
     val positionAnchor: ReadingPositionAnchor? = null,
     val positionFallback: ReadingPositionAnchor? = null,
@@ -457,6 +467,7 @@ enum class LibraryListDensity(val id: String) {
     }
 }
 
+@Serializable
 data class ServerGeneralSettings(
     val normalizeTitle: Boolean = true,
     val trashAutoCleanDays: Int = 30,
@@ -516,6 +527,7 @@ enum class BookSortOrder(val id: String) {
 /**
  * Persisted hidden directory rules per (account, library), mirroring iOS `CatalogVisibility`.
  */
+@Serializable
 data class CatalogVisibility(
     val hiddenShelfIds: Set<String> = emptySet(),
     val hiddenCategoryPaths: List<List<String>> = emptyList(),
@@ -907,6 +919,7 @@ data class ReaderAppearanceConfig(
     }
 }
 
+@Serializable
 enum class ReadingSyncFailureKind {
     PROGRESS_CONFLICT,
     REVISION_CHANGED,
@@ -915,6 +928,7 @@ enum class ReadingSyncFailureKind {
     TRANSIENT,
 }
 
+@Serializable
 data class SyncStatusSummary(
     val pendingCount: Int = 0,
     val rejectedCount: Int = 0,
@@ -1012,22 +1026,24 @@ data class BookMetadataSource(
     }
 }
 
+@Serializable
 enum class BookShareDuration(val rawValue: String) {
-    ONE_HOUR("1h"),
-    ONE_DAY("1d"),
-    SEVEN_DAYS("7d"),
-    THIRTY_DAYS("30d"),
-    PERMANENT("permanent");
+    @SerialName("1h") ONE_HOUR("1h"),
+    @SerialName("1d") ONE_DAY("1d"),
+    @SerialName("7d") SEVEN_DAYS("7d"),
+    @SerialName("30d") THIRTY_DAYS("30d"),
+    @SerialName("permanent") PERMANENT("permanent");
 
     companion object {
         fun fromRaw(raw: String?): BookShareDuration? = entries.firstOrNull { it.rawValue == raw }
     }
 }
 
+@Serializable
 data class BookShareLink(
     val url: String,
     val duration: BookShareDuration,
-    val expiresAtMs: Long? = null,
+    @SerialName("expiresAt") val expiresAtMs: Long? = null,
 )
 
 data class BookShareContext(
@@ -1043,11 +1059,13 @@ data class BookShareContext(
             .joinToString(" · ")
 }
 
+@Serializable
 data class MetadataLookupKeys(
     val googlebooks: String? = null,
     val weread: String? = null,
 )
 
+@Serializable
 data class MetadataLookupConfiguration(
     val googlebooks: Boolean = false,
     val weread: Boolean = false,

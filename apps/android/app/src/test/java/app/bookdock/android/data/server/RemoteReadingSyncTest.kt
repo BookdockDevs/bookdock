@@ -33,15 +33,17 @@ class RemoteReadingSyncTest {
         recordedAtMs: Long,
         failureKind: ReadingSyncFailureKind? = null,
         expectedUpdatedAtMs: Long? = null,
-    ) = PendingProgressOp(
+    ) = ReadingSyncOperation(
         id = "op-$recordedAtMs",
         revisionId = "rev-1",
-        cfi = "epubcfi(/6/4!/4/2)",
-        contentCfi = "epubcfi(/6/4!/4/2)",
-        fraction = fraction,
-        chapter = "Chapter 1",
-        chapterHref = "ch1.xhtml",
-        expectedUpdatedAtMs = expectedUpdatedAtMs,
+        change = ReadingSyncChange.Progress(
+            cfi = "epubcfi(/6/4!/4/2)",
+            contentCfi = "epubcfi(/6/4!/4/2)",
+            fraction = fraction,
+            chapter = "Chapter 1",
+            chapterHref = "ch1.xhtml",
+            expectedUpdatedAtMs = expectedUpdatedAtMs,
+        ),
         recordedAtMs = recordedAtMs,
         failureKind = failureKind,
     )
@@ -51,7 +53,7 @@ class RemoteReadingSyncTest {
         val state = ServerBookReadingState(
             bookId = "book-1",
             snapshotProgress = ReadingProgress(fraction = 0.20, updatedAtMs = 1000L),
-            pendingOps = listOf(pendingOp(fraction = 0.65, recordedAtMs = 2000L, expectedUpdatedAtMs = 1000L)),
+            operations = listOf(pendingOp(fraction = 0.65, recordedAtMs = 2000L, expectedUpdatedAtMs = 1000L)),
         )
 
         val local = RemoteReadingStore.computeLocalCatalogProgress(state)!!
@@ -64,7 +66,7 @@ class RemoteReadingSyncTest {
         val state = ServerBookReadingState(
             bookId = "book-1",
             snapshotProgress = ReadingProgress(fraction = 0.30, updatedAtMs = 1500L),
-            pendingOps = listOf(
+            operations = listOf(
                 pendingOp(fraction = 0.90, recordedAtMs = 3000L, failureKind = ReadingSyncFailureKind.REVISION_CHANGED),
             ),
         )
@@ -79,7 +81,7 @@ class RemoteReadingSyncTest {
         val state = ServerBookReadingState(
             bookId = "book-1",
             snapshotProgress = ReadingProgress(fraction = 0.15, updatedAtMs = 1000L),
-            pendingOps = listOf(
+            operations = listOf(
                 pendingOp(fraction = 0.48, recordedAtMs = 2500L, failureKind = ReadingSyncFailureKind.TRANSIENT, expectedUpdatedAtMs = 1000L),
             ),
         )
@@ -97,7 +99,7 @@ class RemoteReadingSyncTest {
             bookId = "book-1",
             observedRevision = "rev-2",
             snapshotProgress = receipt,
-            pendingOps = listOf(stale, stale.copy(revisionId = "rev-2")),
+            operations = listOf(stale, stale.copy(revisionId = "rev-2")),
         )
         val local = RemoteReadingStore.computeLocalCatalogProgress(state)!!
         assertEquals("rev-2", local.revisionId)
@@ -180,7 +182,7 @@ class RemoteReadingSyncTest {
             enqueue("book-1", "epubcfi(/2)")
             enqueue("book-2", "epubcfi(/4)")
 
-            val interrupted = mutableListOf<Pair<String, PendingProgressOp>>()
+            val interrupted = mutableListOf<Pair<String, ReadingSyncOperation>>()
             val failure = runCatching {
                 store.replayPending(account, { true }, {}, { "rev-1" }, { bookId, op ->
                     interrupted += bookId to op
@@ -190,11 +192,11 @@ class RemoteReadingSyncTest {
             assertTrue((failure.exceptionOrNull() as? ServerException)?.isUnauthorized == true)
             val (interruptedBook, interruptedOp) = interrupted.single()
 
-            val retried = mutableListOf<Pair<String, PendingProgressOp>>()
+            val retried = mutableListOf<Pair<String, ReadingSyncOperation>>()
             store.replayPending(account, { true }, {}, { "rev-1" }, { bookId, op ->
                 retried += bookId to op
                 if (op.id == interruptedOp.id) enqueue(bookId, "epubcfi(/6)")
-                ReadingProgress(cfi = op.cfi, updatedAtMs = 100L + retried.size)
+                ReadingProgress(cfi = op.progress!!.cfi, updatedAtMs = 100L + retried.size)
             }, { error("No conflict was reported") })
 
             assertEquals(3, retried.size)
@@ -202,8 +204,8 @@ class RemoteReadingSyncTest {
             assertTrue(originalIndex >= 0)
             assertEquals(interruptedBook, retried[originalIndex].first)
             val newerOp = retried[originalIndex + 1].second
-            assertEquals("epubcfi(/6)", newerOp.cfi)
-            assertEquals(101L + originalIndex, newerOp.expectedUpdatedAtMs)
+            assertEquals("epubcfi(/6)", newerOp.progress!!.cfi)
+            assertEquals(101L + originalIndex, newerOp.progress!!.expectedUpdatedAtMs)
             store.replayPending(account, { true }, { error("The outbox should be empty") }, { null },
                 { _, _ -> error("The outbox should be empty") }, { null })
         } finally {
@@ -236,7 +238,7 @@ class RemoteReadingSyncTest {
             val resumedBooks = mutableListOf<String>()
             store.replayPending(account, { true }, {}, { "rev-1" }, { bookId, op ->
                 resumedBooks += bookId
-                ReadingProgress(cfi = op.cfi, updatedAtMs = 100L)
+                ReadingProgress(cfi = op.progress!!.cfi, updatedAtMs = 100L)
             }, { error("No conflict was reported after sign-in") })
             assertEquals(setOf("book-1", "book-2") - writtenBooks.single(), resumedBooks.toSet())
         } finally {

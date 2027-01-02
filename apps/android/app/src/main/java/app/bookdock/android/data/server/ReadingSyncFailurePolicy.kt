@@ -1,9 +1,17 @@
 package app.bookdock.android.data.server
 
 import android.content.Context
+import app.bookdock.android.model.BookdockJson
 import app.bookdock.android.model.ReadingSyncFailureKind
-import org.json.JSONObject
+import kotlinx.serialization.Serializable
 import java.io.File
+
+@Serializable
+private data class WireReadingSyncFailurePolicy(
+    val codes: Map<String, String> = emptyMap(),
+    val status: Map<String, String> = emptyMap(),
+    val deleteAlreadyApplied: String = "ANNOTATION_NOT_FOUND",
+)
 
 /**
  * Shared reading sync failure classification policy loaded from
@@ -46,30 +54,19 @@ internal data class ReadingSyncFailurePolicy(
         }
 
         fun parse(rawJson: String): ReadingSyncFailurePolicy {
-            val root = JSONObject(rawJson)
-            val codesObj = root.optJSONObject("codes")
+            val wire = BookdockJson.decodeFromString(WireReadingSyncFailurePolicy.serializer(), rawJson)
             val codes = buildMap {
-                if (codesObj != null) {
-                    val keys = codesObj.keys()
-                    while (keys.hasNext()) {
-                        val key = keys.next()
-                        parseKind(codesObj.optString(key))?.let { put(key, it) }
-                    }
+                for ((key, value) in wire.codes) {
+                    parseKind(value)?.let { put(key, it) }
                 }
             }
-            val statusObj = root.optJSONObject("status")
             val statuses = buildMap {
-                if (statusObj != null) {
-                    val keys = statusObj.keys()
-                    while (keys.hasNext()) {
-                        val key = keys.next()
-                        val status = key.toIntOrNull() ?: continue
-                        parseKind(statusObj.optString(key))?.let { put(status, it) }
-                    }
+                for ((key, value) in wire.status) {
+                    val status = key.toIntOrNull() ?: continue
+                    parseKind(value)?.let { put(status, it) }
                 }
             }
-            val deleteAlreadyApplied = root.optString("deleteAlreadyApplied", "ANNOTATION_NOT_FOUND")
-                .ifBlank { "ANNOTATION_NOT_FOUND" }
+            val deleteAlreadyApplied = wire.deleteAlreadyApplied.ifBlank { "ANNOTATION_NOT_FOUND" }
             return ReadingSyncFailurePolicy(
                 codes = codes,
                 statuses = statuses,

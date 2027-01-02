@@ -791,6 +791,7 @@ struct ReaderContentsSheet: View {
                         .font(titleFont)
                         .foregroundStyle(titleColor)
                         .multilineTextAlignment(.leading)
+                        .lineLimit(2)
 
                     Spacer(minLength: 8)
 
@@ -801,7 +802,9 @@ struct ReaderContentsSheet: View {
                             .monospacedDigit()
                     }
                 }
-                .padding(.vertical, 10)
+                // Single-line rows still get 44pt from minHeight; tighter padding only
+                // compacts two-line titles so long chapter names remain scannable.
+                .padding(.vertical, 6)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }

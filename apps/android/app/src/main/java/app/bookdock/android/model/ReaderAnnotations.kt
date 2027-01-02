@@ -1,13 +1,16 @@
 package app.bookdock.android.model
 
 import androidx.compose.ui.graphics.Color
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import org.json.JSONArray
 import org.json.JSONObject
 
+@Serializable
 enum class ReaderMarkType(val rawValue: String) {
-    BOOKMARK("bookmark"),
-    HIGHLIGHT("highlight"),
-    NOTE("note");
+    @SerialName("bookmark") BOOKMARK("bookmark"),
+    @SerialName("highlight") HIGHLIGHT("highlight"),
+    @SerialName("note") NOTE("note");
 
     companion object {
         fun fromRaw(raw: String?): ReaderMarkType? = entries.firstOrNull { it.rawValue == raw }
@@ -40,17 +43,20 @@ enum class ReaderHighlightColor(val rawValue: String, val hex: String, val argb:
     }
 }
 
+@Serializable
 enum class ReaderVisibility(val rawValue: String) {
-    PRIVATE("private"),
-    SHARED("shared");
+    @SerialName("private") PRIVATE("private"),
+    @SerialName("shared") SHARED("shared");
 
     companion object {
         fun fromRaw(raw: String?): ReaderVisibility? = entries.firstOrNull { it.rawValue == raw }
     }
 }
 
+@Serializable
 data class ReaderIdeaSharing(val canShare: Boolean, val defaultVisibility: ReaderVisibility)
 
+@Serializable
 data class ReaderContentImage(
     val id: String,
     val name: String,
@@ -114,6 +120,7 @@ data class BookmarkText(
     }
 }
 
+@Serializable
 data class ReaderMark(
     val id: String,
     val type: ReaderMarkType,
@@ -222,9 +229,10 @@ data class ReaderMark(
     }
 }
 
+@Serializable
 data class CatalogUndoReceipt(
     val token: String,
-    val expiresAtMs: Long? = null,
+    @SerialName("expiresAt") val expiresAtMs: Long? = null,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("token", token)
