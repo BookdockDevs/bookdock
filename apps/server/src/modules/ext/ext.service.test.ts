@@ -15,6 +15,7 @@ import { updateCategoryValue } from '../classification/classification.service'
 import { getBook, savePrivateBook } from '../books/books.service'
 import { getExternalBookChanges } from './ext-book-changes.service'
 import {
+  batchOrganizeExternalBooks,
   deleteExternalBook,
   getExternalBook,
   listExternalBooks,
@@ -57,9 +58,9 @@ describe('external API projection', () => {
   function seedVersion(
     libraryId: string,
     userId: string,
-    opts: { title: string; revisionAt: number; workUpdatedAt?: number; hidden?: boolean; status?: 'published' | 'unlisted'; sameVersionAs?: string },
+    opts: { title: string; revisionAt: number; workId?: string; workUpdatedAt?: number; hidden?: boolean; status?: 'published' | 'unlisted'; sameVersionAs?: string },
   ) {
-    const workId = createId('lbook')
+    const workId = opts.workId ?? createId('lbook')
     // The same file linked into a second library is one version id in two
     // libraries, which is what a real cross-library copy looks like.
     const versionId = opts.sameVersionAs ?? createId('book')
@@ -369,6 +370,16 @@ describe('external API projection', () => {
     expect(before.items).toEqual([])
   })
 
+  it('keeps global progress ties stable across the shared catalog fetch boundary', async () => {
+    const ids = Array.from({ length: 101 }, (_, i) => seedVersion(sharedLibraryId, ownerId, {
+      title: `Shared ${i}`, workId: String(i).padStart(3, '0'), revisionAt: 1000 + i,
+    }).versionId)
+    const query = { sortBy: 'progress', sortOrder: 'desc', sortScope: 'global', pageSize: 100 } as const
+    const first = await listExternalBooks(ownerId, { ...query, page: 1 })
+    const second = await listExternalBooks(ownerId, { ...query, page: 2 })
+    expect([...first.items, ...second.items].map((item) => item.bookVersionId)).toEqual(ids)
+  })
+
   it('pages globally so a second library is not skipped', async () => {
     // 150 private rows and one shared row: a page of 100 has to reach past the
     // first library, which per-library paging would silently not do.
@@ -576,6 +587,100 @@ describe('external API projection', () => {
     await updateExternalBook(ownerId, privateLibraryId, versionId, { description: '' })
     await expect(getExternalBook(ownerId, versionId, privateLibraryId)).resolves.toMatchObject({ description: 'Publisher summary' })
     await expect(getBook(ownerId, versionId)).resolves.toMatchObject({ descriptionOverride: null, meta: { bookmeta: { description: 'Publisher summary' } } })
+  })
+
+  it('exposes reading state on list and detail, filters by readStatus/pinned, and sorts by lastReadAt with createdAt fallback', async () => {
+    const oldUnread = seedVersion(privateLibraryId, ownerId, { title: 'Old Unread', revisionAt: 1500 })
+    const readEarly = seedVersion(privateLibraryId, ownerId, { title: 'Read Early', revisionAt: 1100 })
+    seedVersion(privateLibraryId, ownerId, { title: 'New Unread', revisionAt: 2500 })
+    const shared = seedVersion(sharedLibraryId, ownerId, { title: 'Shared New', revisionAt: 3500 })
+    db.insert(schema.bookStates).values({
+      userId: ownerId, bookVersionId: readEarly.versionId, readStatus: 'finished', percent: 100, lastReadAt: 1000, updatedAt: 1000,
+    }).run()
+
+    await updateExternalBook(ownerId, privateLibraryId, oldUnread.versionId, { pinned: true, readStatus: 'wishlist' })
+    await expect(updateExternalBook(ownerId, sharedLibraryId, shared.versionId, { readStatus: 'finished' }))
+      .rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+
+    const privateRecent = await listExternalBooks(ownerId, {
+      libraryId: privateLibraryId, sortBy: 'lastReadAt', sortOrder: 'desc', page: 1, pageSize: 10,
+    })
+    expect(privateRecent.items.map((item) => item.title)).toEqual(['Old Unread', 'New Unread', 'Read Early'])
+    expect(privateRecent.items[0]).toMatchObject({ readStatus: 'wishlist', progress: 0, lastReadAt: null })
+    expect(privateRecent.items[0]!.pinnedAt).toEqual(expect.any(Number))
+    expect(privateRecent.items[2]).toMatchObject({ readStatus: 'finished', progress: 100, lastReadAt: 1000, pinnedAt: null })
+
+    const globalRecent = await listExternalBooks(ownerId, {
+      sortBy: 'lastReadAt', sortOrder: 'desc', sortScope: 'global', page: 1, pageSize: 10,
+    })
+    expect(globalRecent.items.map((item) => item.title)).toEqual(['Shared New', 'New Unread', 'Read Early', 'Old Unread'])
+    expect(globalRecent.items[0]).toMatchObject({ readStatus: null, progress: null, lastReadAt: null })
+
+    const finishedOnly = await listExternalBooks(ownerId, { readStatus: 'finished', page: 1, pageSize: 10 })
+    expect(finishedOnly.items.map((item) => item.title)).toEqual(['Read Early'])
+    expect(finishedOnly.total).toBe(1)
+
+    const pinnedOnly = await listExternalBooks(ownerId, { pinned: true, page: 1, pageSize: 10 })
+    expect(pinnedOnly.items.map((item) => item.title)).toEqual(['Old Unread'])
+
+    await expect(getExternalBook(ownerId, readEarly.versionId, privateLibraryId)).resolves.toMatchObject({
+      readStatus: 'finished', progress: 100, lastReadAt: 1000, pinnedAt: null,
+    })
+    await expect(getExternalBook(ownerId, shared.versionId, sharedLibraryId)).resolves.toMatchObject({
+      readStatus: null, progress: null, lastReadAt: null,
+    })
+  })
+
+  it('batch organizes private and shared libraries and enforces private-only fields', async () => {
+    const first = seedVersion(privateLibraryId, ownerId, { title: 'First', revisionAt: 1000 })
+    const second = seedVersion(privateLibraryId, ownerId, { title: 'Second', revisionAt: 1100 })
+    const sharedBook = seedVersion(sharedLibraryId, ownerId, { title: 'Shared', revisionAt: 1200 })
+    const shelfId = createId('shelf')
+    db.insert(schema.shelves).values({ id: shelfId, libraryId: privateLibraryId, userId: ownerId, name: 'Batch', createdAt: 1, updatedAt: 1 }).run()
+
+    await expect(batchOrganizeExternalBooks(ownerId, {
+      libraryId: privateLibraryId,
+      bookVersionIds: [first.versionId, second.versionId],
+      categoryPath: ['Sci-Fi'],
+      shelfId,
+      addTags: ['Curated'],
+      removeTags: [],
+      readStatus: 'finished',
+      pinned: true,
+    })).resolves.toEqual({ libraryId: privateLibraryId, updated: 2 })
+
+    const updatedPrivate = await listExternalBooks(ownerId, {
+      libraryId: privateLibraryId, shelfId, tag: 'Curated', readStatus: 'finished', pinned: true, page: 1, pageSize: 10,
+    })
+    expect(updatedPrivate.total).toBe(2)
+
+    await expect(batchOrganizeExternalBooks(ownerId, {
+      libraryId: sharedLibraryId,
+      bookVersionIds: [sharedBook.versionId],
+      addTags: [],
+      removeTags: [],
+      readStatus: 'finished',
+    })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+
+    await expect(batchOrganizeExternalBooks(memberId, {
+      libraryId: sharedLibraryId,
+      bookVersionIds: [sharedBook.versionId],
+      addTags: ['Denied'],
+      removeTags: [],
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' })
+
+    await expect(batchOrganizeExternalBooks(ownerId, {
+      libraryId: sharedLibraryId,
+      bookVersionIds: [sharedBook.versionId],
+      categoryPath: ['Classics'],
+      addTags: ['Picked'],
+      removeTags: [],
+    })).resolves.toEqual({ libraryId: sharedLibraryId, updated: 1 })
+
+    const updatedShared = await listExternalBooks(ownerId, {
+      libraryId: sharedLibraryId, categoryPath: ['Classics'], tag: 'Picked', page: 1, pageSize: 10,
+    })
+    expect(updatedShared.total).toBe(1)
   })
 
 })

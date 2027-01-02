@@ -947,6 +947,7 @@ fun ReaderScreen(
     var showNotesSheet by remember(session.generation) { mutableStateOf(false) }
     var showDataSheet by remember(session.generation) { mutableStateOf(false) }
     var contentsTab by remember(session.generation) { mutableStateOf(ReaderContentsTab.CONTENTS) }
+    var toastMessage by remember(session.generation) { mutableStateOf<String?>(null) }
     val coroutineScope = rememberCoroutineScope()
     val imageSaveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("image/*"),
@@ -990,7 +991,6 @@ fun ReaderScreen(
     var renamingBookmark by remember(session.generation) { mutableStateOf<ReaderMark?>(null) }
     var bookmarkNameDraft by remember(session.generation) { mutableStateOf("") }
     var confirmingDeleteIdea by remember(session.generation) { mutableStateOf<ReaderMark?>(null) }
-    var toastMessage by remember(session.generation) { mutableStateOf<String?>(null) }
     var annotationBusy by remember(session.generation) { mutableStateOf(false) }
     var editorError by remember(session.generation) { mutableStateOf<String?>(null) }
     val copiedText = stringResource(R.string.copied_to_clipboard)

@@ -913,37 +913,49 @@ describe('listBooks lastReadAt sort', () => {
     vi.spyOn(client, 'getDb').mockReturnValue(db)
     vi.spyOn(storage, 'getStorage').mockReturnValue(createMemoryStorage().driver)
     ownerId = seedUser(db, 'owner')
-    // never-read books stay visible but sink below the read ones (NULLs last)
-    seedBook(db, ownerId, { title: 'Never Read' })
-    seedBook(db, ownerId, { title: 'Read First', lastReadAt: 1000 })
-    seedBook(db, ownerId, { title: 'Read Later', lastReadAt: 2000 })
+    // Never-read books fall back to createdAt so newly uploaded books surface
+    // in recently-read order without mutating lastReadAt.
+    seedBook(db, ownerId, { title: 'Old Never Read', createdAt: 500 })
+    seedBook(db, ownerId, { title: 'Read First', createdAt: 100, lastReadAt: 1000 })
+    seedBook(db, ownerId, { title: 'New Never Read', createdAt: 1500 })
+    seedBook(db, ownerId, { title: 'Read Later', createdAt: 200, lastReadAt: 2000 })
   })
 
-  it('orders by lastReadAt desc with never-read books at the bottom', async () => {
+  it('orders by lastReadAt desc with never-read books falling back to createdAt', async () => {
     const result = await listBooks(ownerId, 1, 20, undefined, 'lastReadAt', 'desc')
-    expect(result.data.map((b) => b.title)).toEqual(['Read Later', 'Read First', 'Never Read'])
+    expect(result.data.map((b) => b.title)).toEqual(['Read Later', 'New Never Read', 'Read First', 'Old Never Read'])
+    expect(result.data.find((b) => b.title === 'New Never Read')?.lastReadAt).toBeNull()
   })
 
-  it('does not filter out never-read books', async () => {
-    const result = await listBooks(ownerId, 1, 20, undefined, 'lastReadAt', 'desc')
-    expect(result.total).toBe(3)
+  it('filters never-read books before paging Recently Read even with zero progress', async () => {
+    const app = new Hono()
+    app.use('*', async (c, next) => {
+      c.set('user', { id: ownerId, username: 'owner', role: 'owner', avatarKey: null })
+      return next()
+    })
+    app.route('/api/v1/books', booksRoutes)
+    const response = await app.request('/api/v1/books?sortBy=lastReadAt&sortOrder=desc&readStatus=reading&hasLastReadAt=1&pageSize=2')
+    expect(await response.json()).toMatchObject({
+      total: 2, data: [{ title: 'Read Later' }, { title: 'Read First', progress: 0 }],
+    })
   })
 
-  it('honors sortOrder asc for lastReadAt', async () => {
+  it('honors sortOrder asc for lastReadAt with createdAt fallback', async () => {
     const result = await listBooks(ownerId, 1, 20, undefined, 'lastReadAt', 'asc')
-    expect(result.data.map((b) => b.title)).toEqual(['Never Read', 'Read First', 'Read Later'])
+    expect(result.data.map((b) => b.title)).toEqual(['Old Never Read', 'Read First', 'New Never Read', 'Read Later'])
   })
 
-  it('leads with pinned books in lastReadAt sort; the pinned group follows last-read time', async () => {
-    seedBook(db, ownerId, { title: 'Pinned Read First', lastReadAt: 1000, pinnedAt: 3000 })
-    seedBook(db, ownerId, { title: 'Pinned Never Read', pinnedAt: 4000 })
+  it('leads with pinned books in lastReadAt sort; the pinned group follows effective last-read time', async () => {
+    seedBook(db, ownerId, { title: 'Pinned Read First', createdAt: 100, lastReadAt: 1000, pinnedAt: 3000 })
+    seedBook(db, ownerId, { title: 'Pinned Never Read', createdAt: 2500, pinnedAt: 4000 })
     const result = await listBooks(ownerId, 1, 20, undefined, 'lastReadAt', 'desc')
     expect(result.data.map((b) => b.title)).toEqual([
-      'Pinned Read First',
       'Pinned Never Read',
+      'Pinned Read First',
       'Read Later',
+      'New Never Read',
       'Read First',
-      'Never Read',
+      'Old Never Read',
     ])
   })
 

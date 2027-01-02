@@ -73,10 +73,12 @@ describe('source-independent speech session and panel', () => {
 
   it('keeps system speech usable when the optional service list fails and permits retry', async () => {
     useAuthStore.getState().setAuth({ id: 'reader', username: 'reader', role: 'member' })
-    vi.mocked(fetch).mockRejectedValueOnce(new TypeError('Service offline'))
+    // Keep the service offline through automatic GET retries.
+    vi.mocked(fetch).mockRejectedValue(new TypeError('Service offline'))
     mount()
     expect(await screen.findByText('errors.loadFailed')).toBeInTheDocument()
     expect(screen.getByText('reader.ttsPlay')).toBeEnabled()
+    vi.mocked(fetch).mockImplementation(async () => new Response(JSON.stringify({ data: [] })))
     fireEvent.click(screen.getByText('errors.retry'))
     await waitFor(() => expect(screen.queryByText('errors.loadFailed')).not.toBeInTheDocument())
     expect(session.state.engine).toBe('system')

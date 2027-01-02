@@ -463,6 +463,10 @@ enum class LibrarySourceFilter(val id: String) {
     }
 }
 
+/** Never-read books fall back to their import time so newly added books surface
+ * alongside recently read ones without mutating the underlying lastReadAtMs. */
+fun effectiveLastReadAtMs(lastReadAtMs: Long?, addedAtMs: Long): Long = lastReadAtMs ?: addedAtMs
+
 enum class BookSortField(val id: String, val defaultOrder: BookSortOrder) {
     LAST_READ("lastReadAt", BookSortOrder.DESC),
     CREATED_AT("createdAt", BookSortOrder.DESC),

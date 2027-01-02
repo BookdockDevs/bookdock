@@ -27,6 +27,19 @@ beforeEach(() => { vi.stubGlobal('indexedDB', new IDBFactory()); vi.stubGlobal('
 afterEach(async () => { await repository.close(); vi.unstubAllGlobals() })
 
 describe('scoped catalog operations', () => {
+  it('excludes newer unopened imports before paging Recently Read', async () => {
+    await repository.addBook(book, new Blob(['abc']))
+    await repository.saveState({ book: book.ref, readStatus: 'reading', position: null, fraction: 0,
+      coverage: { content: book.content!, fraction: 0, available: true }, lastReadAt: 10, updatedAt: 10, version: 0 }, 0)
+    const ref = { scope, bookId: 'new' }
+    await repository.addBook({ ...book, ref, createdAt: 20, content: { book: ref, contentId: 'new' } }, new Blob(['xyz']))
+    const result = await localCatalogOperations(scope, repository).list({
+      ...query, sortBy: 'lastReadAt', sortOrder: 'desc', pageSize: 1, readStatus: 'reading', hasLastReadAt: true,
+    })
+    expect(result.total).toBe(1)
+    expect(result.entries[0]?.book.ref).toEqual(book.ref)
+  })
+
   it('rejects invalid initial placement without promoting the file, digest or cover', async () => {
     const writes = vi.spyOn(IDBObjectStore.prototype, 'put')
     try {

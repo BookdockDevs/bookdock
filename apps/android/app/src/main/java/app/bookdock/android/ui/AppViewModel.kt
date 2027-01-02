@@ -2,6 +2,7 @@ package app.bookdock.android.ui
 
 import app.bookdock.android.model.ArchiveSummary
 import app.bookdock.android.model.CoverTier
+import app.bookdock.android.model.effectiveLastReadAtMs
 import app.bookdock.android.data.server.ArchiveHome
 import app.bookdock.android.data.server.ArchiveHomeStore
 import java.time.LocalDate
@@ -905,7 +906,7 @@ data class AppUiState(
             order: BookSortOrder,
         ): List<LibraryBookItem> {
             val baseComparator: Comparator<LibraryBookItem> = when (field) {
-                BookSortField.LAST_READ -> compareBy<LibraryBookItem> { it.lastReadAtMs ?: it.addedAtMs }
+                BookSortField.LAST_READ -> compareBy<LibraryBookItem> { effectiveLastReadAtMs(it.lastReadAtMs, it.addedAtMs) }
                 BookSortField.TITLE -> Comparator { a, b -> a.title.compareTo(b.title, ignoreCase = true) }
                 BookSortField.AUTHOR -> Comparator { a, b ->
                     val aa = a.displayAuthor.orEmpty()

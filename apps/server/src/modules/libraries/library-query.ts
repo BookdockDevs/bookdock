@@ -2,7 +2,7 @@ import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql, type SQL, typ
 
 import { bookVersions, contentRevisions, libraryBookTagValues, libraryBooks, libraryBookVersions, libraryMetadataValueState, shelves, libraries } from '../../db/schema'
 import { getDb } from '../../db/client'
-import { parseCategoryValueKey, type CategoryScope, type HiddenReason, type HiddenVia, type SearchScope } from '@bookdock/shared'
+import { parseCategoryValueKey, type CategoryScope, type HiddenReason, type HiddenVia, type ReadStatus, type SearchScope } from '@bookdock/shared'
 
 export function pendingBookDataDeletionVersionIds(db: ReturnType<typeof getDb>, userId: string): string[] {
   return db.select({ id: libraryBookVersions.bookVersionId }).from(libraryBookVersions)
@@ -44,6 +44,8 @@ export interface LibraryListQuery {
   /** Tag value (the name itself; tags have no other identity). */
   tag?: string
   format?: 'epub' | 'txt'
+  readStatus?: ReadStatus
+  pinned?: boolean
   author?: string
   series?: string
   /**
@@ -403,12 +405,17 @@ export function versionEffectiveMatch(pattern: string, libraryId: string, opts?:
 export function libraryOrderBy(sortBy: string | undefined, sortOrder: string | undefined, columns: LibrarySortColumns): SQL[] {
   const direction = sortOrder === 'asc' ? asc : desc
   const key = (column: SQLWrapper | undefined): SQL[] | undefined => (column ? [direction(column)] : undefined)
+  // Never-read books fall back to createdAt so newly added books surface in
+  // recently-read order without mutating book_states.last_read_at.
+  const effectiveLastRead = columns.lastReadAt
+    ? sql<number>`coalesce(${columns.lastReadAt}, ${columns.createdAt})`
+    : undefined
   const resolved =
     (sortBy === 'title' && key(columns.title))
     || (sortBy === 'author' && key(columns.author))
     || (sortBy === 'size' && key(columns.size))
     || (sortBy === 'progress' && key(columns.progress))
-    || (sortBy === 'lastReadAt' && key(columns.lastReadAt))
+    || (sortBy === 'lastReadAt' && key(effectiveLastRead))
     || (sortBy === 'updatedAt' && key(columns.updatedAt))
     || (sortBy === 'deletedAt' && key(columns.deletedAt))
     || key(columns.createdAt)

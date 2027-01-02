@@ -25,20 +25,14 @@ export default function RecentlyRead({ style }: RecentlyReadProps) {
     shelfId: null,
     tagId: null,
     format: null,
-    readStatus: null,
+    readStatus: 'reading' as const,
+    hasLastReadAt: true,
     trash: false,
   }
   const { data, isLoading, isError, isFetching, refetch } = useUnifiedBooks(shelfParams)
 
   const books = (data?.data ?? [])
-    .filter(
-      (b) =>
-        b.progress != null &&
-        b.readStatus !== 'finished' &&
-        b.readStatus !== 'wishlist' &&
-        b.readStatus !== 'idle' &&
-        b.readStatus !== 'abandoned',
-    )
+    .filter((b) => b.lastReadAt != null && b.readStatus === 'reading')
     .slice(0, MAX_RECENT)
 
   if (isLoading && !data) {

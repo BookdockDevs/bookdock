@@ -6,6 +6,7 @@ import { requiredPermissionFor } from '@bookdock/shared'
 import { AppError, errorHandler } from '../../middleware/error'
 import extRoutes from './ext.routes'
 import {
+  batchOrganizeExternalBooks,
   deleteExternalBook,
   getExternalBook,
   listExternalBooks,
@@ -29,6 +30,7 @@ vi.mock('./ext.service', () => ({
   getExternalBook: vi.fn(),
   deleteExternalBook: vi.fn(),
   updateExternalBook: vi.fn(),
+  batchOrganizeExternalBooks: vi.fn(),
 }))
 
 // Naming a library on a delete is checked here rather than in the service, and
@@ -223,6 +225,55 @@ describe('external API routes', () => {
     vi.mocked(updateExternalBook).mockResolvedValue({ libraryId: 'lib1', bookVersionId: 'v1', libraryBookId: 'work1' })
     expect((await app.request(`${path}?libraryId=lib1`, patch)).status).toBe(200)
     expect(updateExternalBook).toHaveBeenCalledWith(USER.id, 'lib1', 'v1', { title: 'Edited' })
+
+    const readingPatch = {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ readStatus: 'finished', pinned: true }),
+    }
+    expect((await app.request(`${path}?libraryId=lib1`, readingPatch)).status).toBe(200)
+    expect(updateExternalBook).toHaveBeenLastCalledWith(USER.id, 'lib1', 'v1', { readStatus: 'finished', pinned: true })
+  })
+
+  it('validates and forwards batch organize under ext:update-book', async () => {
+    const app = createApp()
+    expect(requiredPermissionFor('POST', '/api/v1/ext/books/batch')).toBe('ext:update-book')
+    const post = (body: object) => ({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    expect((await app.request('/api/v1/ext/books/batch', post({ libraryId: 'lib1', bookVersionIds: ['v1'] }))).status).toBe(400)
+    vi.mocked(batchOrganizeExternalBooks).mockResolvedValue({ libraryId: 'lib1', updated: 2 })
+    const res = await app.request('/api/v1/ext/books/batch', post({
+      libraryId: 'lib1',
+      bookVersionIds: ['v1', 'v2'],
+      addTags: ['Sci-Fi'],
+      readStatus: 'finished',
+      pinned: true,
+    }))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ data: { libraryId: 'lib1', updated: 2 } })
+    expect(batchOrganizeExternalBooks).toHaveBeenCalledWith(USER.id, {
+      libraryId: 'lib1',
+      bookVersionIds: ['v1', 'v2'],
+      addTags: ['Sci-Fi'],
+      removeTags: [],
+      readStatus: 'finished',
+      pinned: true,
+    })
+  })
+
+  it('parses reading-state filters and extended sortBy values on /ext/books', async () => {
+    vi.mocked(listExternalBooks).mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 50, hasMore: false })
+    const res = await createApp().request('/api/v1/ext/books?readStatus=finished&pinned=true&sortBy=lastReadAt&sortOrder=desc')
+    expect(res.status).toBe(200)
+    expect(listExternalBooks).toHaveBeenCalledWith(USER.id, expect.objectContaining({
+      readStatus: 'finished',
+      pinned: true,
+      sortBy: 'lastReadAt',
+      sortOrder: 'desc',
+    }))
   })
 
   it('gets or revokes a download link on the same path', async () => {

@@ -18,6 +18,7 @@ export interface UseBooksParams {
   series?: string | null
   format: BookFormat | null
   readStatus: ReadStatus | null
+  hasLastReadAt?: boolean
   source?: 'local' | 'server' | null
   trash: boolean
   /** Private-vault reveal; omitted = hidden rows excluded. */
@@ -53,11 +54,12 @@ export function toCatalogQuery(params: UseBooksParams): ClientCatalogQuery {
     series: params.series,
     format: params.format,
     readStatus: params.readStatus,
+    hasLastReadAt: params.hasLastReadAt,
     showHidden: params.showHidden,
   }
 }
 
-export function buildBooksPath({ page, pageSize, search, searchScope, sortBy, sortOrder, shelfId, categoryId, tagId, author, series, format, readStatus, trash, showHidden, expression }: UseBooksParams): string {
+export function buildBooksPath({ page, pageSize, search, searchScope, sortBy, sortOrder, shelfId, categoryId, tagId, author, series, format, readStatus, hasLastReadAt, trash, showHidden, expression }: UseBooksParams): string {
   const params = new URLSearchParams({
     page: String(page),
     pageSize: String(pageSize),
@@ -75,6 +77,7 @@ export function buildBooksPath({ page, pageSize, search, searchScope, sortBy, so
   if (series) params.set('series', series)
   if (format) params.set('format', format)
   if (readStatus) params.set('readStatus', readStatus)
+  if (hasLastReadAt) params.set('hasLastReadAt', '1')
   if (trash) params.set('trash', '1')
   if (showHidden) params.set('showHidden', '1')
   return `/books?${params.toString()}`

@@ -57,6 +57,7 @@ import {
   type ExternalWorkPatch,
   type HiddenReason,
   type LibraryVersionKind,
+  type ReadStatus,
 } from '@bookdock/shared'
 import { searchFieldFilter } from './search-expression'
 
@@ -677,6 +678,9 @@ export interface LibraryVersionEntry {
   sourceLibraryBookVersionId: string | null
   hidden: boolean
   pinnedAt: number | null
+  readStatus: ReadStatus | null
+  progress: number | null
+  lastReadAt: number | null
   createdAt: number
   /** When the work row was last touched: metadata, membership or a new version. */
   updatedAt: number
@@ -694,16 +698,24 @@ export async function listLibraryVersionEntries(
   actorId: string,
   libraryId: string,
   params: Partial<LibraryListQuery> = {},
-  options: { bookVersionId?: string; globalSort?: boolean; matchEdition?: boolean; snapshotLimit?: number; includeBadgeFields?: boolean } = {},
+  options: { bookVersionId?: string; globalSort?: boolean; matchEdition?: boolean; snapshotLimit?: number; includeBadgeFields?: boolean; includeReadingState?: boolean } = {},
 ): Promise<{ items: LibraryVersionEntry[]; total: number; page: number; pageSize: number }> {
   const db = getDb()
   await assertLibraryBrowsable(actorId, libraryId)
   const manager = await isLibraryManager(actorId, libraryId)
   // One lookup decides both the cover fallback and the bookmeta layers below.
   const shared = isSharedLibrary(db, libraryId)
-  const includeReadingStateSort = !shared && (params.sortBy === 'progress' || params.sortBy === 'lastReadAt')
   const page = Math.max(1, params.page ?? 1)
   const pageSize = options.snapshotLimit ?? Math.min(100, Math.max(1, params.pageSize ?? CATALOG_PAGE_SIZE))
+  if (shared && params.readStatus) {
+    return { items: [], total: 0, page, pageSize }
+  }
+  const joinReadingState = !shared && (
+    params.sortBy === 'progress'
+    || params.sortBy === 'lastReadAt'
+    || Boolean(params.readStatus)
+    || Boolean(options.includeReadingState)
+  )
   // Latest-revision meta, so description/series/cover palette follow the
   // content the reader will actually open.
   const revMeta = (jsonPath: string) => sql`(SELECT json_extract(${contentRevisions.meta}, ${jsonPath}) FROM ${contentRevisions} WHERE ${contentRevisions.bookVersionId} = ${bookVersions.id} ORDER BY ${contentRevisions.revisionNo} DESC LIMIT 1)`
@@ -768,6 +780,12 @@ export async function listLibraryVersionEntries(
     ))`)
   }
   if (options.matchEdition && format) conditions.push(eq(bookVersions.format, format))
+  if (!shared && params.readStatus) {
+    conditions.push(eq(sql<string>`coalesce(${bookStates.readStatus}, 'reading')`, params.readStatus))
+  }
+  if (params.pinned !== undefined) {
+    conditions.push(params.pinned ? isNotNull(libraryBookVersions.pinnedAt) : isNull(libraryBookVersions.pinnedAt))
+  }
 
   const where = and(...conditions)
   const baseQuery = () => {
@@ -814,6 +832,9 @@ export async function listLibraryVersionEntries(
     sourceLibraryBookVersionId: libraryBookVersions.sourceLibraryBookVersionId,
     hidden: sql<boolean>`${libraryBooks.hidden}`,
     pinnedAt: libraryBookVersions.pinnedAt,
+    readStatus: joinReadingState ? sql<string>`coalesce(${bookStates.readStatus}, 'reading')` : sql<null>`null`,
+    progress: joinReadingState ? sql<number>`coalesce(${bookStates.percent}, 0)` : sql<null>`null`,
+    lastReadAt: joinReadingState ? bookStates.lastReadAt : sql<null>`null`,
     createdAt: libraryBooks.createdAt,
     updatedAt: libraryBooks.updatedAt,
     contentUpdatedAt: contentRevisions.createdAt,
@@ -826,7 +847,7 @@ export async function listLibraryVersionEntries(
       eq(contentRevisions.revisionNo, sql`(SELECT max(${contentRevisions.revisionNo}) FROM ${contentRevisions} WHERE ${contentRevisions.bookVersionId} = ${bookVersions.id})`),
     ))
     .leftJoin(shelves, eq(libraryBooks.shelfId, shelves.id))
-    return includeReadingStateSort
+    return joinReadingState
       ? query.leftJoin(bookStates, and(
         eq(bookStates.userId, actorId),
         eq(bookStates.bookVersionId, bookVersions.id),
@@ -842,13 +863,14 @@ export async function listLibraryVersionEntries(
     size: bookVersions.size,
     createdAt: libraryBooks.createdAt,
     updatedAt: options.globalSort ? sql`max(${libraryBooks.updatedAt}, ${contentRevisions.createdAt})` : libraryBooks.updatedAt,
-    progress: shared ? undefined : sql<number>`coalesce(${bookStates.percent}, 0)`,
+    // The global merge treats shared progress as zero, so all shared rows tie by ID.
+    progress: shared ? (options.globalSort ? sql<number>`cast(0 as integer)` : undefined) : sql<number>`coalesce(${bookStates.percent}, 0)`,
     lastReadAt: shared ? undefined : bookStates.lastReadAt,
   })
   const rows = baseQuery()
     .orderBy(...(options.globalSort ? [] : [asc(sql`${libraryBookVersions.pinnedAt} IS NULL`)]), ...orderBy, asc(bookVersions.id))
     .limit(pageSize).offset((page - 1) * pageSize).all()
-  const total = options.snapshotLimit !== undefined ? rows.length : db.select({ count: sql<number>`count(*)` })
+  const totalQuery = db.select({ count: sql<number>`count(*)` })
     .from(libraryBookVersions)
     .innerJoin(libraryBooks, eq(libraryBookVersions.libraryBookId, libraryBooks.id))
     .innerJoin(bookVersions, eq(libraryBookVersions.bookVersionId, bookVersions.id))
@@ -856,7 +878,14 @@ export async function listLibraryVersionEntries(
       eq(contentRevisions.bookVersionId, bookVersions.id),
       eq(contentRevisions.revisionNo, sql`(SELECT max(${contentRevisions.revisionNo}) FROM ${contentRevisions} WHERE ${contentRevisions.bookVersionId} = ${bookVersions.id})`),
     ))
-    .where(where).get()?.count ?? 0
+  const total = options.snapshotLimit !== undefined
+    ? rows.length
+    : (joinReadingState
+      ? totalQuery.leftJoin(bookStates, and(
+        eq(bookStates.userId, actorId),
+        eq(bookStates.bookVersionId, bookVersions.id),
+      )).where(where).get()?.count ?? 0
+      : totalQuery.where(where).get()?.count ?? 0)
   // Tag names ride along in a second query: joining them into the paginated
   // query would multiply rows per version and break LIMIT/OFFSET.
   const tagNames = tagValuesByWork(db, [...new Set(rows.map((row) => row.libraryBookId))])
@@ -898,6 +927,9 @@ export async function listLibraryVersionEntries(
         sourceLibraryBookVersionId: row.sourceLibraryBookVersionId,
         hidden: row.hidden,
         pinnedAt: row.pinnedAt,
+        readStatus: joinReadingState ? (row.readStatus as ReadStatus) : null,
+        progress: joinReadingState ? row.progress : null,
+        lastReadAt: joinReadingState ? row.lastReadAt : null,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
         contentUpdatedAt: row.contentUpdatedAt,

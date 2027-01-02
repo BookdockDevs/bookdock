@@ -19,8 +19,45 @@ export const BOOK_SORT_DEFAULT_DIR: Record<BookSortPrefField, SortDir> = {
   lastReadAt: 'desc',
 }
 
+export type BookSortKey = 'title' | 'author' | 'createdAt' | 'updatedAt' | 'lastReadAt' | 'progress' | 'size' | 'format' | 'deletedAt'
+
+export interface BookSortItem {
+  id: string
+  title?: string | null
+  author?: string | null
+  createdAt?: number | null
+  updatedAt?: number | null
+  lastReadAt?: number | null
+  progress?: number | null
+  size?: number | null
+  format?: string | null
+  deletedAt?: number | null
+  pinnedAt?: number | null
+  pinned?: boolean
+}
+
 const catalogCollator = new Intl.Collator('zh-Hans-u-co-pinyin')
 const compareID = (left: string, right: string) => left < right ? -1 : left > right ? 1 : 0
+
+/** Never-read books fall back to their import time so newly added books surface
+ * alongside recently read ones without mutating the underlying lastReadAt. */
+export function effectiveLastReadAt(lastReadAt: number | null | undefined, createdAt: number | null | undefined): number | null {
+  return lastReadAt ?? createdAt ?? null
+}
+
+export function resolveBookSortValue(item: BookSortItem, sortBy: BookSortKey): string | number | null {
+  switch (sortBy) {
+    case 'title': return item.title ?? null
+    case 'author': return item.author ?? null
+    case 'createdAt': return item.createdAt ?? null
+    case 'updatedAt': return item.updatedAt ?? null
+    case 'lastReadAt': return effectiveLastReadAt(item.lastReadAt, item.createdAt)
+    case 'progress': return item.progress ?? null
+    case 'size': return item.size ?? null
+    case 'format': return item.format ?? null
+    case 'deletedAt': return item.deletedAt ?? null
+  }
+}
 
 export function compareBookSortValues(
   left: string | number | null,
@@ -34,6 +71,19 @@ export function compareBookSortValues(
   }
   const compared = typeof left === 'number' && typeof right === 'number' ? left - right : catalogCollator.compare(String(left), String(right))
   return (direction === 'asc' ? compared : -compared) || compareID(leftId, rightId)
+}
+
+export function compareBookSortItems(left: BookSortItem, right: BookSortItem, sortBy: BookSortKey, direction: SortDir): number {
+  const leftPinned = left.pinned ?? (left.pinnedAt != null && left.pinnedAt > 0)
+  const rightPinned = right.pinned ?? (right.pinnedAt != null && right.pinnedAt > 0)
+  if (leftPinned !== rightPinned) return leftPinned ? -1 : 1
+  return compareBookSortValues(
+    resolveBookSortValue(left, sortBy),
+    resolveBookSortValue(right, sortBy),
+    left.id,
+    right.id,
+    direction,
+  )
 }
 
 /** Manual mode never flips: a mirrored manual view turned into a drag would

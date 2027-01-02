@@ -60,6 +60,16 @@ afterEach(() => {
 })
 
 describe('RecentlyRead covers style', () => {
+  it('requests recorded reading activity and keeps opened books at zero progress', () => {
+    render(<RecentlyRead style="cards" />)
+    expect(useUnifiedBooks).toHaveBeenCalledWith(expect.objectContaining({
+      sortBy: 'lastReadAt',
+      sortOrder: 'desc',
+      readStatus: 'reading',
+      hasLastReadAt: true,
+    }))
+    expect(screen.getByRole('heading', { name: 'Book Two' })).toBeInTheDocument()
+  })
 
   it('shows a retry state after an initial failure', () => {
     const refetch = vi.fn()

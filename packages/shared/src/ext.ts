@@ -3,13 +3,14 @@ import { z } from 'zod'
 import { bookShareRequestSchema } from './book-shares'
 import type { BookFormat, CoverPaletteId, ReadStatus } from './constants'
 import type { BookMetadata, ReadingRecordCategoryItem, ReadingRecordDailyItem, ReadingRecordHourlyItem, ReadingRecordSummaryRes, ReadingRecordTagItem } from './contract'
-import { categoryPathSchema } from './classification'
+import { categoryPathSchema, tagNameListSchema } from './classification'
 import { catalogBookUpdateSchema, searchScopeSchema, type LibraryVersionKind } from './library'
 import { archiveBooksQuerySchema, type ArchiveBookDetail, type ArchiveBookItem, type ArchiveOverview } from './reader-profile'
 import { isOrderedReadingRange, readingRangeShape } from './reading-range'
 import type { ReadingBookOverviewRes } from './reading-ledger'
 
 export const externalLibraryIdSchema = z.string().min(1).max(128)
+export const externalReadStatusSchema = z.enum(['wishlist', 'reading', 'finished', 'idle', 'abandoned'])
 export const externalBookListQuerySchema = z.object({
   libraryId: externalLibraryIdSchema.optional(),
   q: z.string().trim().min(1).max(200).optional(),
@@ -24,7 +25,9 @@ export const externalBookListQuerySchema = z.object({
   }).pipe(categoryPathSchema).optional(),
   tag: z.string().trim().min(1).max(100).optional(),
   shelfId: externalLibraryIdSchema.optional(),
-  sortBy: z.enum(['title', 'createdAt', 'updatedAt', 'size']).optional(),
+  readStatus: externalReadStatusSchema.optional(),
+  pinned: z.enum(['true', 'false']).transform((value) => value === 'true').optional(),
+  sortBy: z.enum(['title', 'author', 'createdAt', 'updatedAt', 'lastReadAt', 'progress', 'size']).optional(),
   sortOrder: z.enum(['asc', 'desc']).optional(),
   sortScope: z.enum(['library', 'global']).optional(),
   updatedSince: z.coerce.number().int().nonnegative().optional(),
@@ -50,11 +53,7 @@ export interface ExternalCatalogBook extends ExternalBook {
   coverPaletteKey?: string | null
   categoryPath: string[] | null
   shelfId: string | null
-  pinnedAt: number | null
   kind?: LibraryVersionKind
-  readStatus?: ReadStatus | null
-  progress?: number | null
-  lastReadAt?: number | null
   collected?: boolean
   ownsSource?: boolean
   series?: string | null
@@ -71,9 +70,38 @@ export type ExternalBookChangesRes =
 
 export const externalWorkPatchSchema = catalogBookUpdateSchema.pick({
   title: true, author: true, authors: true, description: true, categoryPath: true, tags: true,
-}).extend({ shelfId: externalLibraryIdSchema.nullable().optional() }).strict()
+}).extend({
+  shelfId: externalLibraryIdSchema.nullable().optional(),
+  readStatus: externalReadStatusSchema.optional(),
+  pinned: z.boolean().optional(),
+}).strict()
   .refine((patch) => Object.keys(patch).length > 0, 'Expected at least one field')
 export type ExternalWorkPatch = z.infer<typeof externalWorkPatchSchema>
+
+export const externalBatchOrganizeSchema = z.object({
+  libraryId: externalLibraryIdSchema,
+  bookVersionIds: z.array(externalLibraryIdSchema).min(1).max(2000),
+  categoryPath: categoryPathSchema.nullable().optional(),
+  shelfId: externalLibraryIdSchema.nullable().optional(),
+  addTags: tagNameListSchema.default([]),
+  removeTags: tagNameListSchema.default([]),
+  readStatus: externalReadStatusSchema.optional(),
+  pinned: z.boolean().optional(),
+}).strict().refine(
+  (body) => body.categoryPath !== undefined
+    || body.shelfId !== undefined
+    || body.addTags.length > 0
+    || body.removeTags.length > 0
+    || body.readStatus !== undefined
+    || body.pinned !== undefined,
+  'Expected at least one update field',
+)
+export type ExternalBatchOrganizeReq = z.infer<typeof externalBatchOrganizeSchema>
+
+export interface ExternalBatchOrganizeRes {
+  libraryId: string
+  updated: number
+}
 
 export const externalDownloadLinkSchema = z.union([
   z.object({ action: z.literal('revoke'), libraryId: externalLibraryIdSchema.optional() }),
@@ -256,6 +284,10 @@ export interface ExternalBook {
    * Web badges hidden rows for the same reason. A member never receives one.
    */
   hidden: boolean
+  pinnedAt: number | null
+  readStatus: ReadStatus | null
+  progress: number | null
+  lastReadAt: number | null
   wordCount: number | null
   /**
    * Unix ms. A syncing client keeps the highest value it has seen and passes it

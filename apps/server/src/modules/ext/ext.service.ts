@@ -1,9 +1,11 @@
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, inArray, isNull } from 'drizzle-orm'
 
-import { bookUpdateSchema } from '@bookdock/shared'
+import { bookUpdateSchema, effectiveLastReadAt } from '@bookdock/shared'
 
 import type {
   Category,
+  ExternalBatchOrganizeReq,
+  ExternalBatchOrganizeRes,
   ExternalBook,
   ExternalBookDetail,
   ExternalBookListRes,
@@ -19,16 +21,17 @@ import { libraries, libraryBooks, libraryBookVersions } from '../../db/schema'
 import { AppError } from '../../middleware/error'
 import {
   listLibraryVersionEntries,
+  organizeCatalogBatch,
   updateCatalogBookByVersion,
   type LibraryVersionEntry,
 } from '../libraries/catalog.service'
 import type { LibraryListQuery } from '../libraries/library-query'
-import { isLibraryManager } from '../libraries/library-access'
+import { isLibraryManager, requireLibraryManager } from '../libraries/library-access'
 import { listLibraries } from '../libraries/libraries.service'
 import { listShelves } from '../shelves/shelves.service'
 import { listCategoryValues, listTagValues } from '../classification/classification.service'
 import { listBrowsableLibraries } from '../books/legado.service'
-import { getActiveBook, getBookCoverContent, getBookCoverContentByKey, resolveLibraryBook, savePrivateBook, trashBook } from '../books/books.service'
+import { getActiveBook, getBookCoverContent, getBookCoverContentByKey, organizePrivateBatch, resolveLibraryBook, savePrivateBook, trashBook, updateBook, updatePrivateBatch } from '../books/books.service'
 import { isTrashEnabled } from '../settings/settings.service'
 
 /**
@@ -161,6 +164,10 @@ export function toExternalBook(entry: LibraryVersionEntry, libraryId: string, li
     // Coerced because the projection types this column boolean while SQLite
     // hands back 0/1, and the contract promises a real boolean.
     hidden: Boolean(entry.hidden),
+    pinnedAt: entry.pinnedAt,
+    readStatus: entry.readStatus,
+    progress: entry.progress,
+    lastReadAt: entry.lastReadAt,
     wordCount: entry.wordCount,
     createdAt: entry.createdAt,
     // The newer of the two, so the watermark a client stores from this field is
@@ -178,6 +185,8 @@ function queryFor(params: ExternalListParams): Partial<LibraryListQuery> {
     category: params.categoryPath,
     shelfId: params.shelfId,
     tag: params.tag,
+    readStatus: params.readStatus,
+    pinned: params.pinned,
     sortBy: params.sortBy ?? 'updatedAt',
     sortOrder: params.sortOrder === 'asc' ? 'asc' : 'desc',
     updatedSince: params.updatedSince,
@@ -205,7 +214,7 @@ export async function listExternalBooks(userId: string, params: ExternalListPara
 
   const query = queryFor(params)
   const globalSort = params.sortScope === 'global'
-  const options = { globalSort, matchEdition: true }
+  const options = { globalSort, matchEdition: true, includeReadingState: true }
   const offset = (params.page - 1) * params.pageSize
   const wanted = offset + params.pageSize
 
@@ -238,7 +247,10 @@ export async function listExternalBooks(userId: string, params: ExternalListPara
       const left = a.entry
       const right = b.entry
       const order = sortBy === 'title' ? compareText(left.title, right.title)
+        : sortBy === 'author' ? compareText(left.author, right.author)
         : sortBy === 'updatedAt' ? Math.max(left.updatedAt, left.contentUpdatedAt) - Math.max(right.updatedAt, right.contentUpdatedAt)
+        : sortBy === 'lastReadAt' ? (effectiveLastReadAt(left.lastReadAt, left.createdAt) ?? 0) - (effectiveLastReadAt(right.lastReadAt, right.createdAt) ?? 0)
+        : sortBy === 'progress' ? (left.progress ?? 0) - (right.progress ?? 0)
         : left[sortBy] - right[sortBy]
       return order * direction || compareText(left.libraryBookId, right.libraryBookId)
         || compareText(left.bookVersionId, right.bookVersionId) || compareText(a.libraryId, b.libraryId)
@@ -265,7 +277,7 @@ export async function listExternalBooks(userId: string, params: ExternalListPara
 export async function getExternalBook(userId: string, versionId: string, libraryId?: string): Promise<ExternalBookDetail> {
   for (const library of librariesOfVersion(userId, versionId)) {
     if (libraryId && library.id !== libraryId) continue
-    const { items: [row] } = await listLibraryVersionEntries(userId, library.id, { pageSize: 1 }, { bookVersionId: versionId })
+    const { items: [row] } = await listLibraryVersionEntries(userId, library.id, { pageSize: 1 }, { bookVersionId: versionId, includeReadingState: true })
     if (!row) continue
     if (library.private) {
       try {
@@ -296,7 +308,12 @@ export async function updateExternalBook(userId: string, libraryId: string, vers
   const privateLibrary = db.select({ id: libraries.id }).from(libraries).where(and(
     eq(libraries.id, libraryId), eq(libraries.userId, userId), eq(libraries.type, 'private'),
   )).get()
-  if (!privateLibrary) return updateCatalogBookByVersion(userId, libraryId, versionId, patch)
+  if (!privateLibrary) {
+    if (patch.shelfId !== undefined || patch.readStatus !== undefined || patch.pinned !== undefined) {
+      throw new AppError('VALIDATION_ERROR', 'shelfId, readStatus, and pinned are only supported in private libraries')
+    }
+    return updateCatalogBookByVersion(userId, libraryId, versionId, patch)
+  }
 
   const { libraryBookId } = resolveLibraryBook(userId, versionId)
   const work = db.select({ id: libraryBooks.id }).from(libraryBooks).where(and(
@@ -304,13 +321,93 @@ export async function updateExternalBook(userId: string, libraryId: string, vers
   )).get()
   if (!work) throw new AppError('BOOK_NOT_FOUND')
 
-  const description = bookUpdateSchema.shape.descriptionOverride.safeParse(patch.description)
-  if (!description.success) throw new AppError('VALIDATION_ERROR', 'Invalid private book description', description.error.flatten())
-  await savePrivateBook(userId, versionId, {
-    book: { title: patch.title, author: patch.author, authors: patch.authors, descriptionOverride: description.data },
-    organization: { categoryPath: patch.categoryPath, tags: patch.tags, shelfId: patch.shelfId },
-  })
+  const hasCardOrOrgPatch = patch.title !== undefined
+    || patch.author !== undefined
+    || patch.authors !== undefined
+    || patch.description !== undefined
+    || patch.categoryPath !== undefined
+    || patch.tags !== undefined
+    || patch.shelfId !== undefined
+  if (hasCardOrOrgPatch) {
+    const description = bookUpdateSchema.shape.descriptionOverride.safeParse(patch.description)
+    if (!description.success) throw new AppError('VALIDATION_ERROR', 'Invalid private book description', description.error.flatten())
+    await savePrivateBook(userId, versionId, {
+      book: { title: patch.title, author: patch.author, authors: patch.authors, descriptionOverride: description.data },
+      organization: { categoryPath: patch.categoryPath, tags: patch.tags, shelfId: patch.shelfId },
+    })
+  }
+  if (patch.readStatus !== undefined || patch.pinned !== undefined) {
+    await updateBook(userId, versionId, { readStatus: patch.readStatus, pinned: patch.pinned })
+  }
   return { libraryId, bookVersionId: versionId, libraryBookId }
+}
+
+export async function batchOrganizeExternalBooks(userId: string, input: ExternalBatchOrganizeReq): Promise<ExternalBatchOrganizeRes> {
+  const db = getDb()
+  const ids = [...new Set(input.bookVersionIds)]
+  const privateLibrary = db.select({ id: libraries.id }).from(libraries).where(and(
+    eq(libraries.id, input.libraryId), eq(libraries.userId, userId), eq(libraries.type, 'private'),
+  )).get()
+
+  if (privateLibrary) {
+    const rows = db.select({ bookVersionId: libraryBookVersions.bookVersionId })
+      .from(libraryBookVersions)
+      .innerJoin(libraryBooks, eq(libraryBooks.id, libraryBookVersions.libraryBookId))
+      .where(and(
+        eq(libraryBooks.libraryId, privateLibrary.id),
+        isNull(libraryBooks.deletedAt),
+        inArray(libraryBookVersions.bookVersionId, ids),
+      )).all()
+    if (rows.length !== ids.length) throw new AppError('BOOK_NOT_FOUND', 'Book not found')
+
+    const hasOrg = input.categoryPath !== undefined
+      || input.shelfId !== undefined
+      || input.addTags.length > 0
+      || input.removeTags.length > 0
+    if (hasOrg) {
+      organizePrivateBatch(userId, {
+        ids,
+        categoryPath: input.categoryPath,
+        shelfId: input.shelfId,
+        addTags: input.addTags,
+        removeTags: input.removeTags,
+      })
+    }
+    if (input.pinned !== undefined) {
+      updatePrivateBatch(userId, { ids, pinned: input.pinned })
+    }
+    if (input.readStatus !== undefined) {
+      for (const id of ids) {
+        await updateBook(userId, id, { readStatus: input.readStatus })
+      }
+    }
+    return { libraryId: input.libraryId, updated: ids.length }
+  }
+
+  await requireLibraryManager(userId, input.libraryId)
+  if (input.shelfId !== undefined || input.readStatus !== undefined || input.pinned !== undefined) {
+    throw new AppError('VALIDATION_ERROR', 'shelfId, readStatus, and pinned are only supported in private libraries')
+  }
+  const links = db.select({
+    bookVersionId: libraryBookVersions.bookVersionId,
+    libraryBookId: libraryBooks.id,
+  }).from(libraryBookVersions)
+    .innerJoin(libraryBooks, eq(libraryBooks.id, libraryBookVersions.libraryBookId))
+    .where(and(
+      eq(libraryBookVersions.libraryId, input.libraryId),
+      isNull(libraryBooks.deletedAt),
+      inArray(libraryBookVersions.bookVersionId, ids),
+    )).all()
+  const foundVersions = new Set(links.map((link) => link.bookVersionId))
+  if (foundVersions.size !== ids.length) throw new AppError('BOOK_NOT_FOUND', 'Book not found')
+  const workIds = [...new Set(links.map((link) => link.libraryBookId))]
+  await organizeCatalogBatch(userId, input.libraryId, {
+    ids: workIds,
+    categoryPath: input.categoryPath,
+    addTags: input.addTags,
+    removeTags: input.removeTags,
+  })
+  return { libraryId: input.libraryId, updated: ids.length }
 }
 
 /**

@@ -68,6 +68,7 @@ export interface ClientCatalogQuery {
   series?: string | null
   format: BookFormat | null
   readStatus: ReadStatus | null
+  hasLastReadAt?: boolean
   showHidden?: boolean
 }
 

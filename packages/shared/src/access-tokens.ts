@@ -90,8 +90,8 @@ export const ACCESS_TOKEN_PERMISSION_REGISTRY: readonly AccessTokenPermissionDef
   },
   {
     id: 'ext:update-book',
-    endpoints: ['PATCH /api/v1/ext/books/:versionId'],
-    description: 'Update a work’s metadata and organization in a specified library.',
+    endpoints: ['PATCH /api/v1/ext/books/:versionId', 'POST /api/v1/ext/books/batch'],
+    description: 'Update a work’s metadata, reading state, or organization in a specified library, singly or in batch.',
   },
   {
     id: 'ext:delete',

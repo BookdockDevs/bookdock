@@ -70,6 +70,17 @@ struct DeviceCatalogStore {
         var number: Double? = nil
     }
 
+    struct BookSortRow: Encodable {
+        let id: String
+        var title: String? = nil
+        var author: String? = nil
+        var createdAt: Double? = nil
+        var lastReadAt: Double? = nil
+        var progress: Double? = nil
+        var size: Double? = nil
+        var pinned: Bool = false
+    }
+
     private struct Row: Encodable {
         let id: String
         let membership: DeviceCatalogMembership
@@ -119,6 +130,10 @@ struct DeviceCatalogStore {
 
     func orderBooks(_ rows: [BookOrderValue], direction: BookSortOrder) throws -> [String] {
         try call("sortBookIDs", rows, direction.rawValue)
+    }
+
+    func orderCatalogBooks(_ rows: [BookSortRow], sortBy: BookSortField, direction: BookSortOrder) throws -> [String] {
+        try call("sortCatalogBookIDs", rows, sortBy.rawValue, direction.rawValue)
     }
 
     struct SeedTocRule: Decodable {

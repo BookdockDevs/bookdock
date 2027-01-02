@@ -13,6 +13,7 @@ import app.bookdock.android.model.ReadingProgress
 import app.bookdock.android.model.ReadingSession
 import app.bookdock.android.model.decodeCoverageJson
 import app.bookdock.android.model.decodeFragmentsJson
+import app.bookdock.android.model.effectiveLastReadAtMs
 import app.bookdock.android.model.encodeCoverageJson
 import app.bookdock.android.model.encodeFragmentsJson
 import app.bookdock.android.model.intervalsOverlap
@@ -240,7 +241,7 @@ class DeviceVaultDatabase private constructor(
         }
         result.sortedWith(
             compareByDescending<DeviceBook> { it.pinned }
-                .thenByDescending { it.lastReadAtMs ?: it.addedAtMs }
+                .thenByDescending { effectiveLastReadAtMs(it.lastReadAtMs, it.addedAtMs) }
                 .thenBy { it.id }
         )
     }

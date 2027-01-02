@@ -10,7 +10,7 @@ export type { BuiltinFont } from './builtin-fonts'
 export { BOOKDOCK_BUILD_INFO } from './build-info'
 export { isAppliedAnnotationDelete, readingSyncRejection, type ReadingSyncRejection } from './reading-sync'
 export { createDeviceShelf, deviceCatalogVisibility, matchesCatalogCategory, matchesCatalogMembership, projectDeviceTaxonomy, validateDeviceOrganization } from './client-taxonomy'
-export { BOOK_SORT_DEFAULT_DIR, SIDEBAR_DEFAULT_DIR, compareBookSortValues, nextSidebarSort, sidebarSortDir, sortSidebarItems, type SidebarSortableItem, type SortDir } from './library-sort'
+export { BOOK_SORT_DEFAULT_DIR, SIDEBAR_DEFAULT_DIR, compareBookSortItems, compareBookSortValues, effectiveLastReadAt, nextSidebarSort, resolveBookSortValue, sidebarSortDir, sortSidebarItems, type BookSortItem, type BookSortKey, type SidebarSortableItem, type SortDir } from './library-sort'
 export { publicationBookMetadata, publicationMetadata } from './publication-metadata'
 export { mergeBasicReadingSummary, projectBasicDeviceReadingSummary, type BasicReadingSummary } from './basic-reading-summary'
 export { permanentBookDeleteQuerySchema } from './schema'
@@ -601,6 +601,8 @@ export {
 
 export type {
   ExternalArchiveRes,
+  ExternalBatchOrganizeReq,
+  ExternalBatchOrganizeRes,
   ExternalBook,
   ExternalBookChange,
   ExternalBookChangesQuery,
@@ -620,10 +622,12 @@ export type {
 export {
   externalArchiveDetailQuerySchema,
   externalArchiveListQuerySchema,
+  externalBatchOrganizeSchema,
   externalBookChangesQuerySchema,
   externalBookListQuerySchema,
   externalDownloadLinkSchema,
   externalLibraryIdSchema,
+  externalReadStatusSchema,
   externalWorkPatchSchema,
 } from './ext'
 

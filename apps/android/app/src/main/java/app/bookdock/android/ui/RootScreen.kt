@@ -1013,7 +1013,7 @@ fun RootScreen(
                                         text = stringResource(R.string.action_save),
                                         emphasized = true,
                                         enabled = !state.archiveBookNotesBusy && !ideaMutationBusy &&
-                                            (textValue.isNotBlank() || mark.images.isNotEmpty()),
+                                            (textValue.isNotBlank() || mark.images.orEmpty().isNotEmpty()),
                                         onClick = {
                                             val updated = mark.copy(note = textValue.trim())
                                             if (ideaCtx != null) {
@@ -2267,7 +2267,7 @@ fun RootScreen(
                     onClose = viewModel::closeReader,
                     onOpenAuthor = { author ->
                         viewModel.closeReader()
-                        openProfile(author)
+                        activeNavController.openProfile(author)
                     },
                     endOfBookHost = app.bookdock.android.ui.reader.ReaderEndOfBookHost(
                         loadContext = { content, offline ->

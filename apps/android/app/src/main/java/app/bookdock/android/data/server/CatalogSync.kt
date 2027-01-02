@@ -10,6 +10,7 @@ import app.bookdock.android.model.ServerCategory
 import app.bookdock.android.model.ServerLibrary
 import app.bookdock.android.model.ServerShelf
 import app.bookdock.android.model.ServerTag
+import app.bookdock.android.model.effectiveLastReadAtMs
 import app.bookdock.android.model.sha256Hex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -608,7 +609,7 @@ class CatalogSync internal constructor(private val rootDir: File) {
     private fun sortBooks(books: List<ServerBook>): List<ServerBook> =
         books.sortedWith(
             compareByDescending<ServerBook> { it.pinned }
-                .thenByDescending { it.lastReadAtMs ?: it.updatedAtMs ?: 0L }
+                .thenByDescending { effectiveLastReadAtMs(it.lastReadAtMs, it.createdAtMs ?: it.updatedAtMs ?: 0L) }
                 .thenBy { it.id }
         )
 

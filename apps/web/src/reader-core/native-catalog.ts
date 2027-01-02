@@ -2,7 +2,7 @@ import { clientCatalogAttributesSchema } from '../../../../packages/shared/src/c
 import { categoryPathSchema, classificationValueKey, parseCategoryValueKey, tagNameListSchema, type ClassificationKind } from '../../../../packages/shared/src/classification'
 import { createDeviceShelf, deviceCatalogVisibility, matchesCatalogCategory, matchesCatalogMembership, projectDeviceTaxonomy, validateDeviceOrganization } from '../../../../packages/shared/src/client-taxonomy'
 import type { ClientCatalogAttributes, ClientOrganization } from '../../../../packages/shared/src/client-reading'
-import { compareBookSortValues, type SortDir } from '../../../../packages/shared/src/library-sort'
+import { compareBookSortItems, compareBookSortValues, type BookSortItem, type BookSortKey, type SortDir } from '../../../../packages/shared/src/library-sort'
 import { replacementTransferFileSchema, tocTransferFileSchema } from '../../../../packages/shared/src/rule-transfer'
 import { highlightRuleSchema } from '../../../../packages/shared/src/schema'
 import { SEED_TOC_RULES } from '../../../../packages/shared/src/toc-presets'
@@ -190,6 +190,12 @@ export function sortBookIDs(rows: { id: string; text?: string; number?: number }
     if ((a.number != null) !== (b.number != null)) return a.number != null ? -1 : 1
     return compareBookSortValues(a.number ?? a.text ?? null, b.number ?? b.text ?? null, a.id, b.id, direction)
   })
+    .map(({ id }) => id)
+}
+
+export function sortCatalogBookIDs(rows: BookSortItem[], sortBy: BookSortKey, direction: SortDir) {
+  return [...rows]
+    .sort((a, b) => compareBookSortItems(a, b, sortBy, direction))
     .map(({ id }) => id)
 }
 export { createDeviceShelf, validateDeviceOrganization }

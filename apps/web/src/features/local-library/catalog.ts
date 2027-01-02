@@ -1,5 +1,5 @@
-import type { ArchiveBooksQuery, ReadingRange, EditorEpubSaveReq, EditorTxtSaveReq, ClientReadingLedgerClear, BatchOrganizeReq, ClientBatchSelectionItem, ClientBook, ClientBookRef, ClientDataScope, ClientOrganization, ClientReadingState, ClientShelfItem, LibrarySearchExpression, ReadingImportScope } from '@bookdock/shared'
-import { PAGINATION, classificationValueKey, compareBookSortValues, createDeviceShelf, deviceCatalogVisibility, matchesCatalogCategory, matchesCatalogMembership, parseCategoryValueKey, readLibrarySearchExpression } from '@bookdock/shared'
+import type { ArchiveBooksQuery, BookSortItem, BookSortKey, ReadingRange, EditorEpubSaveReq, EditorTxtSaveReq, ClientReadingLedgerClear, BatchOrganizeReq, ClientBatchSelectionItem, ClientBook, ClientBookRef, ClientDataScope, ClientOrganization, ClientReadingState, ClientShelfItem, LibrarySearchExpression, ReadingImportScope } from '@bookdock/shared'
+import { PAGINATION, classificationValueKey, compareBookSortItems, createDeviceShelf, deviceCatalogVisibility, matchesCatalogCategory, matchesCatalogMembership, parseCategoryValueKey, readLibrarySearchExpression } from '@bookdock/shared'
 
 import type { CatalogPage, CatalogQuery } from '../reading-data/catalog'
 import { localCatalogEntry } from '../reading-data/catalog'
@@ -182,28 +182,25 @@ export function localCatalogOperations(scope: Extract<ClientDataScope, { kind: '
         if (query.series && catalog?.metadata?.series !== query.series) return false
         if (query.format && book.format !== query.format) return false
         if (query.readStatus && (state?.readStatus ?? 'reading') !== query.readStatus) return false
+        if (query.hasLastReadAt && state?.lastReadAt == null) return false
         return true
       })
-      const sortValue = ({ book, state }: typeof books[number]): string | number | null => {
-        switch (query.sortBy) {
-          case 'title': return book.title
-          case 'author': return book.authors[0] ?? null
-          case 'deletedAt': return book.deletedAt ?? null
-          case 'createdAt': return book.createdAt
-          case 'updatedAt': return book.updatedAt
-          case 'lastReadAt': return state?.lastReadAt ?? null
-          case 'progress': return state?.fraction ?? null
-          case 'size': return book.size
-          case 'format': return book.format
-          default: throw new LocalLibraryError('invalid-input', 'Unsupported catalog sort')
-        }
-      }
-      filtered.sort((a, b) => {
-        const pin = (b.book.catalog?.pinnedAt ?? 0) - (a.book.catalog?.pinnedAt ?? 0)
-        if (pin) return pin
-        return compareBookSortValues(sortValue(a), sortValue(b), a.book.ref.bookId, b.book.ref.bookId,
-          query.sortOrder === 'asc' ? 'asc' : 'desc')
+      const toSortItem = ({ book, state }: typeof books[number]): BookSortItem => ({
+        id: book.ref.bookId,
+        title: book.title,
+        author: book.authors[0] ?? null,
+        createdAt: book.createdAt,
+        updatedAt: book.updatedAt,
+        lastReadAt: state?.lastReadAt ?? null,
+        progress: state?.fraction ?? null,
+        size: book.size,
+        format: book.format,
+        deletedAt: book.deletedAt ?? null,
+        pinnedAt: book.catalog?.pinnedAt ?? null,
       })
+      const sortBy = query.sortBy as BookSortKey
+      const sortOrder = query.sortOrder === 'asc' ? 'asc' : 'desc'
+      filtered.sort((a, b) => compareBookSortItems(toSortItem(a), toSortItem(b), sortBy, sortOrder))
       return { entries: filtered.slice((query.page - 1) * query.pageSize, query.page * query.pageSize).map(({ book, state }) => localCatalogEntry(book, state)),
         total: filtered.length, totalSize: filtered.some(({ book }) => book.size === null) ? null : filtered.reduce((sum, { book }) => sum + book.size!, 0), organization }
     },

@@ -4,8 +4,13 @@ All notable changes to Bookdock are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- The external API now includes `readStatus`, `progress`, `lastReadAt`, and `pinnedAt` on `GET /api/v1/ext/books` and `GET /api/v1/ext/books/:versionId` (for private libraries), adds `readStatus` and `pinned` filters along with `author`, `lastReadAt`, and `progress` sorting, supports updating private `readStatus` and `pinned` on `PATCH /api/v1/ext/books/:versionId`, and adds `POST /api/v1/ext/books/batch` for batch organization under `ext:update-book`.
+
 ### Changed
 
+- The Web library uses import time when sorting never-read books by recent activity without changing `lastReadAt`. Recently Read only includes books marked as reading with a recorded last-read time, even at zero progress.
 - On the Web, you can now edit, share or delete your own ideas directly from activity and notification details. Library managers can also delete ideas they moderate.
 - On iOS and Android, tap an illustration in a reflowable book to zoom, save or share it. Discussion details now link to the book and let you jump to the quoted passage when available.
 - Android and iOS now follow the Web reader’s manual timer behavior. Leaving the reader suspends timing for a configurable grace period, and closing the save dialog keeps the timer paused for later. The iOS Live Activity can still keep timing in the background.
@@ -1786,8 +1791,13 @@ All notable changes to Bookdock are documented here.
 
 ### [未发布]
 
+#### 新增
+
+- 外部 API 的 `GET /api/v1/ext/books` 与 `GET /api/v1/ext/books/:versionId` 现在返回私有书库的 `readStatus`、`progress`、`lastReadAt` 和 `pinnedAt` 字段，新增 `readStatus`/`pinned` 筛选与 `author`/`lastReadAt`/`progress` 排序，`PATCH /api/v1/ext/books/:versionId` 支持更新私有书库的 `readStatus` 与 `pinned`，并新增 `POST /api/v1/ext/books/batch` 批量整理接口（沿用 `ext:update-book` 权限）。
+
 #### 优化
 
+- Web 书库按「最近阅读」排序时，未读书籍按导入时间参与排序，不改写 `lastReadAt`。首页「继续阅读」只显示有阅读时间记录的在读书籍，进度为零也会保留。
 - Android 和 iOS 现在与 Web 阅读器的手动计时行为一致。离开阅读器后，计时会在可配置的宽限期内暂停；关闭保存面板会保持暂停状态，方便稍后继续。iOS 实时活动仍支持后台计时。
 - 起点元数据查询现在返回更大尺寸的 600px 封面，并从读者标签填充书籍标签，不再使用编辑标签。已有的 300px 封面链接仍然可用。
 - Web 书籍详情页和封面编辑现在加载更高分辨率的封面，列表和网格继续使用较小的缓存缩略图。

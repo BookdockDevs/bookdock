@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { emptyClientOrganization } from '../../../../packages/shared/src/client-reading'
 
-import { collectThemeFontRefs, matchingIDs, normalizeThemeLibrary, remapThemeCss, project, reorderDeviceDirectory, ruleGroupCount, sortBookIDs, themeCssIssues, themeHighlightIssue, updateDeviceValue } from './native-catalog'
+import { collectThemeFontRefs, matchingIDs, normalizeThemeLibrary, remapThemeCss, project, reorderDeviceDirectory, ruleGroupCount, sortBookIDs, sortCatalogBookIDs, themeCssIssues, themeHighlightIssue, updateDeviceValue } from './native-catalog'
 
 describe('native theme drafts', () => {
   it('retains the first 32 CSS images across a library round trip', () => {
@@ -50,6 +50,12 @@ describe('native catalog membership', () => {
       { shelfId: 'none' })).toEqual(['outside'])
     expect(sortBookIDs([{ id: 'z', text: '张' }, { id: 'w', text: '王' }, { id: 'empty' }], 'asc'))
       .toEqual(['w', 'z', 'empty'])
+    expect(sortCatalogBookIDs([
+      { id: 'old-unread', createdAt: 500, lastReadAt: null, pinned: false },
+      { id: 'read-early', createdAt: 100, lastReadAt: 1000, pinned: false },
+      { id: 'new-unread', createdAt: 1500, lastReadAt: null, pinned: false },
+      { id: 'pinned-old', createdAt: 200, lastReadAt: null, pinned: true },
+    ], 'lastReadAt', 'desc')).toEqual(['pinned-old', 'new-unread', 'read-early', 'old-unread'])
   })
 
   it('combines shared-library category and tag filters using canonical paths', () => {

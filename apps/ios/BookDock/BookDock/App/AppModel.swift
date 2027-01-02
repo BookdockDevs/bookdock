@@ -1579,23 +1579,21 @@ final class AppModel {
     func sortItemsLocally(_ items: [LibraryBookItem]) -> [LibraryBookItem] {
         guard items.count > 1 else { return items }
         let sort = effectiveSort
-        let rows: [DeviceCatalogStore.BookOrderValue] = items.map { item in
-            switch sort.field {
-            case .lastReadAt: return .init(id: item.id, number: item.lastReadAt.map(Double.init))
-            case .createdAt: return .init(id: item.id, number: item.createdAt.map(Double.init))
-            case .title: return .init(id: item.id, text: item.title)
-            case .author: return .init(id: item.id, text: item.author)
-            case .progress: return .init(id: item.id, number: item.progress)
-            case .size: return .init(id: item.id, number: item.size.map(Double.init))
-            }
+        let rows: [DeviceCatalogStore.BookSortRow] = items.map { item in
+            .init(
+                id: item.id,
+                title: item.title,
+                author: item.author,
+                createdAt: item.createdAt.map(Double.init),
+                lastReadAt: item.lastReadAt.map(Double.init),
+                progress: item.progress,
+                size: item.size.map(Double.init),
+                pinned: item.deviceBook?.pinned == true || item.serverBook?.pinnedAt != nil
+            )
         }
-        guard let ids = try? deviceCatalog.orderBooks(rows, direction: sort.order) else { return items }
+        guard let ids = try? deviceCatalog.orderCatalogBooks(rows, sortBy: sort.field, direction: sort.order) else { return items }
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let ordered = ids.compactMap { byID[$0] }
-        func pinned(_ item: LibraryBookItem) -> Bool {
-            item.deviceBook?.pinned == true || item.serverBook?.pinnedAt != nil
-        }
-        return ordered.filter(pinned) + ordered.filter { !pinned($0) }
+        return ids.compactMap { byID[$0] }
     }
 
     func showError(_ error: Error) {

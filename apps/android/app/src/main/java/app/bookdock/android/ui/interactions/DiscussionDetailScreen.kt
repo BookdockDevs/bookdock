@@ -267,11 +267,9 @@ internal fun DiscussionDetailScreen(
             is DiscussionTarget.Review -> {
                 val rev = reviewData?.review ?: return@remember null
                 if (!target.showBookSource) return@remember null
-                val resolvedVersionId = rev.provenance?.bookVersionId?.takeIf { it.isNotBlank() }
+                val resolvedVersionId = rev.bookVersionId?.takeIf { it.isNotBlank() }
                     ?: target.bookVersionId?.takeIf { it.isNotBlank() }
                     ?: return@remember null
-                val provenanceAvailable = rev.provenance?.available ?: true
-                if (!provenanceAvailable && target.bookVersionId == null) return@remember null
                 val matched = resolveBookItem?.invoke(resolvedVersionId)
                 val concreteTitle = target.workTitle?.trim()?.takeIf { it.isNotEmpty() }
                     ?: matched?.title?.trim()?.takeIf { it.isNotEmpty() }
@@ -280,15 +278,15 @@ internal fun DiscussionDetailScreen(
                     title = concreteTitle ?: viewBookFallback,
                     hasConcreteTitle = concreteTitle != null,
                     author = matched?.displayAuthor?.trim()?.takeIf { it.isNotEmpty() },
-                    sharedLibraryId = rev.source?.libraryId ?: target.sharedLibraryId,
-                    sharedLibraryBookId = rev.source?.libraryBookId ?: target.sharedLibraryBookId,
+                    sharedLibraryId = rev.libraryId ?: target.sharedLibraryId,
+                    sharedLibraryBookId = rev.libraryBookId ?: target.sharedLibraryBookId,
                     bookItem = matched ?: LibraryBookItem.Server(
                         ServerBook(
                             id = resolvedVersionId,
                             title = concreteTitle.orEmpty(),
                             format = "epub",
-                            sharedLibraryId = rev.source?.libraryId ?: target.sharedLibraryId,
-                            libraryBookId = rev.source?.libraryBookId ?: target.sharedLibraryBookId,
+                            sharedLibraryId = rev.libraryId ?: target.sharedLibraryId,
+                            libraryBookId = rev.libraryBookId ?: target.sharedLibraryBookId,
                         ),
                     ),
                 )

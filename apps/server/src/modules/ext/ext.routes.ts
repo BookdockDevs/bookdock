@@ -6,11 +6,13 @@ import {
   categoryPathSchema,
   externalArchiveDetailQuerySchema,
   externalArchiveListQuerySchema,
+  externalBatchOrganizeSchema,
   externalBookChangesQuerySchema,
   externalBookListQuerySchema,
   externalDownloadLinkSchema,
   externalLibraryIdSchema,
   externalWorkPatchSchema,
+  type ExternalBatchOrganizeRes,
   type ExternalLibrariesRes,
   type ExternalUploadRes,
   type ExternalWorkPatchRes,
@@ -26,6 +28,7 @@ import { isTitleNormalizeEnabled } from '../settings/settings.service'
 import { getExternalArchive, getExternalArchiveOverview } from './ext-archives.service'
 import { getExternalBookChanges } from './ext-book-changes.service'
 import {
+  batchOrganizeExternalBooks,
   deleteExternalBook,
   EXT_READ,
   getExternalBook,
@@ -74,6 +77,15 @@ extRoutes.get('/books/changes', async (c) => {
   if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid catalog sync query', parsed.error.flatten())
   c.header('Cache-Control', 'private, no-store')
   return c.json({ data: await getExternalBookChanges(user.id, parsed.data) })
+})
+
+extRoutes.post('/books/batch', async (c) => {
+  const user = c.get('user')
+  if (!user) throw new AppError('UNAUTHORIZED', 'Login required')
+  const parsed = externalBatchOrganizeSchema.safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success) throw new AppError('VALIDATION_ERROR', 'Invalid batch organize request', parsed.error.flatten())
+  const data = await batchOrganizeExternalBooks(user.id, parsed.data)
+  return c.json({ data } satisfies { data: ExternalBatchOrganizeRes })
 })
 
 extRoutes.get('/books/:versionId', async (c) => {

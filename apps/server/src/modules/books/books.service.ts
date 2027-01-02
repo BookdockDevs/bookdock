@@ -154,7 +154,7 @@ export function scoreTocRules(userId: string, sample: string) {
   return pickedId ? rules.find((r) => r.id === pickedId) ?? null : null
 }
 
-export async function listBooks(userId: string, page: number, pageSize: number, search?: string, sortBy?: string, sortOrder?: string, shelfId?: string, tag?: string, format?: BookFormat, readStatus?: string, trash?: boolean, author?: string, series?: string, showHidden?: boolean, expression?: string, category?: string[] | 'none', includeSidebarCounts = false, searchScope: SearchScope = 'basic') {
+export async function listBooks(userId: string, page: number, pageSize: number, search?: string, sortBy?: string, sortOrder?: string, shelfId?: string, tag?: string, format?: BookFormat, readStatus?: string, trash?: boolean, author?: string, series?: string, showHidden?: boolean, expression?: string, category?: string[] | 'none', includeSidebarCounts = false, searchScope: SearchScope = 'basic', hasLastReadAt = false) {
   const db = getDb()
   const library = db.select({ id: libraries.id }).from(libraries)
     .where(and(eq(libraries.userId, userId), eq(libraries.type, 'private'))).get()
@@ -221,6 +221,7 @@ export async function listBooks(userId: string, page: number, pageSize: number, 
   if (readStatus) {
     conditions.push(eq(effReadStatus, readStatus))
   }
+  if (hasLastReadAt) conditions.push(isNotNull(bookStates.lastReadAt))
   // The two 'none' sentinels are independent: shelf placement is not category metadata.
   if (shelfId === 'none') {
     conditions.push(isNull(libraryBooks.shelfId))
@@ -269,10 +270,10 @@ export async function listBooks(userId: string, page: number, pageSize: number, 
       return predicate
     }))
   }
-  // Pin-first is universal (user decision 2026-08-12): pinned books lead in
-  // every sort - including lastReadAt - and the pinned group itself follows
-  // the chosen sort, not the pin time (reads first by last-read time, desc
-  // puts NULL lastReadAt at the bottom, never-read books stay visible).
+  // Pin-first is universal: pinned books lead in every sort - including
+  // lastReadAt - and the pinned group itself follows the chosen sort, not the
+  // pin time. Never-read books fall back to createdAt inside libraryOrderBy so
+  // newly uploaded books surface without mutating lastReadAt.
   // Shared with the shared-library catalog so both lists sort identically.
   const orderBy = libraryOrderBy(sortBy, sortOrder, {
     title: effTitle,

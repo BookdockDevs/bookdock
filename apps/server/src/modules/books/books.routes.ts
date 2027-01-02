@@ -181,7 +181,7 @@ booksRoutes.get('/', async (c) => {
     await purgeExpiredTrash(user.id, trashSettings.autoCleanDays)
     await purgeTrashToCapacity(user.id, trashSettings.maxTrashBytes ?? 0)
   }
-  const result = await listBooks(user.id, parsed.data.page, parsed.data.pageSize, search, sortBy, sortOrder, shelfId, tag, format, readStatus, trash, author, series, requestShowHidden(c), query['expression'], category, false, searchScopeParsed.data)
+  const result = await listBooks(user.id, parsed.data.page, parsed.data.pageSize, search, sortBy, sortOrder, shelfId, tag, format, readStatus, trash, author, series, requestShowHidden(c), query['expression'], category, false, searchScopeParsed.data, query['hasLastReadAt'] === '1')
   return c.json(result)
 })
 

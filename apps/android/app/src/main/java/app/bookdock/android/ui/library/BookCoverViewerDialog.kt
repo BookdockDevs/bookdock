@@ -29,3 +29,6 @@ fun BookCoverViewerDialog(
 
 internal fun detectImageMimeType(bytes: ByteArray): String =
     ReaderImageExportUtils.detectImageMimeType(bytes)
+
+internal fun detectImageExtension(bytes: ByteArray): String =
+    ReaderImageExportUtils.fileExtension(ReaderImageExportUtils.detectImageMimeType(bytes))

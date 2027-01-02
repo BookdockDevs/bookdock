@@ -6,6 +6,8 @@ Resolve the library scope before applying filters. A search expression can narro
 
 ## Library selection and pinning
 
+Recently Read requests `readStatus=reading&hasLastReadAt=1` from the private catalog. Both device and server catalogs require a recorded last-read time before counting or paging these results. Import time is a sorting fallback only for the general bookshelf.
+
 Web library cards, list rows, and Recently Read hide reading progress below 0.5%. The threshold applies only to the displayed percentage. The stored position and progress retain their original values.
 
 The home view determines the unit of a pin. A private-library card represents
