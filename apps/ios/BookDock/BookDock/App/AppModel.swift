@@ -113,6 +113,19 @@ enum LibraryBookItem: Identifiable, Hashable {
         return Int(min(100, progress).rounded())
     }
 
+    var progressDisplayText: String? {
+        guard let progress, progress.isFinite, progress > 0 else { return nil }
+        if progress < 1 { return "<1%" }
+        if progress >= 100 { return "100%" }
+        return "\(min(99, Int(progress.rounded())))%"
+    }
+
+    var hasStartedReading: Bool {
+        if let progress, progress.isFinite, progress > 0 { return true }
+        if let lastReadAt, lastReadAt > 0 { return true }
+        return false
+    }
+
     var lastReadAt: Int? {
         switch self {
         case .device(let book, _): return book.lastReadAt

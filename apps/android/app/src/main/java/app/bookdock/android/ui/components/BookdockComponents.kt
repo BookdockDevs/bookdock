@@ -10,7 +10,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,9 +43,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import com.kyant.shapes.RoundedRectangle
 import com.kyant.shapes.UnevenRoundedRectangle
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -61,30 +71,38 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Velocity
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -118,6 +136,17 @@ object BookdockShapeTokens {
     val segmentedTrack: Shape = RoundedRectangle(8.dp)
     val segmentedThumb: Shape = RoundedRectangle(6.dp)
     val capsule: Shape = CircleShape
+}
+
+/**
+ * Returns true when the current window width is at least 600dp (tablet, unfolded foldable,
+ * or landscape phone), corresponding to iOS `horizontalSizeClass == .regular`.
+ */
+@Composable
+fun isBookdockRegularWidth(): Boolean {
+    val density = LocalDensity.current
+    val widthPx = LocalWindowInfo.current.containerSize.width
+    return with(density) { widthPx.toDp() >= 600.dp }
 }
 
 /**
@@ -244,7 +273,7 @@ fun BookdockGlassSurface(
 }
 
 /**
- * Refined 28dp circular close button with a 36dp touch target,
+ * Refined 28dp circular close button with a 36dp touch target and spring press feedback,
  * matching iOS Bookdock's muted-circle `xmark` sheet dismiss control.
  */
 @Composable
@@ -254,11 +283,28 @@ fun BookdockCloseButton(
     modifier: Modifier = Modifier,
 ) {
     val colors = BookdockTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 600f),
+        label = "closeBtnScale",
+    )
     Box(
         modifier = modifier
             .size(36.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (pressed) 0.72f else 1f
+            }
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
@@ -331,6 +377,7 @@ fun BookdockSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = sheetState,
+        sheetMaxWidth = 580.dp,
         shape = BookdockShapeTokens.sheetTop,
         containerColor = containerColor,
         contentColor = BookdockTheme.colors.ink,
@@ -397,6 +444,7 @@ fun BookdockDetentSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = sheetState,
+        sheetMaxWidth = 580.dp,
         shape = BookdockShapeTokens.sheetTop,
         containerColor = containerColor,
         contentColor = BookdockTheme.colors.ink,
@@ -492,26 +540,31 @@ fun BookdockDetentSheet(
 }
 
 /**
- * Custom Bookdock popup menu replacing bulky M3 DropdownMenu styling with a crisp
- * 11dp G2 continuous-curvature card, 0.5dp hairline border, and compact tactile rows.
+ * Custom Bookdock popup menu styled after iOS `UIMenu`:
+ * 14dp G2 continuous-curvature container, comfortable 232–264dp width,
+ * 0.5dp hairline border, and crisp tactile rows.
  */
 @Composable
 fun BookdockPopupMenu(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
+    offset: DpOffset = DpOffset.Zero,
+    minWidth: Dp = 176.dp,
+    maxWidth: Dp = 248.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = BookdockTheme.colors
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
-        modifier = modifier.widthIn(min = 180.dp, max = 260.dp),
-        shape = BookdockShapeTokens.card,
+        modifier = modifier.widthIn(min = minWidth, max = maxWidth),
+        offset = offset,
+        shape = ContinuousRoundedCornerShape(14.dp),
         containerColor = colors.surface,
         tonalElevation = 0.dp,
         // Keep popup window elevation here because DropdownMenu clips dropShadow inside its popup surface.
-        shadowElevation = 8.dp,
+        shadowElevation = 10.dp,
         border = BorderStroke(0.5.dp, colors.cardBorder),
         content = content,
     )
@@ -521,19 +574,32 @@ fun BookdockPopupMenu(
 fun BookdockMenuSection(text: String) {
     Text(
         text = text,
-        fontSize = 11.5.sp,
+        fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
         color = BookdockTheme.colors.inkTertiary,
-        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
     )
 }
 
 @Composable
 fun BookdockMenuDivider() {
     HorizontalDivider(
-        modifier = Modifier.padding(vertical = 4.dp),
         thickness = 0.5.dp,
         color = BookdockTheme.colors.hairline,
+    )
+}
+
+/**
+ * Thick 6dp translucent section band mirroring iOS `UIMenu` group separators.
+ */
+@Composable
+fun BookdockMenuGroupDivider() {
+    val colors = BookdockTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .background(colors.ink.copy(alpha = if (colors.isDark) 0.08f else 0.055f)),
     )
 }
 
@@ -557,16 +623,16 @@ fun BookdockMenuItem(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 38.dp)
+            .heightIn(min = 43.dp)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { this.selected = selected }
-            .padding(horizontal = 13.dp, vertical = 7.dp),
+            .padding(horizontal = 16.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (leadingIcon != null) {
             Box(
-                modifier = Modifier.size(17.dp),
+                modifier = Modifier.size(18.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 leadingIcon()
@@ -574,7 +640,7 @@ fun BookdockMenuItem(
         }
         Text(
             text = text,
-            fontSize = 14.sp,
+            fontSize = 15.sp,
             fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
             color = contentColor,
             maxLines = 1,
@@ -583,7 +649,7 @@ fun BookdockMenuItem(
         )
         if (trailingIcon != null) {
             Box(
-                modifier = Modifier.size(17.dp),
+                modifier = Modifier.size(18.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 trailingIcon()
@@ -593,7 +659,7 @@ fun BookdockMenuItem(
                 imageVector = Icons.Outlined.Check,
                 contentDescription = null,
                 tint = colors.ink,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(16.dp),
             )
         }
     }
@@ -611,6 +677,7 @@ fun BookdockGroupedCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = BookdockTheme.colors
+    val swipeGroup = remember { BookdockSwipeGroupState() }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = shape,
@@ -618,7 +685,9 @@ fun BookdockGroupedCard(
         contentColor = colors.ink,
         border = if (showBorder) BorderStroke(0.5.dp, colors.cardBorder) else null,
     ) {
-        Column(modifier = Modifier.fillMaxWidth(), content = content)
+        CompositionLocalProvider(LocalBookdockSwipeGroup provides swipeGroup) {
+            Column(modifier = Modifier.fillMaxWidth(), content = content)
+        }
     }
 }
 
@@ -641,46 +710,138 @@ fun BookdockPickerChevron(modifier: Modifier = Modifier) {
     )
 }
 
+enum class BookdockToastStyle {
+    INFO,
+    SUCCESS,
+    WARNING,
+    ERROR,
+}
+
 /**
- * Floating translucent capsule toast mirroring iOS Bookdock's `ToastBanner`.
+ * Floating translucent capsule toast mirroring iOS Bookdock's `ToastBanner`:
+ * semantic status icon, optional Haze frost over Compose content, and optional
+ * icon+label action button (e.g. Undo) separated by a hairline divider.
  */
 @Composable
 fun BookdockToastBanner(
     message: String,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    style: BookdockToastStyle = BookdockToastStyle.INFO,
     actionLabel: String? = null,
+    actionIcon: ImageVector? = Icons.AutoMirrored.Outlined.Undo,
     onAction: () -> Unit = {},
+    hazeState: HazeState? = null,
 ) {
-    BookdockGlassSurface(
-        shape = CircleShape,
-        modifier = modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = onDismiss,
-        ),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    val colors = BookdockTheme.colors
+    val statusIcon = when (style) {
+        BookdockToastStyle.SUCCESS -> Icons.Filled.CheckCircle
+        BookdockToastStyle.INFO -> Icons.Filled.Info
+        BookdockToastStyle.WARNING -> Icons.Filled.Warning
+        BookdockToastStyle.ERROR -> Icons.Filled.Error
+    }
+    val statusTint = when (style) {
+        BookdockToastStyle.SUCCESS -> if (colors.isDark) Color(0xFF34C759) else Color(0xFF28A745)
+        BookdockToastStyle.INFO -> if (colors.isDark) Color(0xFF5AC8FA) else Color(0xFF007AFF)
+        BookdockToastStyle.WARNING -> if (colors.isDark) Color(0xFFFF9F0A) else Color(0xFFE68A00)
+        BookdockToastStyle.ERROR -> colors.destructive
+    }
+    val surfaceContent: @Composable () -> Unit = {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 14.dp, end = if (actionLabel != null) 6.dp else 16.dp),
+        ) {
+            Icon(
+                imageVector = statusIcon,
+                contentDescription = null,
+                tint = statusTint,
+                modifier = Modifier.size(17.dp),
+            )
+            Spacer(Modifier.width(9.dp))
             Text(
                 text = message,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
-                color = BookdockTheme.colors.ink,
+                color = colors.ink,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false).padding(horizontal = 18.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(vertical = 10.dp),
             )
             if (actionLabel != null) {
-                Text(
-                    text = actionLabel,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = BookdockTheme.colors.ink,
+                Spacer(Modifier.width(10.dp))
+                Box(
                     modifier = Modifier
-                        .clickable(role = Role.Button, onClick = onAction)
-                        .padding(start = 4.dp, end = 18.dp, top = 14.dp, bottom = 14.dp),
+                        .width(0.5.dp)
+                        .height(16.dp)
+                        .background(colors.hairline),
                 )
+                val actionInteraction = remember { MutableInteractionSource() }
+                val actionPressed by actionInteraction.collectIsPressedAsState()
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = actionInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onAction,
+                        )
+                        .alpha(if (actionPressed) 0.55f else 1f)
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (actionIcon != null) {
+                        Icon(
+                            imageVector = actionIcon,
+                            contentDescription = null,
+                            tint = colors.ink,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    Text(
+                        text = actionLabel,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.ink,
+                    )
+                }
             }
+        }
+    }
+    if (hazeState != null) {
+        Box(
+            modifier = modifier
+                .bookdockShadow(shape = CircleShape, preset = BookdockShadowPreset.Floating)
+                .clip(CircleShape)
+                .hazeEffect(
+                    state = hazeState,
+                    style = bookdockFrostStyle(
+                        tintAlpha = if (colors.isDark) 0.72f else 0.78f,
+                        backgroundColor = colors.glassSurface,
+                    ),
+                )
+                .border(0.5.dp, colors.cardBorder, CircleShape)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        ) {
+            surfaceContent()
+        }
+    } else {
+        BookdockGlassSurface(
+            shape = CircleShape,
+            modifier = modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            ),
+        ) {
+            surfaceContent()
         }
     }
 }
@@ -802,6 +963,9 @@ fun BookdockSecondaryButton(
 /**
  * Restrained single-line or multi-line text input matching Bookdock's visual language,
  * replacing bulky Material 3 OutlinedTextField inside dialogs and forms.
+ *
+ * Pass `bordered = false` when placed inside a [BookdockGroupedCard] so the card itself
+ * provides the container and inset dividers instead of nesting a bordered box inside a card.
  */
 @Composable
 fun BookdockTextField(
@@ -809,44 +973,110 @@ fun BookdockTextField(
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     placeholder: String = "",
+    label: String? = null,
     singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     enabled: Boolean = true,
+    bordered: Boolean = true,
+    clearable: Boolean = false,
     textStyle: androidx.compose.ui.text.TextStyle? = null,
+    keyboardOptions: androidx.compose.foundation.text.KeyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default,
+    keyboardActions: androidx.compose.foundation.text.KeyboardActions = androidx.compose.foundation.text.KeyboardActions.Default,
+    visualTransformation: androidx.compose.ui.text.input.VisualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
 ) {
     val colors = BookdockTheme.colors
-    val resolvedTextStyle = (textStyle ?: androidx.compose.ui.text.TextStyle(fontSize = 15.sp)).copy(
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val borderColor by animateColorAsState(
+        targetValue = if (focused && enabled) colors.ink.copy(alpha = 0.32f) else colors.cardBorder,
+        animationSpec = tween(140),
+        label = "textFieldBorder",
+    )
+    val resolvedTextStyle = (textStyle ?: androidx.compose.ui.text.TextStyle(fontSize = 15.sp, lineHeight = 21.sp)).copy(
         color = if (enabled) colors.ink else colors.inkTertiary,
     )
-    androidx.compose.foundation.text.BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        enabled = enabled,
-        singleLine = singleLine,
-        cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.ink),
-        textStyle = resolvedTextStyle,
+    Column(
         modifier = modifier.fillMaxWidth(),
-        decorationBox = { inner ->
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(BookdockShapeTokens.control)
-                    .background(colors.surfaceMuted)
-                    .border(0.5.dp, colors.cardBorder, BookdockShapeTokens.control)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
-                if (value.isEmpty() && placeholder.isNotEmpty()) {
-                    Text(
-                        text = placeholder,
-                        fontSize = 15.sp,
-                        color = colors.inkTertiary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+        verticalArrangement = Arrangement.spacedBy(if (bordered) 4.dp else 3.dp),
+    ) {
+        if (!label.isNullOrBlank()) {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                color = colors.inkSecondary,
+                modifier = if (bordered) Modifier.padding(horizontal = 4.dp) else Modifier,
+            )
+        }
+        androidx.compose.foundation.text.BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            singleLine = singleLine,
+            minLines = if (singleLine) 1 else minLines,
+            maxLines = maxLines,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            visualTransformation = visualTransformation,
+            interactionSource = interactionSource,
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.ink),
+            textStyle = resolvedTextStyle,
+            modifier = Modifier.fillMaxWidth(),
+            decorationBox = { inner ->
+                val containerModifier = if (bordered) {
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(BookdockShapeTokens.control)
+                        .background(colors.surfaceMuted)
+                        .border(if (focused) 0.75.dp else 0.5.dp, borderColor, BookdockShapeTokens.control)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp)
                 }
-                inner()
-            }
-        },
-    )
+                Row(
+                    modifier = containerModifier,
+                    verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (value.isEmpty() && placeholder.isNotEmpty()) {
+                            Text(
+                                text = placeholder,
+                                fontSize = resolvedTextStyle.fontSize,
+                                color = colors.inkTertiary,
+                                maxLines = if (singleLine) 1 else 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        inner()
+                    }
+                    if (clearable && enabled && value.isNotEmpty() && singleLine) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = { onValueChange("") },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Cancel,
+                                contentDescription = null,
+                                tint = colors.inkTertiary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            },
+        )
+    }
 }
 
 /**
@@ -867,6 +1097,7 @@ fun BookdockDialog(
     ) {
         Surface(
             modifier = Modifier
+                .widthIn(max = 360.dp)
                 .fillMaxWidth()
                 .bookdockShadow(
                     shape = BookdockShapeTokens.dialog,
@@ -883,6 +1114,7 @@ fun BookdockDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 22.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (!title.isNullOrBlank()) {
@@ -891,6 +1123,7 @@ fun BookdockDialog(
                             fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.ink,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )
                     }
                     if (!message.isNullOrBlank()) {
@@ -899,11 +1132,12 @@ fun BookdockDialog(
                             fontSize = 14.sp,
                             lineHeight = 20.sp,
                             color = colors.inkSecondary,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )
                     }
                     if (body != null) {
                         Spacer(Modifier.height(4.dp))
-                        body()
+                        Column(modifier = Modifier.fillMaxWidth(), content = body)
                     }
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
@@ -956,6 +1190,7 @@ fun BookdockDialogActionRow(
     onLeadingClick: () -> Unit,
     trailingText: String,
     onTrailingClick: () -> Unit,
+    leadingEnabled: Boolean = true,
     trailingEmphasized: Boolean = true,
     trailingDestructive: Boolean = false,
     trailingEnabled: Boolean = true,
@@ -969,6 +1204,7 @@ fun BookdockDialogActionRow(
         BookdockDialogAction(
             text = leadingText,
             onClick = onLeadingClick,
+            enabled = leadingEnabled,
             modifier = Modifier.weight(1f),
         )
         androidx.compose.material3.VerticalDivider(
@@ -1042,7 +1278,8 @@ fun BookdockDialogTextField(
 }
 
 /**
- * Clean icon button with a compact visual footprint and comfortable 40dp touch target.
+ * Clean icon button with a compact visual footprint, 40dp touch target,
+ * and SwiftUI-like spring press scale / alpha feedback (no Material ripple).
  */
 @Composable
 fun BookdockIconButton(
@@ -1054,11 +1291,29 @@ fun BookdockIconButton(
     tint: Color = BookdockTheme.colors.ink,
     iconSize: Dp = 21.dp,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 600f),
+        label = "iconBtnScale",
+    )
     Box(
         modifier = modifier
             .size(40.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (pressed && enabled) 0.65f else 1f
+            }
             .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
@@ -1072,7 +1327,65 @@ fun BookdockIconButton(
 }
 
 /**
- * Sleek 40x23dp tactile switch replacing bulky M3 Switch.
+ * Restrained inline text action button replacing M3 TextButton (no ripple, smooth press fade).
+ */
+@Composable
+fun BookdockTextAction(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    color: Color = BookdockTheme.colors.ink,
+    fontWeight: FontWeight = FontWeight.Medium,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val resolvedColor = if (enabled) color else BookdockTheme.colors.inkTertiary
+    Box(
+        modifier = modifier
+            .heightIn(min = 36.dp)
+            .clip(BookdockShapeTokens.control)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .alpha(if (pressed && enabled) 0.55f else 1f)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            fontSize = 14.5.sp,
+            fontWeight = fontWeight,
+            color = resolvedColor,
+        )
+    }
+}
+
+/**
+ * Restrained activity spinner replacing raw M3 CircularProgressIndicator defaults.
+ */
+@Composable
+fun BookdockSpinner(
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+    strokeWidth: Dp = 1.8.dp,
+    color: Color = BookdockTheme.colors.inkSecondary,
+) {
+    CircularProgressIndicator(
+        modifier = modifier.size(size),
+        strokeWidth = strokeWidth,
+        color = color,
+        trackColor = color.copy(alpha = 0.14f),
+    )
+}
+
+/**
+ * Sleek SwiftUI-inspired switch: spring physics, press-to-stretch thumb capsule,
+ * horizontal drag toggle, and subtle haptic feedback.
  */
 @Composable
 fun BookdockSwitch(
@@ -1082,46 +1395,103 @@ fun BookdockSwitch(
     enabled: Boolean = true,
 ) {
     val colors = BookdockTheme.colors
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val currentChecked by rememberUpdatedState(checked)
+    val currentOnCheckedChange by rememberUpdatedState(onCheckedChange)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    var dragging by remember { mutableStateOf(false) }
+    var dragAccumulated by remember { mutableFloatStateOf(0f) }
+
+    val trackWidth = 42.dp
+    val trackHeight = 24.dp
+    val thumbHeight = 20.dp
+    val thumbWidth by animateDpAsState(
+        targetValue = if ((pressed || dragging) && enabled) 25.dp else thumbHeight,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        label = "switchThumbWidth",
+    )
     val trackColor by animateColorAsState(
         targetValue = if (checked) colors.ink else colors.surfaceMuted,
-        animationSpec = tween(180),
+        animationSpec = tween(160),
         label = "switchTrack",
     )
     val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 19.dp else 2.dp,
-        animationSpec = tween(180),
+        targetValue = if (checked) trackWidth - thumbWidth - 2.dp else 2.dp,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
         label = "switchThumb",
     )
     val thumbColor = if (checked) colors.surface else Color(0xFFFFFFFF)
-    val density = LocalDensity.current
+    val dragThresholdPx = with(density) { 12.dp.toPx() }
 
     Box(
         modifier = modifier
-            .size(width = 40.dp, height = 23.dp)
-            .clip(CircleShape)
-            .background(if (enabled) trackColor else colors.surfaceMuted.copy(alpha = 0.6f))
+            .defaultMinSize(minWidth = trackWidth, minHeight = 36.dp)
             .clickable(
                 enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
                 role = Role.Switch,
-                onClick = { onCheckedChange(!checked) },
-            ),
-        contentAlignment = Alignment.CenterStart,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    currentOnCheckedChange(!currentChecked)
+                },
+            )
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        dragging = true
+                        dragAccumulated = 0f
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        dragAccumulated = 0f
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        dragAccumulated = 0f
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        dragAccumulated += dragAmount
+                        if (dragAccumulated > dragThresholdPx && !currentChecked) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentOnCheckedChange(true)
+                            dragAccumulated = 0f
+                        } else if (dragAccumulated < -dragThresholdPx && currentChecked) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentOnCheckedChange(false)
+                            dragAccumulated = 0f
+                        }
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .offset { IntOffset(with(density) { thumbOffset.roundToPx() }, 0) }
-                .size(19.dp)
-                .bookdockShadow(CircleShape, BookdockShadowPreset.Subtle)
+                .size(width = trackWidth, height = trackHeight)
                 .clip(CircleShape)
-                .background(thumbColor),
-        )
+                .background(if (enabled) trackColor else colors.surfaceMuted.copy(alpha = 0.6f)),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(with(density) { thumbOffset.roundToPx() }, 0) }
+                    .size(width = thumbWidth, height = thumbHeight)
+                    .bookdockShadow(CircleShape, BookdockShadowPreset.Subtle)
+                    .clip(CircleShape)
+                    .background(thumbColor),
+            )
+        }
     }
 }
 
 /**
- * Compact segmented control mirroring iOS `.pickerStyle(.segmented)`.
+ * Compact segmented control mirroring iOS `.pickerStyle(.segmented)` with a
+ * spring-animated sliding thumb pill and horizontal drag-to-scrub selection.
  */
 @Composable
 fun BookdockSegmentedControl(
@@ -1130,64 +1500,241 @@ fun BookdockSegmentedControl(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (options.isEmpty()) return
     val colors = BookdockTheme.colors
-    Row(
+    val haptics = LocalHapticFeedback.current
+    val safeIndex = selectedIndex.coerceIn(0, options.lastIndex)
+    val currentIndex by rememberUpdatedState(safeIndex)
+    val currentOnSelect by rememberUpdatedState(onSelect)
+    val animatedIndex by animateFloatAsState(
+        targetValue = safeIndex.toFloat(),
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 480f),
+        label = "segmentedThumbIndex",
+    )
+    var trackWidthPx by remember { mutableFloatStateOf(0f) }
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .height(androidx.compose.foundation.layout.IntrinsicSize.Min)
             .clip(BookdockShapeTokens.segmentedTrack)
             .background(colors.surfaceMuted)
-            .padding(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(2.dp)
+            .onSizeChanged { trackWidthPx = it.width.toFloat() }
+            .pointerInput(options.size) {
+                detectHorizontalDragGestures { change, _ ->
+                    if (trackWidthPx <= 0f) return@detectHorizontalDragGestures
+                    change.consume()
+                    val slotWidth = trackWidthPx / options.size
+                    val target = (change.position.x / slotWidth).toInt().coerceIn(0, options.lastIndex)
+                    if (target != currentIndex) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        currentOnSelect(target)
+                    }
+                }
+            },
     ) {
-        options.forEachIndexed { index, label ->
-            val selected = index == selectedIndex
-            // UISegmentedControl only shows the hairline separator between two unselected segments.
-            if (index > 0 && !selected && index - 1 != selectedIndex) {
+        // Sliding white pill thumb behind the labels
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(1f / options.size)
+                .fillMaxHeight()
+                .offset {
+                    val slotPx = if (options.isNotEmpty()) trackWidthPx / options.size else 0f
+                    IntOffset((animatedIndex * slotPx).roundToInt(), 0)
+                }
+                .bookdockShadow(
+                    shape = BookdockShapeTokens.segmentedThumb,
+                    preset = BookdockShadowPreset.Subtle,
+                )
+                .clip(BookdockShapeTokens.segmentedThumb)
+                .background(colors.surface),
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEachIndexed { index, label ->
+                val selected = index == safeIndex
+                // UISegmentedControl only shows the hairline separator between two unselected segments.
+                if (index > 0) {
+                    val showSep = !selected && index - 1 != safeIndex
+                    Box(
+                        modifier = Modifier
+                            .width(0.5.dp)
+                            .height(15.dp)
+                            .alpha(if (showSep) 1f else 0f)
+                            .background(colors.hairline),
+                    )
+                }
                 Box(
                     modifier = Modifier
-                        .width(0.5.dp)
-                        .height(15.dp)
-                        .background(colors.hairline),
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .heightIn(min = 28.dp)
-                    .then(
-                        if (selected) {
-                            Modifier.bookdockShadow(
-                                shape = BookdockShapeTokens.segmentedThumb,
-                                preset = BookdockShadowPreset.Subtle,
-                            )
-                        } else {
-                            Modifier
-                        },
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .heightIn(min = 28.dp)
+                        .clip(BookdockShapeTokens.segmentedThumb)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = {
+                                if (index != currentIndex) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    currentOnSelect(index)
+                                }
+                            },
+                        )
+                        .semantics { this.selected = selected }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) colors.ink else colors.inkSecondary,
+                        lineHeight = 16.sp,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     )
-                    .clip(BookdockShapeTokens.segmentedThumb)
-                    .background(if (selected) colors.surface else Color.Transparent)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        role = Role.Tab,
-                        onClick = { onSelect(index) },
-                    )
-                    .semantics { this.selected = selected }
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (selected) colors.ink else colors.inkSecondary,
-                    lineHeight = 16.sp,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
+                }
             }
         }
+    }
+}
+
+/**
+ * Slim SwiftUI-style slider replacing bulky Material 3 Slider:
+ * 3.5dp rounded track, white shadowed circular thumb with subtle press scale,
+ * tap-to-seek and smooth drag-to-scrub with optional stepped snapping and boundary haptics.
+ */
+@Composable
+fun BookdockSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    onValueChangeFinished: (() -> Unit)? = null,
+    activeTrackColor: Color = BookdockTheme.colors.ink,
+    inactiveTrackColor: Color = BookdockTheme.colors.ink.copy(alpha = 0.16f),
+    thumbColor: Color = Color.White,
+) {
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val rangeSpan = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)
+    val fraction = ((value - valueRange.start) / rangeSpan).coerceIn(0f, 1f)
+    var dragging by remember { mutableStateOf(false) }
+    var lastSnappedStep by remember { mutableStateOf<Int?>(null) }
+    var widthPx by remember { mutableFloatStateOf(0f) }
+
+    val thumbSize = 22.dp
+    val thumbSizePx = with(density) { thumbSize.toPx() }
+    val thumbScale by animateFloatAsState(
+        targetValue = if (dragging && enabled) 1.12f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 550f),
+        label = "sliderThumbScale",
+    )
+
+    fun updateFromX(x: Float) {
+        val usable = (widthPx - thumbSizePx).coerceAtLeast(1f)
+        val rawFraction = ((x - thumbSizePx / 2f) / usable).coerceIn(0f, 1f)
+        val snappedFraction = if (steps > 0) {
+            val intervals = steps + 1
+            val stepIdx = (rawFraction * intervals).roundToInt().coerceIn(0, intervals)
+            if (lastSnappedStep != stepIdx) {
+                lastSnappedStep = stepIdx
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            stepIdx.toFloat() / intervals.toFloat()
+        } else {
+            val atEdge = rawFraction <= 0f || rawFraction >= 1f
+            val edgeId = if (rawFraction <= 0f) 0 else if (rawFraction >= 1f) 2 else 1
+            if (atEdge && lastSnappedStep != edgeId) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+            lastSnappedStep = edgeId
+            rawFraction
+        }
+        currentOnValueChange(valueRange.start + snappedFraction * rangeSpan)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .onSizeChanged { widthPx = it.width.toFloat() }
+            .pointerInput(enabled, valueRange, steps) {
+                if (!enabled) return@pointerInput
+                detectTapGestures(
+                    onPress = { offset ->
+                        dragging = true
+                        updateFromX(offset.x)
+                        tryAwaitRelease()
+                        dragging = false
+                        currentOnFinished?.invoke()
+                    },
+                )
+            }
+            .pointerInput(enabled, valueRange, steps) {
+                if (!enabled) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        dragging = true
+                        updateFromX(offset.x)
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        currentOnFinished?.invoke()
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        currentOnFinished?.invoke()
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        updateFromX(change.position.x)
+                    },
+                )
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        // Track
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = thumbSize / 2)
+                .height(3.5.dp)
+                .clip(CircleShape)
+                .background(inactiveTrackColor),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(activeTrackColor),
+            )
+        }
+        // Thumb
+        val thumbOffsetX = ((widthPx - thumbSizePx).coerceAtLeast(0f) * fraction).roundToInt()
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(thumbOffsetX, 0) }
+                .size(thumbSize)
+                .graphicsLayer {
+                    scaleX = thumbScale
+                    scaleY = thumbScale
+                }
+                .bookdockShadow(CircleShape, BookdockShadowPreset.Subtle)
+                .clip(CircleShape)
+                .background(thumbColor)
+                .border(0.5.dp, Color.Black.copy(alpha = 0.08f), CircleShape),
+        )
     }
 }
 

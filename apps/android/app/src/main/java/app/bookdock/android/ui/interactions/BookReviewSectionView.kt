@@ -53,7 +53,7 @@ import app.bookdock.android.model.ReviewBodyFormat
 import app.bookdock.android.model.ReviewDraft
 import app.bookdock.android.model.markdownPlainTextExcerpt
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
@@ -460,20 +460,17 @@ fun BookReviewSectionView(
             onDismissRequest = { deletingDevice = false },
             title = stringResource(R.string.review_delete_title),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { deletingDevice = false },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     deletingDevice = false
                     saveDeviceReview(book.book.id, null, deviceReview)
                         .onSuccess { deviceReview = null }
                         .onFailure(::reportActionError)
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { deletingDevice = false },
+                trailingDestructive = true,
             )
         }
     }
@@ -483,10 +480,11 @@ fun BookReviewSectionView(
             onDismissRequest = { deletingServer = null },
             title = stringResource(R.string.review_delete_title),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { deletingServer = null },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     deletingServer = null
                     scope.launch {
                         deleteServerReview(target.id)
@@ -494,11 +492,7 @@ fun BookReviewSectionView(
                             .onFailure(::reportActionError)
                     }
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { deletingServer = null },
+                trailingDestructive = true,
             )
         }
     }

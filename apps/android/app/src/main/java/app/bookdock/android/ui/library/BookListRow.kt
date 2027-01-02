@@ -121,6 +121,7 @@ fun BookListRow(
     val contextMenu = LocalBookdockContextMenu.current
     val coverTier = if (density == LibraryListDensity.EDITORIAL) CoverTier.MEDIUM else CoverTier.SMALL
     var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item, coverTier)) }
+    var coverLoadFinished by remember(coverIdentity) { mutableStateOf(coverBytes != null || !item.hasConfirmedCover) }
     var menuExpanded by remember { mutableStateOf(false) }
     val rowBounds = remember(item.stableId) { ContextMenuAnchorBounds() }
     val anchorKey = "book-row:${item.stableId}"
@@ -130,6 +131,7 @@ fun BookListRow(
         if (coverBytes == null) {
             coverBytes = loadCover(item, coverTier)
         }
+        coverLoadFinished = true
     }
 
     val isEditorial = density.showsAmbientBackground && !isTrash
@@ -269,12 +271,14 @@ fun BookListRow(
             paletteSeed = item.paletteSeed,
             customPaletteId = item.customPaletteId,
             coverBytes = coverBytes,
+            coverIdentity = coverIdentity,
             displayMode = displayMode,
             compact = density == LibraryListDensity.COMPACT,
             dense = density == LibraryListDensity.EDITORIAL,
             tier = coverTier,
             isDownloading = isDownloading,
             uploadProgress = uploadProgress,
+            showQuietPlaceholder = item.hasConfirmedCover && !coverLoadFinished,
             modifier = Modifier.width(coverWidth),
         )
 
@@ -405,7 +409,8 @@ fun BookListRow(
 
                 // Progress row
                 val pct = item.progressPercent.coerceIn(0.0, 100.0)
-                if (density.showsProgressBar && pct >= 0.5) {
+                val progressLabel = item.progressDisplayText
+                if (density.showsProgressBar && progressLabel != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -427,15 +432,15 @@ fun BookListRow(
                             )
                         }
                         Text(
-                            text = "${pct.roundToInt()}%",
+                            text = progressLabel,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = colors.inkSecondary,
                         )
                     }
-                } else if (!density.showsProgressBar && pct >= 0.5) {
+                } else if (!density.showsProgressBar && progressLabel != null) {
                     Text(
-                        text = "${pct.roundToInt()}%",
+                        text = progressLabel,
                         fontSize = 11.5.sp,
                         color = colors.inkTertiary,
                     )

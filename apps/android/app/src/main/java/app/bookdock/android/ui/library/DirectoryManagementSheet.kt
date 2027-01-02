@@ -44,6 +44,7 @@ import app.bookdock.android.model.DirectoryOrderGroup
 import app.bookdock.android.model.DirectoryRow
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuDivider
@@ -425,18 +426,15 @@ fun DirectoryManagementSheet(
             title = clearTitle,
             message = clearMsg,
         ) {
-            BookdockDialogAction(
-                text = clearTitle,
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirmingClear = false },
+                trailingText = clearTitle,
+                onTrailingClick = {
                     confirmingClear = false
                     applyBatch(clear = true)
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { confirmingClear = false },
+                trailingDestructive = true,
             )
         }
     }

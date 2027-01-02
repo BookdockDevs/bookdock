@@ -112,7 +112,8 @@ export async function upsertProgress(userId: string, bookId: string, data: Readi
       chapter: data.chapter ?? (positionChanged ? null : existing?.chapter ?? row?.chapter ?? null),
       chapterIndex: data.chapterIndex ?? (positionChanged ? null : existing?.chapterIndex ?? null),
       percent: data.percent,
-      fraction: data.fraction ?? existing?.fraction ?? null,
+      // A percent-only write supersedes the previous position even when both round to the same percent.
+      fraction: data.fraction ?? null,
       intervals,
       ...(data.cfi === undefined && data.contentCfi === undefined && existing?.positionAnchor ? { positionAnchor: existing.positionAnchor } : {}),
       ...(historicalCoverage.length ? { historicalCoverage } : {}),

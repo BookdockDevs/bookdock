@@ -62,14 +62,35 @@ extension ReadingScreen {
             guard !Task.isCancelled, readerVisible, failure == nil, remoteStore?.isActive != false,
                   server.account == account, replacementRefreshID == refreshID else { return }
             ReadingRules.cacheReplacements(rules, for: content, account: account)
-            // Once presented, keep the current text and interaction state until the next open.
-            if !hasPresentedPublication && !controls.ready {
+            // Apply automatically while the opening remains untouched; once the user has interacted,
+            // keep the current text and interaction state stable until the next open.
+            if (!hasPresentedPublication && !controls.ready) || canAutoApplyOpeningReplacements {
                 applyReplacementRules(rules)
             }
         } catch where BookDockServer.isTransportFailure(error) || BookDockServer.isCancellation(error) {
         } catch {
             readerLog.debug("Background replacement refresh skipped: \(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private var canAutoApplyOpeningReplacements: Bool {
+        !hasUserNavigated
+            && controls.selection == nil
+            && panel == nil
+            && draft == nil
+            && viewingIdea == nil
+            && viewingIdeaList == nil
+            && dictionaryDraft == nil
+            && translationDraft == nil
+            && shareDraft == nil
+            && selectionReplacementDraft == nil
+            && endReviewEditor == nil
+            && pendingTime == nil
+            && mediaPlayback == nil
+            && viewingImage == nil
+            && !chromeVisible
+            && speechState == .idle
+            && (controls.autoReadingState?.status ?? .idle) == .idle
     }
 
     func syncChineseConversionFromTheme(_ theme: ReaderTheme?) {
@@ -150,6 +171,7 @@ extension ReadingScreen {
         defer { lastRecordedAnchor = anchor }
         guard let lastRecordedAnchor, lastRecordedAnchor.cfi != anchor.cfi,
               controls.ready, activity != .initial, activity != .sync else { return }
+        hasUserNavigated = true
         do {
             if isRemote, let server, let remoteStore {
                 try remoteStore.enqueue(.progress(anchor, expectedUpdatedAt: displayedProgressVersion), for: publication.content)

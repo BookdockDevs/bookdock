@@ -25,7 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -81,6 +81,7 @@ import app.bookdock.android.model.ReaderThemeSource
 import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
@@ -468,7 +469,7 @@ internal fun ReaderFontSubpage(
                 .padding(horizontal = 6.dp),
         ) {
             BookdockIconButton(
-                icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                 contentDescription = stringResource(R.string.action_back),
                 onClick = {
                     if (isEditing) {
@@ -1108,19 +1109,16 @@ internal fun ReaderFontSubpage(
             title = stringResource(R.string.reader_font_delete_confirm_title),
             message = message,
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.reader_font_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { pendingDelete = null },
+                trailingText = stringResource(R.string.reader_font_delete),
+                onTrailingClick = {
                     val toDelete = target
                     pendingDelete = null
                     deleteFonts(listOf(toDelete))
                 },
-            )
-            BookdockInsetDivider(startIndent = 0.dp)
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { pendingDelete = null },
+                trailingDestructive = true,
             )
         }
     }

@@ -47,7 +47,7 @@ import app.bookdock.android.model.ReaderVisibility
 import app.bookdock.android.model.ReadingContent
 import app.bookdock.android.ui.components.BookdockCloseButton
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
@@ -806,18 +806,15 @@ internal fun ReaderIdeaDetailSheet(
                 onDismissRequest = { deleting = null },
                 title = stringResource(R.string.idea_delete_comment_title),
                 actions = {
-                    BookdockDialogAction(
-                        text = stringResource(R.string.action_delete),
-                        destructive = true,
-                        onClick = {
+                    BookdockDialogActionRow(
+                        leadingText = stringResource(R.string.action_cancel),
+                        onLeadingClick = { deleting = null },
+                        trailingText = stringResource(R.string.action_delete),
+                        onTrailingClick = {
                             deleting = null
                             scope.launch { refresh(IdeaAction.Delete(id)) }
                         },
-                    )
-                    HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
-                    BookdockDialogAction(
-                        text = stringResource(R.string.action_cancel),
-                        onClick = { deleting = null },
+                        trailingDestructive = true,
                     )
                 },
             )

@@ -408,11 +408,12 @@ fun BookdockContextMenuOverlay(
         }
 
         // Contextual menu strictly outside the preview bounds
+        val menuShape = ContinuousRoundedCornerShape(14.dp)
         Surface(
             modifier = Modifier
                 .offset { IntOffset(menuX.roundToInt(), menuY.roundToInt()) }
                 .onSizeChanged { menuSize = it }
-                .widthIn(min = if (isWidePreview) 216.dp else 168.dp, max = if (isWidePreview) 260.dp else 236.dp)
+                .widthIn(min = if (isWidePreview) 216.dp else 176.dp, max = if (isWidePreview) 260.dp else 248.dp)
                 .heightIn(max = maxMenuHeightDp)
                 .graphicsLayer {
                     alpha = menuAlpha
@@ -428,7 +429,7 @@ fun BookdockContextMenuOverlay(
                     )
                 }
                 .bookdockShadow(
-                    shape = BookdockShapeTokens.card,
+                    shape = menuShape,
                     preset = BookdockShadowPreset.Floating,
                 )
                 // Swallow taps on menu body so empty gaps don't dismiss unintentionally.
@@ -437,7 +438,7 @@ fun BookdockContextMenuOverlay(
                     indication = null,
                     onClick = {},
                 ),
-            shape = BookdockShapeTokens.card,
+            shape = menuShape,
             color = colors.glassSurface,
             contentColor = colors.ink,
             border = BorderStroke(0.5.dp, colors.cardBorder),

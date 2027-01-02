@@ -30,8 +30,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -61,11 +67,10 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -136,14 +141,19 @@ import app.bookdock.android.ui.components.BookdockDetentSheet
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockDialogActionRow
+import app.bookdock.android.ui.components.BookdockDialogTextField
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockLocalContextMenuHost
 import app.bookdock.android.ui.components.BookdockMenuDivider
+import app.bookdock.android.ui.components.BookdockMenuGroupDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockPrimaryButton
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
+import app.bookdock.android.ui.components.BookdockSpinner
+import app.bookdock.android.ui.components.BookdockTextField
+import app.bookdock.android.ui.components.ContinuousRoundedCornerShape
 import app.bookdock.android.ui.components.ContextMenuAnchorBounds
 import app.bookdock.android.ui.components.LocalBookdockContextMenu
 import app.bookdock.android.ui.components.contextMenuAnchor
@@ -919,13 +929,14 @@ fun ReaderAiChatSheet(
                             BookdockPopupMenu(expanded = moreMenuOpen, onDismissRequest = { moreMenuOpen = false }) {
                                 BookdockMenuItem(
                                     text = stringResource(R.string.ai_history_title),
-                                    leadingIcon = { Icon(Icons.Outlined.History, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    trailingIcon = { Icon(Icons.Outlined.History, contentDescription = null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
                                     onClick = { moreMenuOpen = false; showHistory = true },
                                 )
                                 store.activeConversation?.let { active ->
+                                    BookdockMenuDivider()
                                     BookdockMenuItem(
                                         text = stringResource(R.string.ai_rename_conversation),
-                                        leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        trailingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
                                         onClick = {
                                             moreMenuOpen = false
                                             renameDraft = active.title.orEmpty()
@@ -933,9 +944,10 @@ fun ReaderAiChatSheet(
                                         },
                                     )
                                 }
+                                BookdockMenuDivider()
                                 BookdockMenuItem(
                                     text = stringResource(R.string.ai_export_conversation),
-                                    leadingIcon = { Icon(Icons.Outlined.IosShare, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    trailingIcon = { Icon(Icons.Outlined.IosShare, contentDescription = null, tint = if (store.committedMessages.isNotEmpty()) colors.ink else colors.inkTertiary, modifier = Modifier.size(18.dp)) },
                                     enabled = store.committedMessages.isNotEmpty(),
                                     onClick = {
                                         moreMenuOpen = false
@@ -947,11 +959,11 @@ fun ReaderAiChatSheet(
                                         }
                                     },
                                 )
-                                BookdockMenuDivider()
+                                BookdockMenuGroupDivider()
                                 if (!store.isDeviceBook) {
                                     BookdockMenuItem(
                                         text = stringResource(R.string.ai_scope_to_here),
-                                        leadingIcon = { Icon(Icons.Outlined.BookmarkBorder, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        leadingIcon = { Icon(Icons.Outlined.BookmarkBorder, contentDescription = null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
                                         selected = store.readingScope != "full_book",
                                         onClick = {
                                             moreMenuOpen = false
@@ -959,9 +971,10 @@ fun ReaderAiChatSheet(
                                             store.persistSettings(scope)
                                         },
                                     )
+                                    BookdockMenuDivider()
                                     BookdockMenuItem(
                                         text = stringResource(R.string.ai_scope_full_book),
-                                        leadingIcon = { Icon(Icons.Outlined.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        leadingIcon = { Icon(Icons.Outlined.MenuBook, contentDescription = null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
                                         selected = store.readingScope == "full_book",
                                         onClick = {
                                             moreMenuOpen = false
@@ -969,18 +982,18 @@ fun ReaderAiChatSheet(
                                             store.persistSettings(scope)
                                         },
                                     )
-                                    BookdockMenuDivider()
+                                    BookdockMenuGroupDivider()
                                 }
                                 BookdockMenuItem(
                                     text = stringResource(R.string.ai_settings_title),
-                                    leadingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    trailingIcon = { Icon(Icons.Outlined.Settings, contentDescription = null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
                                     onClick = { moreMenuOpen = false; showSettings = true },
                                 )
                                 store.activeConversation?.let { active ->
-                                    BookdockMenuDivider()
+                                    BookdockMenuGroupDivider()
                                     BookdockMenuItem(
                                         text = stringResource(R.string.ai_delete_current_conversation),
-                                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        trailingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = colors.destructive, modifier = Modifier.size(18.dp)) },
                                         destructive = true,
                                         onClick = {
                                             moreMenuOpen = false
@@ -1027,7 +1040,7 @@ fun ReaderAiChatSheet(
                             if (timeline.isEmpty() && store.errorMessage == null) {
                                 if (store.loadingInitialThreads || store.loadingConversationId != null) {
                                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = colors.inkSecondary)
+                                        BookdockSpinner(size = 22.dp, strokeWidth = 2.dp, color = colors.inkSecondary)
                                     }
                                 } else {
                                     Column(
@@ -1205,9 +1218,9 @@ fun ReaderAiChatSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 4.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(ContinuousRoundedCornerShape(14.dp))
                                     .background(colors.surface)
-                                    .border(0.5.dp, colors.cardBorder, RoundedCornerShape(14.dp))
+                                    .border(0.5.dp, colors.cardBorder, ContinuousRoundedCornerShape(14.dp))
                                     .heightIn(max = 180.dp)
                                     .verticalScroll(rememberScrollState()),
                             ) {
@@ -1294,7 +1307,7 @@ fun ReaderAiChatSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 10.dp)
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(ContinuousRoundedCornerShape(18.dp))
                                     .background(colors.surfaceMuted)
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                             ) {
@@ -1343,12 +1356,14 @@ fun ReaderAiChatSheet(
                                         enabled = chapters.isNotEmpty(),
                                         onClick = { showChapterPicker = true },
                                         tint = if (store.selectedChapterIndices.isEmpty()) colors.inkSecondary else colors.ink,
+                                        iconSize = 18.5.dp,
                                     )
                                     BookdockIconButton(
                                         icon = Icons.Outlined.Build,
                                         contentDescription = stringResource(R.string.ai_tools_title),
                                         onClick = { showToolsSheet = true },
                                         tint = if (enabledToolCount == 0) colors.inkSecondary else colors.ink,
+                                        iconSize = 18.dp,
                                     )
                                     Box(
                                         modifier = Modifier.weight(1f),
@@ -1360,7 +1375,7 @@ fun ReaderAiChatSheet(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
-                                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = colors.inkSecondary)
+                                                BookdockSpinner(size = 12.dp, strokeWidth = 1.5.dp, color = colors.inkSecondary)
                                                 Text(stringResource(R.string.ai_loading_models), fontSize = 12.sp, color = colors.inkSecondary, maxLines = 1)
                                             }
                                         } else {
@@ -1396,20 +1411,59 @@ fun ReaderAiChatSheet(
                                         }
                                     }
                                     Spacer(Modifier.width(4.dp))
+                                    val composerHaptics = LocalHapticFeedback.current
+                                    val actionInteraction = remember { MutableInteractionSource() }
+                                    val actionPressed by actionInteraction.collectIsPressedAsState()
+                                    val actionScale by animateFloatAsState(
+                                        targetValue = if (actionPressed) 0.90f else 1f,
+                                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 600f),
+                                        label = "aiSendStopScale",
+                                    )
                                     if (store.isSending) {
-                                        BookdockIconButton(
-                                            icon = Icons.Outlined.StopCircle,
-                                            contentDescription = stringResource(R.string.ai_stop),
-                                            tint = colors.ink,
-                                            onClick = ::cancelGeneration,
-                                        )
-                                    } else {
                                         Box(
                                             modifier = Modifier
                                                 .size(34.dp)
+                                                .graphicsLayer { scaleX = actionScale; scaleY = actionScale }
                                                 .clip(CircleShape)
-                                                .background(if (canSend && trimmedDraft.isNotEmpty()) colors.ink else colors.inkTertiary.copy(alpha = 0.3f))
-                                                .clickable(enabled = canSend && trimmedDraft.isNotEmpty(), onClick = ::submitDraft),
+                                                .background(colors.ink)
+                                                .clickable(
+                                                    interactionSource = actionInteraction,
+                                                    indication = null,
+                                                    onClick = {
+                                                        composerHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        cancelGeneration()
+                                                    },
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Stop,
+                                                contentDescription = stringResource(R.string.ai_stop),
+                                                tint = colors.surface,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    } else {
+                                        val sendEnabled = canSend && trimmedDraft.isNotEmpty()
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .graphicsLayer {
+                                                    val s = if (sendEnabled) actionScale else 1f
+                                                    scaleX = s
+                                                    scaleY = s
+                                                }
+                                                .clip(CircleShape)
+                                                .background(if (sendEnabled) colors.ink else colors.inkTertiary.copy(alpha = 0.3f))
+                                                .clickable(
+                                                    enabled = sendEnabled,
+                                                    interactionSource = actionInteraction,
+                                                    indication = null,
+                                                    onClick = {
+                                                        composerHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        submitDraft()
+                                                    },
+                                                ),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Icon(
@@ -1654,12 +1708,12 @@ fun ReaderAiChatSheet(
             onDismissRequest = { pendingRenameConversation = null },
             title = stringResource(R.string.ai_rename_conversation),
             body = {
-                OutlinedTextField(
+                BookdockDialogTextField(
                     value = renameDraft,
                     onValueChange = { renameDraft = it },
-                    label = { Text(stringResource(R.string.ai_conversation_title_hint)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = stringResource(R.string.ai_conversation_title_hint),
+                    autoFocus = true,
+                    modifier = Modifier.padding(horizontal = 0.dp),
                 )
             },
             actions = {
@@ -1800,7 +1854,7 @@ private fun AiStreamingBubble(text: String, toolStatus: String?, completing: Boo
         Column(
             modifier = Modifier
                 .widthIn(max = 340.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(ContinuousRoundedCornerShape(18.dp))
                 .background(colors.surface)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1808,7 +1862,7 @@ private fun AiStreamingBubble(text: String, toolStatus: String?, completing: Boo
             if (text.isEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!completing) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = colors.inkSecondary)
+                        BookdockSpinner(size = 14.dp, strokeWidth = 1.8.dp, color = colors.inkSecondary)
                     }
                     Text(toolStatus ?: stringResource(R.string.ai_thinking), fontSize = 14.sp, color = colors.inkSecondary)
                 }
@@ -1816,7 +1870,7 @@ private fun AiStreamingBubble(text: String, toolStatus: String?, completing: Boo
                 AiMarkdownView(content = text)
                 if (!completing) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp, color = colors.inkSecondary)
+                        BookdockSpinner(size = 12.dp, strokeWidth = 1.5.dp, color = colors.inkSecondary)
                         if (toolStatus != null) Text(toolStatus, fontSize = 12.sp, color = colors.inkSecondary)
                     }
                 }
@@ -1882,17 +1936,19 @@ private fun AiMessageRow(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(ContinuousRoundedCornerShape(16.dp))
                         .background(colors.surfaceMuted)
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalAlignment = Alignment.End,
                 ) {
-                    OutlinedTextField(
+                    BookdockTextField(
                         value = editDraft,
                         onValueChange = onEditDraftChange,
-                        placeholder = { Text(stringResource(R.string.ai_edit_question_hint)) },
+                        placeholder = stringResource(R.string.ai_edit_question_hint),
+                        singleLine = false,
                         maxLines = 6,
+                        bordered = false,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1920,7 +1976,7 @@ private fun AiMessageRow(
                 Box(
                     modifier = Modifier
                         .contextMenuAnchor(anchor)
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(ContinuousRoundedCornerShape(18.dp))
                         .background(colors.surfaceMuted)
                         .combinedClickable(
                             onClick = {},
@@ -1967,7 +2023,7 @@ private fun AiMessageRow(
                 Column(
                     modifier = Modifier
                         .contextMenuAnchor(anchor)
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(ContinuousRoundedCornerShape(18.dp))
                         .background(colors.surface)
                         .combinedClickable(
                             onClick = {},
@@ -2085,7 +2141,7 @@ private fun AiMessageRow(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(ContinuousRoundedCornerShape(10.dp))
                                 .background(colors.surfaceMuted)
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2220,7 +2276,7 @@ private fun QuoteChip(title: String, icon: ImageVector, onClick: () -> Unit) {
     val colors = BookdockTheme.colors
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(ContinuousRoundedCornerShape(8.dp))
             .background(colors.surfaceMuted)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp),

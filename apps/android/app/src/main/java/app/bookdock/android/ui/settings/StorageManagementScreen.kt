@@ -28,7 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
@@ -64,13 +64,14 @@ import app.bookdock.android.model.ServerBook
 import app.bookdock.android.ui.AppUiState
 import app.bookdock.android.ui.CachedServerStorageItem
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.bookdockFrostStyle
 import app.bookdock.android.ui.library.BookCoverView
+import app.bookdock.android.ui.components.consumeChromePointers
 import app.bookdock.android.ui.theme.BookdockTheme
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
@@ -153,7 +154,7 @@ fun StorageManagementScreen(
                 .padding(horizontal = 8.dp),
         ) {
             BookdockIconButton(
-                icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                 contentDescription = stringResource(R.string.action_back),
                 onClick = {
                     if (selecting) {
@@ -362,7 +363,8 @@ fun StorageManagementScreen(
                         .hazeEffect(
                             state = bottomBarHazeState,
                             style = bookdockFrostStyle(backgroundColor = colors.groupedCanvas),
-                        ),
+                        )
+                        .consumeChromePointers(),
                 ) {
                     HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
                     Row(
@@ -418,18 +420,15 @@ fun StorageManagementScreen(
             title = stringResource(R.string.storage_remove_cache_title),
             message = stringResource(R.string.storage_remove_cache_message),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.remove_offline_copy),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { pendingSingleServer = null },
+                trailingText = stringResource(R.string.remove_offline_copy),
+                onTrailingClick = {
                     pendingSingleServer = null
                     onClearServerCaches(listOf(singleServer.bookId))
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { pendingSingleServer = null },
+                trailingDestructive = true,
             )
         }
     }
@@ -441,18 +440,15 @@ fun StorageManagementScreen(
             title = stringResource(R.string.storage_trash_device_title),
             message = stringResource(R.string.storage_trash_device_single_message_fmt, singleDevice.title),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.storage_trash_device_action),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { pendingSingleDevice = null },
+                trailingText = stringResource(R.string.storage_trash_device_action),
+                onTrailingClick = {
                     pendingSingleDevice = null
                     onMoveDeviceBooksToTrash(listOf(singleDevice))
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { pendingSingleDevice = null },
+                trailingDestructive = true,
             )
         }
     }
@@ -490,21 +486,18 @@ fun StorageManagementScreen(
             title = title,
             message = message,
         ) {
-            BookdockDialogAction(
-                text = actionLabel,
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirmingBatch = false },
+                trailingText = actionLabel,
+                onTrailingClick = {
                     confirmingBatch = false
                     selecting = false
                     selection = emptySet()
                     if (selectedServerIds.isNotEmpty()) onClearServerCaches(selectedServerIds)
                     if (selectedDevices.isNotEmpty()) onMoveDeviceBooksToTrash(selectedDevices)
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { confirmingBatch = false },
+                trailingDestructive = true,
             )
         }
     }
@@ -526,10 +519,12 @@ private fun StorageEntryRow(
 ) {
     val colors = BookdockTheme.colors
     var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(coverItem, CoverTier.SMALL)) }
+    var coverLoadFinished by remember(coverIdentity) { mutableStateOf(coverBytes != null || !coverItem.hasConfirmedCover) }
     LaunchedEffect(coverIdentity) {
         if (coverBytes == null) {
             coverBytes = loadCover(coverItem, CoverTier.SMALL)
         }
+        coverLoadFinished = true
     }
 
     Row(
@@ -559,9 +554,11 @@ private fun StorageEntryRow(
             paletteSeed = coverItem.paletteSeed,
             customPaletteId = coverItem.customPaletteId,
             coverBytes = coverBytes,
+            coverIdentity = coverIdentity,
             displayMode = CoverDisplayMode.FULL_BOTTOM,
             compact = true,
             tier = CoverTier.SMALL,
+            showQuietPlaceholder = coverItem.hasConfirmedCover && !coverLoadFinished,
             modifier = Modifier.width(44.dp),
         )
         Column(

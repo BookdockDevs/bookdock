@@ -18,7 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,7 +45,7 @@ import app.bookdock.android.R
 import app.bookdock.android.data.device.ReaderReplacementRule
 import app.bookdock.android.model.ReaderChapter
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
@@ -152,7 +152,7 @@ internal fun ReaderBookReplacementsContent(
                 .padding(horizontal = 6.dp),
         ) {
             BookdockIconButton(
-                icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                 contentDescription = stringResource(R.string.action_back),
                 iconSize = 19.dp,
                 onClick = onBack,
@@ -481,16 +481,16 @@ internal fun ReaderBookReplacementsContent(
             title = stringResource(R.string.replacement_delete_title),
             message = target.name?.takeIf(String::isNotBlank) ?: target.pattern ?: target.originalText.orEmpty(),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { pendingDelete = null },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     pendingDelete = null
                     runMutation { onDeleteRule(target) }
                 },
+                trailingDestructive = true,
             )
-            BookdockMenuDivider()
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), onClick = { pendingDelete = null })
         }
     }
 

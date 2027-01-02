@@ -585,6 +585,24 @@ describe('BookDetailDialog read-status chip', () => {
     expect(navigateMock).toHaveBeenCalledWith({ to: '/books/$id', params: { id: book.id } })
   })
 
+  it('shows continue reading and <1% when early progress is below 1%', () => {
+    const now = Date.now()
+    bookDetail = { data: { ...book, progress: 0.3, lastReadAt: now } }
+    renderDialog()
+
+    expect(screen.getByRole('button', { name: '继续阅读' })).toBeInTheDocument()
+    expect(screen.getByText('<1%')).toBeInTheDocument()
+  })
+
+  it('shows continue reading and 0% when opened with lastReadAt but no forward progress', () => {
+    const now = Date.now()
+    bookDetail = { data: { ...book, progress: 0, lastReadAt: now } }
+    renderDialog()
+
+    expect(screen.getByRole('button', { name: '继续阅读' })).toBeInTheDocument()
+    expect(screen.getByText('0%')).toBeInTheDocument()
+  })
+
   it('does not expose shelf membership data as category state', () => {
     membershipUnavailable = true
     renderDialog()

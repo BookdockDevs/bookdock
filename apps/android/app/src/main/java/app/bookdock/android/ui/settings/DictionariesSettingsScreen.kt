@@ -79,7 +79,7 @@ import app.bookdock.android.model.DictionaryFailure
 import app.bookdock.android.model.DictionaryItem
 import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
@@ -332,21 +332,14 @@ fun DictionariesSettingsScreen(
                             color = colors.inkSecondary,
                         )
                     }
-                    if (items.size > 1 || isEditing || items.any { (it.isBundle || !isOffline) && canDelete(it) }) {
+                    val canEditList = items.size > 1 || items.any { (it.isBundle || !isOffline) && canDelete(it) }
+                    if (isEditing) {
                         ResourceOrderEditButton(
-                            isEditing = isEditing,
+                            isEditing = true,
                             enabled = !busy,
-                            onToggle = {
-                                if (isEditing) {
-                                    finishEditing()
-                                } else {
-                                    draftOrder = rawItems.map { it.id }
-                                    isEditing = true
-                                }
-                            },
+                            onToggle = { finishEditing() },
                         )
-                    }
-                    if (!isEditing) {
+                    } else {
                         Box {
                             BookdockIconButton(
                                 icon = Icons.Outlined.Add,
@@ -399,7 +392,7 @@ fun DictionariesSettingsScreen(
                                 }
                             }
                         }
-                        if (hasMoreMenuItems) {
+                        if (hasMoreMenuItems || canEditList) {
                             Box {
                                 BookdockIconButton(
                                     icon = Icons.Outlined.MoreHoriz,
@@ -411,6 +404,20 @@ fun DictionariesSettingsScreen(
                                     expanded = showMoreMenu,
                                     onDismissRequest = { showMoreMenu = false },
                                 ) {
+                                    if (canEditList) {
+                                        BookdockMenuItem(
+                                            text = stringResource(R.string.resource_edit),
+                                            leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                draftOrder = rawItems.map { it.id }
+                                                isEditing = true
+                                            },
+                                        )
+                                        if (hasMoreMenuItems) {
+                                            BookdockMenuDivider()
+                                        }
+                                    }
                                     if (exportableRules.isNotEmpty()) {
                                         BookdockMenuItem(
                                             text = stringResource(R.string.dict_export_rules),
@@ -878,18 +885,15 @@ fun DictionariesSettingsScreen(
             title = stringResource(R.string.dict_delete_title),
             message = target.name,
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { deleting = null },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     deleting = null
                     perform { store.remove(target) }
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { deleting = null },
+                trailingDestructive = true,
             )
         }
     }
@@ -900,17 +904,14 @@ fun DictionariesSettingsScreen(
             title = stringResource(R.string.dict_action_failed),
             message = message,
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_retry),
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { error = null },
+                trailingText = stringResource(R.string.action_retry),
+                onTrailingClick = {
                     error = null
                     perform { store.load() }
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { error = null },
             )
         }
     }

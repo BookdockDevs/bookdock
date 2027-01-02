@@ -393,17 +393,21 @@ final class RemoteReadingStore: ObservableObject {
             if let opening {
                 try recordOpeningProgress(opening.progress, content: content, status: detail.readStatus ?? .reading,
                                           previousVersion: local.snapshot?.progress?.updatedAt)
+                if let openingReplacements = opening.replacements {
+                    ReadingRules.cacheReplacements(openingReplacements, for: content, account: account)
+                }
             }
+            let initialReplacements = opening?.replacements ?? ReadingRules.cachedReplacements(for: content, server: server)
             if let download, download.book.revisionId == detail.revisionId,
                var publication = downloadedPublication(download, offline: false) {
-                publication.replacements = ReadingRules.cachedReplacements(for: content, server: server)
+                publication.replacements = initialReplacements
                 return publication
             }
             if download == nil, cached?.revision == content.revisionID, let cached,
                let manifest = server.cachedPublicationManifest(cached, content: content) {
                 return ReadingPublication(title: detail.title, author: detail.displayAuthor, content: content, readStatus: detail.readStatus, format: detail.format,
                     coverKey: detail.coverKey, manifest: manifest, cacheGeneration: generation,
-                    replacements: ReadingRules.cachedReplacements(for: content, server: server),
+                    replacements: initialReplacements,
                     ideaLibraryID: detail.ideaLibraryID ?? book.ideaLibraryID, ideaListingID: detail.ideaListingID ?? book.ideaListingID)
             }
             async let progress: Void = refreshLegacyProgressIfNeeded(opening, content: content, server: server, status: detail.readStatus ?? .reading)
@@ -421,7 +425,7 @@ final class RemoteReadingStore: ObservableObject {
                 do { try await progress }
                 catch where BookDockServer.isTransportFailure(error) {}
                 try require(server)
-                publication.replacements = ReadingRules.cachedReplacements(for: content, server: server)
+                publication.replacements = initialReplacements
                 var cachedBook = detail
                 if cachedBook.sharedLibraryId == nil { cachedBook.sharedLibraryId = book.sharedLibraryId }
                 if cachedBook.sharedVersionLinkId == nil { cachedBook.sharedVersionLinkId = book.sharedVersionLinkId }

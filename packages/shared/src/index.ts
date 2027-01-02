@@ -764,3 +764,4 @@ export type { AiChatJobRes, AiChatJobCreateReq, AiDeviceCredentialRes, AiLocalTu
 export { aiChatJobCreateSchema, aiChatJobListSchema, aiLocalTurnResponseSchema, aiLocalTurnSchema } from './schema'
 
 export { createAiPassageCitations } from './ai-citations'
+export { formatReadingProgress, hasStartedReading } from './reading-progress-display'

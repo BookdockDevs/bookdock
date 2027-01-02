@@ -32,7 +32,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Archive
@@ -93,6 +93,7 @@ import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuDivider
@@ -370,7 +371,7 @@ fun ThirdPartyServicesSettingsScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                     contentDescription = stringResource(R.string.action_back),
                     tint = colors.ink,
                     modifier = Modifier.size(22.dp),
@@ -998,17 +999,14 @@ fun ThirdPartyServicesSettingsScreen(
                 publishingSource = null
             },
             actions = {
-                BookdockDialogAction(
-                    text = stringResource(R.string.action_cancel),
-                    onClick = {
+                BookdockDialogActionRow(
+                    leadingText = stringResource(R.string.action_cancel),
+                    onLeadingClick = {
                         transferringService = null
                         publishingSource = null
                     },
-                )
-                BookdockDialogAction(
-                    text = stringResource(confirmRes),
-                    emphasized = true,
-                    onClick = {
+                    trailingText = stringResource(confirmRes),
+                    onTrailingClick = {
                         transferringService = null
                         publishingSource = null
                         scope.launch {
@@ -1029,6 +1027,7 @@ fun ThirdPartyServicesSettingsScreen(
                             }
                         }
                     },
+                    trailingEmphasized = true,
                 )
             },
         )
@@ -1143,14 +1142,11 @@ fun ThirdPartyServicesSettingsScreen(
             message = stringResource(R.string.third_party_remove_message, source.name),
             onDismissRequest = { deletingSource = null },
             actions = {
-                BookdockDialogAction(
-                    text = stringResource(R.string.action_cancel),
-                    onClick = { deletingSource = null },
-                )
-                BookdockDialogAction(
-                    text = removeLabel,
-                    destructive = true,
-                    onClick = {
+                BookdockDialogActionRow(
+                    leadingText = stringResource(R.string.action_cancel),
+                    onLeadingClick = { deletingSource = null },
+                    trailingText = removeLabel,
+                    onTrailingClick = {
                         deletingSource = null
                         val deviceOwned = isDeviceSource(source.sourceId)
                         scope.launch {
@@ -1169,6 +1165,7 @@ fun ThirdPartyServicesSettingsScreen(
                             }
                         }
                     },
+                    trailingDestructive = true,
                 )
             },
         )

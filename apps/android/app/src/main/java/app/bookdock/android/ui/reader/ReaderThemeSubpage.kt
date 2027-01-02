@@ -27,7 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
@@ -91,6 +91,7 @@ import app.bookdock.android.model.ResolvedReaderThemeState
 import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
@@ -475,18 +476,15 @@ internal fun ReaderThemeSubpage(
                 }
             },
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.resource_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { pendingDelete = null },
+                trailingText = stringResource(R.string.resource_delete),
+                onTrailingClick = {
                     pendingDelete = null
                     deleteCards(keys)
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { pendingDelete = null },
+                trailingDestructive = true,
             )
         }
     }
@@ -536,7 +534,7 @@ internal fun ReaderThemeSubpage(
                 .padding(horizontal = 6.dp),
         ) {
             BookdockIconButton(
-                icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                 contentDescription = stringResource(R.string.action_back),
                 iconSize = 19.dp,
                 onClick = {

@@ -31,11 +31,9 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Translate
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -637,11 +635,9 @@ fun ReaderTranslationSheet(
                                     )
                                 }
                                 if (instanceStatusFailed) {
-                                    OutlinedButton(
+                                    app.bookdock.android.ui.components.BookdockSecondaryButton(
                                         onClick = { loadGeneration += 1 },
-                                        shape = BookdockShapeTokens.control,
-                                        border = BorderStroke(0.5.dp, colors.cardBorder),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ink),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                     ) {
                                         Text(stringResource(R.string.trans_reload_sources), fontSize = 14.sp)
                                     }
@@ -662,15 +658,13 @@ fun ReaderTranslationSheet(
                                         textAlign = TextAlign.Center,
                                     )
                                 }
-                                OutlinedButton(
+                                app.bookdock.android.ui.components.BookdockSecondaryButton(
                                     onClick = {
                                         val ok = SystemTranslationLauncher.open(context, sourceText, systemTitle)
                                         systemUnavailable = !ok
                                     },
                                     enabled = sourceText.isNotEmpty(),
-                                    shape = BookdockShapeTokens.control,
-                                    border = BorderStroke(0.5.dp, colors.cardBorder),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ink),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Translate,
@@ -771,12 +765,10 @@ fun ReaderTranslationSheet(
                             }
                         }
                         else -> {
-                            OutlinedButton(
+                            app.bookdock.android.ui.components.BookdockSecondaryButton(
                                 onClick = { triggerTranslation() },
                                 enabled = selectedEngine != null,
-                                shape = BookdockShapeTokens.control,
-                                border = BorderStroke(0.5.dp, colors.cardBorder),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ink),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                             ) {
                                 Text(
                                     text = stringResource(R.string.trans_start),
@@ -965,21 +957,17 @@ private fun TranslationRecoveryButtons(
 ) {
     val colors = BookdockTheme.colors
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(
+        app.bookdock.android.ui.components.BookdockSecondaryButton(
             onClick = onRetry,
-            shape = BookdockShapeTokens.control,
-            border = BorderStroke(0.5.dp, colors.cardBorder),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ink),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 9.dp),
         ) {
             Text(stringResource(R.string.action_retry), fontSize = 13.5.sp)
         }
         if (isInstance) {
-            OutlinedButton(
+            app.bookdock.android.ui.components.BookdockSecondaryButton(
                 onClick = onReload,
                 enabled = !loadingEngines,
-                shape = BookdockShapeTokens.control,
-                border = BorderStroke(0.5.dp, colors.cardBorder),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ink),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 9.dp),
             ) {
                 Text(stringResource(R.string.trans_reload_sources), fontSize = 13.5.sp)
             }

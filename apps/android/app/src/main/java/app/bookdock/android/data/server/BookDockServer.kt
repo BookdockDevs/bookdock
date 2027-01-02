@@ -125,6 +125,7 @@ data class ReaderOpenResponse(
     val initialEntryMime: String?,
     val initialEntryMarkup: String?,
     val initialEntryBase64: String?,
+    val replacementsJson: String? = null,
 )
 
 data class PublicationEntryBytes(
@@ -1343,6 +1344,17 @@ class BookDockServer internal constructor(
             }
             if (!validDelivery) throw ServerException.InvalidResponse("opening_publication_mismatch")
             val useFile = mode == "manifest" && manifestObj?.optInt("formatVersion", 1) != 1
+            val replacementsArray = data.optJSONArray("replacements")
+            val replacementsJson = if (replacementsArray != null) {
+                for (index in 0 until replacementsArray.length()) {
+                    val rule = replacementsArray.optJSONObject(index)
+                        ?: throw ServerException.InvalidResponse("invalid_replacement_rule")
+                    if (rule.opt("id") !is String || rule.opt("matchType") !is String || rule.opt("enabled") !is Boolean) {
+                        throw ServerException.InvalidResponse("invalid_replacement_rule")
+                    }
+                }
+                replacementsArray.toString()
+            } else null
             ReaderOpenResponse(
                 book = book,
                 progress = progressObj?.let { parseProgress(it) },
@@ -1356,6 +1368,7 @@ class BookDockServer internal constructor(
                 },
                 initialEntryBase64 = initialEntry?.stringOrNull("dataBase64")
                     ?: initialEntry?.stringOrNull("base64"),
+                replacementsJson = replacementsJson,
             )
         } catch (e: ServerException.Api) {
             // Bare 404 (no structured error code) means older server without /reader/open.
@@ -1860,11 +1873,11 @@ class BookDockServer internal constructor(
         }
     }
 
-    suspend fun ideaSharing(bookId: String, revisionId: String): ReaderIdeaSharing {
+    suspend fun ideaSharing(bookId: String, revisionId: String? = null): ReaderIdeaSharing {
         val data = getReaderJson(apiUrl("ideas", "book", bookId, "composer")).optJSONObject("data")
             ?: throw ServerException.InvalidResponse()
-        val canShare = data.optBoolean("eligible") && data.optBoolean("sourceReadable") &&
-            data.optString("revisionId") == revisionId
+        val revisionMatches = revisionId.isNullOrBlank() || data.optString("revisionId") == revisionId
+        val canShare = data.optBoolean("eligible") && data.optBoolean("sourceReadable") && revisionMatches
         val default = ReaderVisibility.fromRaw(data.optString("defaultVisibility"))
         return ReaderIdeaSharing(canShare, if (canShare) default ?: ReaderVisibility.PRIVATE else ReaderVisibility.PRIVATE)
     }
@@ -2052,15 +2065,24 @@ class BookDockServer internal constructor(
         }
     }
 
-    suspend fun fetchCoverBytes(bookId: String, coverUrl: String?, tier: app.bookdock.android.model.CoverTier = app.bookdock.android.model.CoverTier.MEDIUM): ByteArray? {
+    suspend fun fetchCoverBytes(
+        bookId: String,
+        coverUrl: String?,
+        tier: app.bookdock.android.model.CoverTier = app.bookdock.android.model.CoverTier.MEDIUM,
+    ): ByteArray? {
         val url = if (!coverUrl.isNullOrBlank() && coverUrl.startsWith("/")) {
             baseUrl.resolve(coverUrl) ?: apiUrl("books", bookId, "cover")
         } else {
             apiUrl("books", bookId, "cover")
         }
+        val priority = if (tier == app.bookdock.android.model.CoverTier.LARGE) {
+            ReaderRequestScheduler.Priority.FOREGROUND
+        } else {
+            ReaderRequestScheduler.Priority.BACKGROUND
+        }
         return try {
             val target = url.newBuilder().setQueryParameter("size", tier.wire).build()
-            readerRequests.read(CoverRead(target), ReaderRequestScheduler.Priority.BACKGROUND) {
+            readerRequests.read(CoverRead(target), priority) {
                 executeReaderRaw(Request.Builder().url(target).get().build()) { response -> response.body?.bytes() }
             }
         } catch (error: ServerException.Api) {

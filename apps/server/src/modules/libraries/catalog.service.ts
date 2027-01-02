@@ -24,6 +24,7 @@ import { issueUndoReceipt, sameSnapshotValue } from '../../lib/undo'
 import { getStorage } from '../../storage'
 import { blobKey, coverThumbnailKey, coverVariantKeys, detectImageExtension, generateCoverThumbnail } from '../../lib/cover'
 import { sha256 } from '../../lib/hash'
+import { effectiveBookProgressSql } from '../progress/progress-display'
 import { assertLibraryBrowsable, deleteOrphanedBookVersions, getLibraryTrashSettings, getOwnsSourceVersionIds, getMaintainableVersionLinkIds as getMaintainableLinkIds, isLibraryManager, isLibraryTrashEnabled, requireLibraryManager, requireLibraryOwner, assertCanContribute, resolveContributorRelation } from './library-access'
 import {
   isWorkEffectivelyHidden,
@@ -833,7 +834,7 @@ export async function listLibraryVersionEntries(
     hidden: sql<boolean>`${libraryBooks.hidden}`,
     pinnedAt: libraryBookVersions.pinnedAt,
     readStatus: joinReadingState ? sql<string>`coalesce(${bookStates.readStatus}, 'reading')` : sql<null>`null`,
-    progress: joinReadingState ? sql<number>`coalesce(${bookStates.percent}, 0)` : sql<null>`null`,
+    progress: joinReadingState ? effectiveBookProgressSql() : sql<null>`null`,
     lastReadAt: joinReadingState ? bookStates.lastReadAt : sql<null>`null`,
     createdAt: libraryBooks.createdAt,
     updatedAt: libraryBooks.updatedAt,
@@ -864,7 +865,7 @@ export async function listLibraryVersionEntries(
     createdAt: libraryBooks.createdAt,
     updatedAt: options.globalSort ? sql`max(${libraryBooks.updatedAt}, ${contentRevisions.createdAt})` : libraryBooks.updatedAt,
     // The global merge treats shared progress as zero, so all shared rows tie by ID.
-    progress: shared ? (options.globalSort ? sql<number>`cast(0 as integer)` : undefined) : sql<number>`coalesce(${bookStates.percent}, 0)`,
+    progress: shared ? (options.globalSort ? sql<number>`cast(0 as integer)` : undefined) : effectiveBookProgressSql(),
     lastReadAt: shared ? undefined : bookStates.lastReadAt,
   })
   const rows = baseQuery()

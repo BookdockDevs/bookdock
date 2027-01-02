@@ -307,4 +307,119 @@ class ReadingRulesStoreTest {
         val ids = (0 until effective.length()).map { effective.getJSONObject(it).getString("id") }
         assertEquals(listOf("srv-1", "loc-book"), ids)
     }
+
+    @Test
+    fun serverBookFallsBackToAccountGlobalReplacementCatalogWhenPerBookCacheMissing() {
+        val dir = kotlin.io.path.createTempDirectory("rep-store-test").toFile()
+        try {
+            val account = ServerAccount("https://example.com", "user-1")
+            val catalogCache = RuleCatalogCache(dir, dir)
+            catalogCache.switchAccount(account)
+            val replacementStore = ReadingReplacementStore(dir)
+            val globalRule = org.json.JSONObject()
+                .put("id", "global-title-1")
+                .put("matchType", "pattern")
+                .put("pattern", "第(\\d+)章")
+                .put("replacement", "Chapter $1")
+                .put("isRegex", true)
+                .put("applyTo", "title")
+                .put("enabled", true)
+            catalogCache.save(RuleResource.REPLACEMENTS, account) { file ->
+                file.writeText(org.json.JSONArray().put(globalRule).toString())
+            }
+
+            val content = app.bookdock.android.model.ReadingContent.Server(
+                account = account,
+                bookId = "new-book-1",
+                versionId = "ver-1",
+                revisionId = "rev-1",
+                kind = "personal",
+                format = "epub",
+            )
+            val resolved = org.json.JSONArray(
+                replacementStore.cachedEffectiveRules(
+                    content,
+                    account,
+                    loadGlobalCatalog = { acc ->
+                        val file = catalogCache.file(RuleResource.REPLACEMENTS, acc)
+                        if (file.isFile) org.json.JSONArray(file.readText()) else null
+                    },
+                ),
+            )
+            assertEquals(1, resolved.length())
+            assertEquals("global-title-1", resolved.getJSONObject(0).getString("id"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun openingReplacementRulesNotifiesLateRefreshOnlyAfterFreezeWhenChanged() = kotlinx.coroutines.runBlocking {
+        val lateUpdates = mutableListOf<String>()
+        val opening = OpeningReplacementRules(onLateRefresh = { lateUpdates.add(it) })
+        opening.publishCached("""[{"id":"r1"}]""")
+        assertEquals("""[{"id":"r1"}]""", opening.freeze())
+
+        // Identical refresh does not notify.
+        opening.publishRefresh("""[{"id":"r1"}]""")
+        assertEquals(emptyList<String>(), lateUpdates)
+
+        // Changed refresh after freeze notifies once with the new snapshot.
+        opening.publishRefresh("""[{"id":"r1"},{"id":"r2"}]""")
+        assertEquals(listOf("""[{"id":"r1"},{"id":"r2"}]"""), lateUpdates)
+
+        // Refresh arriving before freeze is returned directly by freeze() without late callback.
+        val earlyLateUpdates = mutableListOf<String>()
+        val earlyOpening = OpeningReplacementRules(onLateRefresh = { earlyLateUpdates.add(it) })
+        earlyOpening.publishCached("""[]""")
+        earlyOpening.publishRefresh("""[{"id":"r2"}]""")
+        assertEquals("""[{"id":"r2"}]""", earlyOpening.freeze())
+        assertEquals(emptyList<String>(), earlyLateUpdates)
+    }
+
+    @Test
+    fun serverBookOpenUsesPrefetchedReaderOpenReplacementsAndWritesPerBookCache() = kotlinx.coroutines.runBlocking {
+        val dir = kotlin.io.path.createTempDirectory("rep-prefetch-test").toFile()
+        try {
+            val account = ServerAccount("https://example.com", "user-1")
+            val replacementStore = ReadingReplacementStore(dir)
+            val content = app.bookdock.android.model.ReadingContent.Server(
+                account = account,
+                bookId = "book-open-1",
+                versionId = "ver-1",
+                revisionId = "rev-1",
+                kind = "personal",
+                format = "epub",
+            )
+            val prefetched = org.json.JSONArray().put(
+                org.json.JSONObject()
+                    .put("id", "srv-open-rule")
+                    .put("matchType", "pattern")
+                    .put("pattern", "old")
+                    .put("replacement", "new")
+                    .put("applyTo", "title")
+                    .put("enabled", true)
+                    .put("effectiveEnabled", true),
+            ).toString()
+
+            val opening = OpeningReplacementRules()
+            replacementStore.open(
+                content = content,
+                server = null,
+                account = account,
+                offline = false,
+                opening = opening,
+                prefetchedRulesJson = prefetched,
+            )
+            val frozen = org.json.JSONArray(opening.freeze())
+            assertEquals(1, frozen.length())
+            assertEquals("srv-open-rule", frozen.getJSONObject(0).getString("id"))
+
+            val fromDisk = org.json.JSONArray(replacementStore.cachedEffectiveRules(content, account))
+            assertEquals(1, fromDisk.length())
+            assertEquals("srv-open-rule", fromDisk.getJSONObject(0).getString("id"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

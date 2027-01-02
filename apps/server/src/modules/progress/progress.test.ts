@@ -20,6 +20,7 @@ import { errorHandler } from '../../middleware/error'
 import { deleteProgressFile, mergeProgressInterval, readProgressFile, writeProgressFile } from '../../lib/progress-file'
 import { importProgressFiles, isProgressMigrationCompleted, PROGRESS_MIGRATION_BATCH } from './progress-migration'
 import { getProgress, upsertProgress } from './progress.service'
+import { getBook, listBooks, updateBook } from '../books/books.service'
 import progressRoutes from './progress.routes'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -413,6 +414,17 @@ describe('progress service', () => {
     expect(loaded!.readFraction).toBeCloseTo(0.1)
   })
 
+  it.each([[0, 0.003], [100, 0.996]])('clears stale precision on a percent-only write of %i', async (percent, fraction) => {
+    await upsertProgress(ownerId, bookId, { percent, fraction })
+    expect((await getBook(ownerId, bookId)).progress).toBeCloseTo(fraction * 100)
+
+    await upsertProgress(ownerId, bookId, { percent })
+    expect((await getProgress(ownerId, bookId))?.fraction).toBeNull()
+    expect((await getBook(ownerId, bookId)).progress).toBe(percent)
+    const listed = await listBooks(ownerId, 1, 20)
+    expect(listed.data.find((book) => book.id === bookId)?.progress).toBe(percent)
+  })
+
   it('does not infer read coverage from a saved position', async () => {
     await upsertProgress(ownerId, bookId, { percent: 30 })
     const loaded = await getProgress(ownerId, bookId)
@@ -482,6 +494,20 @@ describe('progress service', () => {
     }).from(schema.bookStates).where(eq(schema.bookStates.bookVersionId, bookId)).get()!
     expect(state.percent).toBe(25)
     expect(state.readFraction).toBeCloseTo(0.1)
+  })
+
+  it('preserves sub-1% progress in getBook and listBooks and clears it on manual reset', async () => {
+    await upsertProgress(ownerId, bookId, { percent: 0, fraction: 0.003 })
+
+    const detail = await getBook(ownerId, bookId)
+    expect(detail.progress).toBeCloseTo(0.3, 4)
+
+    const listed = await listBooks(ownerId, 1, 20)
+    expect(listed.data.find((b) => b.id === bookId)?.progress).toBeCloseTo(0.3, 4)
+
+    await updateBook(ownerId, bookId, { progress: 0 })
+    const reset = await getBook(ownerId, bookId)
+    expect(reset.progress).toBe(0)
   })
 
   it.each(['legacy', 'manual'] as const)('preserves imported file coverage as a baseline only before canonical %s facts', async (source) => {

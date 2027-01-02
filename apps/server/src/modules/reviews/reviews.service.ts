@@ -29,6 +29,7 @@ import { getBook, assertReadableBook } from '../books/books.service'
 import { resolveSharedVersionRead } from '../libraries/library-access'
 import { getProfileSettings } from '../settings/settings.service'
 import { getSummary } from '../reading-records/reading-records.service'
+import { effectiveBookProgressSql } from '../progress/progress-display'
 import { excludedReadingBookVersionIds } from '../reading-records/reading-visibility'
 import {
   assertSourceWorkReadable,
@@ -764,7 +765,7 @@ async function profileCurrentlyReading(viewerId: string, readerId: string): Prom
   const hiddenIds = excludedReadingBookVersionIds(db, readerId)
   const rows = db.select({
     bookVersionId: bookStates.bookVersionId,
-    progress: bookStates.percent,
+    progress: effectiveBookProgressSql(),
     lastReadAt: bookStates.lastReadAt,
     updatedAt: bookStates.updatedAt,
   }).from(bookStates)

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -26,7 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -56,7 +57,7 @@ import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.model.ProfilePreferences
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuDivider
@@ -203,7 +204,7 @@ fun AccountProfileScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                         contentDescription = stringResource(R.string.action_back),
                         tint = colors.ink,
                         modifier = Modifier.size(22.dp),
@@ -508,15 +509,12 @@ fun AccountProfileScreen(
             onDismissRequest = { confirmingDiscard = false },
             title = stringResource(R.string.profile_discard_title),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.profile_discard_confirm),
-                destructive = true,
-                onClick = { confirmingDiscard = false; onBack() },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.profile_discard_cancel),
-                onClick = { confirmingDiscard = false },
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.profile_discard_cancel),
+                onLeadingClick = { confirmingDiscard = false },
+                trailingText = stringResource(R.string.profile_discard_confirm),
+                onTrailingClick = { confirmingDiscard = false; onBack() },
+                trailingDestructive = true,
             )
         }
     }
@@ -534,17 +532,30 @@ fun AccountProfileScreen(
             onDismissRequest = { if (!savingPw) showChangePassword = false },
             containerColor = colors.groupedCanvas,
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .padding(bottom = 24.dp),
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = stringResource(R.string.action_cancel),
-                        fontSize = 15.sp,
-                        color = colors.ink,
-                        modifier = Modifier.clickable(enabled = !savingPw) { showChangePassword = false },
-                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = !savingPw, role = Role.Button) { showChangePassword = false }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_cancel),
+                            fontSize = 15.sp,
+                            color = colors.ink,
+                        )
+                    }
                     Text(
                         text = stringResource(R.string.profile_change_password),
                         fontSize = 16.sp,
@@ -553,25 +564,33 @@ fun AccountProfileScreen(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f),
                     )
-                    Text(
-                        text = stringResource(R.string.action_save),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (canSubmitPw) Color(0xFF0A84FF) else colors.inkTertiary,
-                        modifier = Modifier.clickable(enabled = canSubmitPw) {
-                            savingPw = true
-                            pwError = null
-                            scope.launch {
-                                val res = onChangePassword(oldPw, newPw)
-                                savingPw = false
-                                res.onSuccess {
-                                    showChangePassword = false
-                                    onShowToast(passwordChangedMsg)
-                                    onPasswordChanged()
-                                }.onFailure { pwError = it.message }
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = canSubmitPw, role = Role.Button) {
+                                savingPw = true
+                                pwError = null
+                                scope.launch {
+                                    val res = onChangePassword(oldPw, newPw)
+                                    savingPw = false
+                                    res.onSuccess {
+                                        showChangePassword = false
+                                        onShowToast(passwordChangedMsg)
+                                        onPasswordChanged()
+                                    }.onFailure { pwError = it.message }
+                                }
                             }
-                        },
-                    )
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_save),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (canSubmitPw) Color(0xFF0A84FF) else colors.inkTertiary,
+                        )
+                    }
                 }
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),

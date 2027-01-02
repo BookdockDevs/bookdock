@@ -525,22 +525,25 @@ fun LibraryDiscoverySheet(
             onDismissRequest = { passwordTarget = null },
             title = stringResource(R.string.discovery_password_title_fmt, pwTarget.name),
             message = passwordError,
+            body = {
+                BookdockDialogTextField(
+                    value = passwordInput,
+                    onValueChange = {
+                        passwordInput = it
+                        passwordError = null
+                    },
+                    isPassword = true,
+                    placeholder = stringResource(R.string.discovery_password_placeholder),
+                    modifier = Modifier.padding(horizontal = 0.dp),
+                )
+            },
         ) {
-            BookdockDialogTextField(
-                value = passwordInput,
-                onValueChange = {
-                    passwordInput = it
-                    passwordError = null
-                },
-                isPassword = true,
-                placeholder = stringResource(R.string.discovery_password_placeholder),
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.discovery_join),
-                emphasized = true,
-                enabled = passwordInput.isNotEmpty() && joiningId == null,
-                onClick = {
+            app.bookdock.android.ui.components.BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { passwordTarget = null },
+                trailingText = stringResource(R.string.discovery_join),
+                trailingEnabled = passwordInput.isNotEmpty() && joiningId == null,
+                onTrailingClick = {
                     joiningId = pwTarget.id
                     scope.launch {
                         onJoinLibrary(pwTarget, passwordInput)
@@ -552,11 +555,6 @@ fun LibraryDiscoverySheet(
                         joiningId = null
                     }
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { passwordTarget = null },
             )
         }
     }

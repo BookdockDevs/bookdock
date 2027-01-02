@@ -18,8 +18,6 @@ import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -36,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.ui.components.BookdockPrimaryButton
 import app.bookdock.android.ui.components.BookdockSecondaryButton
+import app.bookdock.android.ui.components.BookdockSlider
 import app.bookdock.android.ui.theme.BookdockTheme
 
 /**
@@ -101,15 +100,10 @@ internal fun ReaderStepperSliderRow(
                 )
             }
 
-            Slider(
+            BookdockSlider(
                 value = value,
                 onValueChange = onValueChange,
                 valueRange = valueRange,
-                colors = SliderDefaults.colors(
-                    thumbColor = colors.ink,
-                    activeTrackColor = colors.ink,
-                    inactiveTrackColor = colors.ink.copy(alpha = 0.16f),
-                ),
                 modifier = Modifier.weight(1f),
             )
 

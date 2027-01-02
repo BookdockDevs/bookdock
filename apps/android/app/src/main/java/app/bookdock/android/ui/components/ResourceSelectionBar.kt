@@ -275,18 +275,15 @@ fun <ID> ResourceSelectionBar(
             title = stringResource(R.string.resource_delete_selected_title_fmt, removable.size),
             message = message,
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.resource_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirmingDelete = false },
+                trailingText = stringResource(R.string.resource_delete),
+                onTrailingClick = {
                     confirmingDelete = false
                     onDelete(removable)
                 },
-            )
-            BookdockInsetDivider(startIndent = 0.dp)
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { confirmingDelete = false },
+                trailingDestructive = true,
             )
         }
     }

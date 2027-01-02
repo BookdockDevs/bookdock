@@ -16,8 +16,7 @@ struct BookGridCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var progressText: String? {
-        guard let percent = book.progressPercent else { return nil }
-        return "\(percent)%"
+        book.progressDisplayText
     }
 
     private var isHighlighted: Bool {
@@ -240,13 +239,12 @@ struct BookListRow: View {
     }
 
     private var progressValue: Double? {
-        guard let progress = book.progress, progress.isFinite, progress >= 0.5 else { return nil }
+        guard let progress = book.progress, progress.isFinite, progress > 0 else { return nil }
         return min(100, progress)
     }
 
     private var progressText: String? {
-        guard let percent = book.progressPercent else { return nil }
-        return "\(percent)%"
+        book.progressDisplayText
     }
 
     private var palette: MorandiPalette {

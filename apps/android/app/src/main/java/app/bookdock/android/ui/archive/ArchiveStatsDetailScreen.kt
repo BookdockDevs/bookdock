@@ -79,7 +79,7 @@ import app.bookdock.android.model.summaryCardComparison
 import app.bookdock.android.model.summaryCardContent
 import app.bookdock.android.ui.AppUiState
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockLoadFailure
 import app.bookdock.android.ui.components.BookdockMenuDivider
@@ -776,19 +776,16 @@ fun ArchiveStatsDetailScreen(
             },
             actions = {
                 BookdockMenuDivider()
-                BookdockDialogAction(
-                    text = stringResource(R.string.archive_confirm_period),
-                    emphasized = true,
-                    onClick = {
+                BookdockDialogActionRow(
+                    leadingText = stringResource(R.string.action_cancel),
+                    onLeadingClick = { showMonthJumpDialog = false },
+                    trailingText = stringResource(R.string.archive_confirm_period),
+                    onTrailingClick = {
                         val diff = (jumpYear - today.year) * 12 + (effectiveMonth - today.monthValue)
                         onSelectPeriodOffset(diff.coerceAtMost(0))
                         showMonthJumpDialog = false
                     },
-                )
-                BookdockMenuDivider()
-                BookdockDialogAction(
-                    text = stringResource(R.string.action_cancel),
-                    onClick = { showMonthJumpDialog = false },
+                    trailingEmphasized = true,
                 )
             },
         )

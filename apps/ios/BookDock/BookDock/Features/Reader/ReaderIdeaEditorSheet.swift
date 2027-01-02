@@ -198,9 +198,48 @@ struct ReaderIdeaComposerSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            HStack {
+                Button(bookDockText("取消")) {
+                    onCancel()
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .disabled(processingImages)
+
+                Spacer()
+
+                Text(isNote ? bookDockText("想法") : bookDockText("编辑书签"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+
+                Spacer()
+
+                Button(bookDockText("保存")) {
+                    do {
+                        try onSave(
+                            text,
+                            isNote ? images : nil,
+                            (isNote && isRemote && visibilityEligible) ? visibility : nil
+                        )
+                        didSave = true
+                        newlyStaged.removeAll()
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(!canSave || processingImages ? Color.secondary.opacity(0.45) : Color.blue)
+                .disabled(!canSave || processingImages)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 16)
+            .padding(.bottom, 10)
+
+            Divider()
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField(bookDockText("写下你的想法…"), text: $text, axis: .vertical)
+                    TextField(isNote ? bookDockText("写下你的想法…") : bookDockText("输入书签名称"), text: $text, axis: .vertical)
                         .font(.body)
                         .lineSpacing(4)
                         .lineLimit(3...12)
@@ -224,7 +263,7 @@ struct ReaderIdeaComposerSheet: View {
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, 22)
+                .padding(.top, 14)
                 .padding(.bottom, 12)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .contentShape(Rectangle())
@@ -254,13 +293,14 @@ struct ReaderIdeaComposerSheet: View {
                 .padding(.vertical, 6)
             }
 
-            Divider()
-
-            toolbarRow
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+            if isNote {
+                Divider()
+                toolbarRow
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+            }
         }
-        .presentationDetents(images.isEmpty ? [.height(216), .medium] : [.height(296), .medium])
+        .presentationDetents([.height(312), .medium])
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(24)
         .interactiveDismissDisabled(processingImages)
@@ -387,25 +427,6 @@ struct ReaderIdeaComposerSheet: View {
             }
 
             Spacer(minLength: 4)
-
-            Button(bookDockText("保存")) {
-                do {
-                    try onSave(
-                        text,
-                        isNote ? images : nil,
-                        (isNote && isRemote && visibilityEligible) ? visibility : nil
-                    )
-                    didSave = true
-                    newlyStaged.removeAll()
-                } catch {
-                    errorMessage = error.localizedDescription
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .controlSize(.small)
-            .tint(.blue)
-            .disabled(!canSave || processingImages)
         }
     }
 

@@ -268,12 +268,12 @@ struct UploadDetailBanner: View {
 
         UploadInlineStatus(progress: .init(phase: .uploading(sent: 4_200_000, total: 10_000_000)))
 
-        RoundedRectangle(cornerRadius: 6)
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
             .fill(Color.secondary.opacity(0.2))
             .frame(width: 108, height: 152)
             .overlay {
                 UploadCoverOverlay(progress: .init(phase: .uploading(sent: 6_800_000, total: 10_000_000)))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
     }
     .padding(.vertical)

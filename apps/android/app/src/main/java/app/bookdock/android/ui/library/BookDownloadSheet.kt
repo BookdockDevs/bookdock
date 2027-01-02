@@ -1,5 +1,6 @@
 package app.bookdock.android.ui.library
 
+import android.content.ClipData
 import android.content.Intent
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
@@ -169,12 +170,16 @@ fun BookDownloadSheet(
         }
     }
 
-    fun sharePrepared(file: File) {
+    fun sharePrepared(file: File, displayName: String) {
         sharedViaSystem = true
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.note-exports", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
+            // Use a generic file MIME type so IM, transfer, and cloud-drive apps
+            // appear in the Sharesheet instead of being filtered out by application/epub+zip.
+            type = "application/octet-stream"
             putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, displayName)
+            clipData = ClipData.newRawUri(displayName, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, null))
@@ -194,7 +199,7 @@ fun BookDownloadSheet(
         val existing = preparedFile
         if (existing != null && existing.first.isFile) {
             if (thenShare) {
-                sharePrepared(existing.first)
+                sharePrepared(existing.first, existing.second)
             } else {
                 pendingSaveFile = existing.first
                 saveDocumentLauncher.launch(existing.second)
@@ -215,7 +220,7 @@ fun BookDownloadSheet(
                         if (activeJob === jobRef) {
                             preparedFile = result
                             if (thenShare) {
-                                sharePrepared(result.first)
+                                sharePrepared(result.first, result.second)
                             } else {
                                 pendingSaveFile = result.first
                                 saveDocumentLauncher.launch(result.second)

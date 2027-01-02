@@ -58,7 +58,7 @@ import app.bookdock.android.R
 import app.bookdock.android.model.ServerCategory
 import app.bookdock.android.model.ServerTag
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockDialogTextField
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockMenuDivider
@@ -662,19 +662,16 @@ internal fun DirectoryValueEditorDialog(
             }
         }
         BookdockMenuDivider()
-        BookdockDialogAction(
-            text = stringResource(if (indicatesSave) R.string.action_save else R.string.directory_select),
-            enabled = canConfirm,
-            emphasized = true,
-            onClick = {
-                val valid = validateCategoryName(name) ?: return@BookdockDialogAction
+        BookdockDialogActionRow(
+            leadingText = stringResource(R.string.action_cancel),
+            onLeadingClick = onDismiss,
+            trailingText = stringResource(if (indicatesSave) R.string.action_save else R.string.directory_select),
+            onTrailingClick = {
+                val valid = validateCategoryName(name) ?: return@BookdockDialogActionRow
                 onConfirm(valid, parent)
             },
-        )
-        BookdockMenuDivider()
-        BookdockDialogAction(
-            text = stringResource(R.string.action_cancel),
-            onClick = onDismiss,
+            trailingEmphasized = true,
+            trailingEnabled = canConfirm,
         )
     }
 }

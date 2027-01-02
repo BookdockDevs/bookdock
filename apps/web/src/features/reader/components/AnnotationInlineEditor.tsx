@@ -1,17 +1,27 @@
-import { useLocalReader } from '@/features/reading-data/reader-source-context'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { AnnotationUpdateReq, ContentFile } from '@bookdock/shared'
 import { IDEA_IMAGE_MAX_COUNT } from '@bookdock/shared'
 
 import { ImageIcon } from '@/features/content-files/components/ContentUpload'
 import IdeaImageEditor, { type IdeaImageEditorHandle } from '@/features/content-files/components/IdeaImageEditor'
+import { useLocalReader } from '@/features/reading-data/reader-source-context'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 
 import { markEscConsumed } from '../lib/esc-consumed'
 import type { AnnotationTextTheme } from './annotation-render'
 import IdeaVisibilityControl from './IdeaVisibilityControl'
+
+const MODAL_SELECTOR = '[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'
+
+function hasForeignModal(root: HTMLElement | null): boolean {
+  if (!root) return false
+  for (const modal of document.querySelectorAll(MODAL_SELECTOR)) {
+    if (!modal.contains(root)) return true
+  }
+  return false
+}
 
 function autoGrow(el: HTMLTextAreaElement): void {
   el.style.height = 'auto'
@@ -34,6 +44,9 @@ export default function AnnotationInlineEditor({
   initialVisibility = 'private',
   bookVersionId, targetId, initialImages,
   theme = 'reader',
+  closeOnOutsideClick = true,
+  minRows,
+  className,
 }: {
   initial: string
   placeholder: string
@@ -49,6 +62,9 @@ export default function AnnotationInlineEditor({
   sourceReadable?: boolean
   initialVisibility?: 'private' | 'shared'
   theme?: AnnotationTextTheme
+  closeOnOutsideClick?: boolean
+  minRows?: number
+  className?: string
 }) {
   const local = useLocalReader()
   const imagesEnabled = Boolean(local || bookVersionId)
@@ -61,25 +77,33 @@ export default function AnnotationInlineEditor({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const imageEditorRef = useRef<IdeaImageEditorHandle>(null)
   const [imageCount, setImageCount] = useState(initialImages?.length ?? 0)
+  const effectiveMinRows = minRows ?? (allowEmpty ? 1 : 3)
+
+  useLayoutEffect(() => {
+    if (textareaRef.current) autoGrow(textareaRef.current)
+  }, [draft])
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
+        if (hasForeignModal(rootRef.current)) return
         markEscConsumed()
         if (!saving) onCancel()
       }
     }
     function onPointerDown(e: globalThis.MouseEvent) {
-      if (!saving && rootRef.current && !rootRef.current.contains(e.target as Node)) onCancel()
+      if (!closeOnOutsideClick || saving) return
+      if (hasForeignModal(rootRef.current)) return
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) onCancel()
     }
     window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('mousedown', onPointerDown)
+    if (closeOnOutsideClick) window.addEventListener('mousedown', onPointerDown)
     textareaRef.current?.focus()
     return () => {
       window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('mousedown', onPointerDown)
+      if (closeOnOutsideClick) window.removeEventListener('mousedown', onPointerDown)
     }
-  }, [onCancel, saving])
+  }, [closeOnOutsideClick, onCancel, saving])
 
   function submit() {
     if (saving || uploading) return
@@ -90,25 +114,38 @@ export default function AnnotationInlineEditor({
     else onCancel()
   }
 
-  const isChanged = draft.trim() !== initial.trim() || visibility !== initialVisibility
+  const initialImageKey = (initialImages ?? []).map((img) => img.id).join('|')
+  const currentImageKey = files?.imageIds ? files.imageIds.join('|') : initialImageKey
+  const imagesChanged = currentImageKey !== initialImageKey
+  const isChanged = draft.trim() !== initial.trim() || visibility !== initialVisibility || imagesChanged
   const canSave = allowEmpty ? isChanged || (files?.imageIds?.length ?? 0) > 0 : Boolean(draft.trim()) || (files?.imageIds?.length ?? 0) > 0
 
   return (
-    <div ref={rootRef} className="p-3" onContextMenu={(e) => e.stopPropagation()}>
+    <div ref={rootRef} className={cn('p-3', className)} onContextMenu={(e) => e.stopPropagation()}>
       <textarea
         ref={textareaRef}
-        rows={1}
+        rows={effectiveMinRows}
         value={draft}
         disabled={saving}
         onChange={(e) => {
           setDraft(e.target.value)
           autoGrow(e.target)
         }}
+        onPaste={(e) => {
+          if (!imagesEnabled) return
+          const pasted = Array.from(e.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'))
+          if (pasted.length > 0) {
+            e.preventDefault()
+            e.stopPropagation()
+            imageEditorRef.current?.addFiles(pasted)
+          }
+        }}
         onKeyDown={(e) => {
           if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
             e.preventDefault()
             submit()
           } else if (e.key === 'Escape') {
+            if (hasForeignModal(rootRef.current)) return
             e.stopPropagation()
             if (!saving) onCancel()
           }

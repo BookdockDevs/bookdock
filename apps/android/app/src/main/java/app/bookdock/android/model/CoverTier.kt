@@ -13,6 +13,22 @@ enum class CoverTier(val wire: String, val widthPx: Int, val decodeMaxPixels: In
     /** Original upload, used only for exports/downloads. */
     ORIGINAL("original", 0, 0);
 
+    /** Strictly larger tiers that satisfy this tier without another network fetch. */
+    val higherTiers: List<CoverTier>
+        get() = when (this) {
+            SMALL -> listOf(LARGE, MEDIUM)
+            MEDIUM -> listOf(LARGE)
+            LARGE, ORIGINAL -> emptyList()
+        }
+
+    /** Strictly smaller tiers (highest resolution first) usable as a visual bridge while loading. */
+    val lowerTiers: List<CoverTier>
+        get() = when (this) {
+            LARGE -> listOf(MEDIUM, SMALL)
+            MEDIUM -> listOf(SMALL)
+            SMALL, ORIGINAL -> emptyList()
+        }
+
     /**
      * Older servers ignore unknown `size` tiers and answer with the medium
      * derivative. Refuse to persist those bytes under a larger tier's disk key,

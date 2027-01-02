@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import type { AnnotationRes, AnnotationUpdateReq } from '@bookdock/shared'
+import { IDEA_IMAGE_MAX_COUNT, type AnnotationRes, type AnnotationUpdateReq } from '@bookdock/shared'
 
 import Avatar from '@/components/ui/Avatar'
+import { ImageIcon } from '@/features/content-files/components/ContentUpload'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useDialogLayout } from '@/components/ui/dialog-layout-context'
 import { avatarUrl } from '@/lib/avatar'
@@ -205,6 +206,8 @@ export function IdeaOverlay({
     if (expandedIdeaId && !entries.some((e) => e.annotation.id === expandedIdeaId)) setExpandedIdeaId(null)
   }, [detailId, expandedIdeaId, entries])
 
+  const [sidebarComposerKey, setSidebarComposerKey] = useState(0)
+  const [sidebarImageCount, setSidebarImageCount] = useState(0)
   async function handleSidebarSubmit() {
     const hasImages = (sidebarFiles?.imageIds?.length ?? 0) > 0
     if ((!sidebarDraft.trim() && !hasImages) || isSidebarSubmitting || sidebarUploading) return
@@ -214,6 +217,8 @@ export function IdeaOverlay({
         await onSaveIdea(sidebarDraft.trim(), sidebarVisibility, sidebarFiles)
         setSidebarDraft('')
         setSidebarFiles(undefined)
+        setSidebarImageCount(0)
+        setSidebarComposerKey((k) => k + 1)
         setIsSidebarFocused(false)
       } finally {
         setIsSidebarSubmitting(false)
@@ -451,7 +456,7 @@ export function IdeaOverlay({
           {/* In-situ Bottom Composer (Plan A + QiDian style) - hidden when an idea discussion is expanded to avoid dual input boxes */}
           {!expandedIdeaId && (
             <div className="shrink-0 border-t border-stone-200/60 bg-[var(--bd-read-bg)] p-3 dark:border-stone-800/60">
-              {isSidebarFocused || sidebarDraft.trim() ? (
+              {isSidebarFocused || sidebarDraft.trim() || sidebarImageCount > 0 ? (
                 <div className="space-y-2.5 rounded-xl border border-stone-300/80 bg-stone-500/[0.04] p-3 transition-colors dark:border-stone-700/80 dark:bg-stone-500/[0.06]">
                   <div className="flex items-start gap-2.5">
                     <Avatar src={userAvatar} name={user?.username ?? ''} className="mt-0.5 h-6 w-6 text-[10px]" />
@@ -461,7 +466,11 @@ export function IdeaOverlay({
                       aria-label={_('annotation.notePlaceholder')}
                       placeholder={_('annotation.notePlaceholder')}
                       value={sidebarDraft}
-                      onChange={(e) => setSidebarDraft(e.target.value)}
+                      onChange={(e) => {
+                        setSidebarDraft(e.target.value)
+                        e.target.style.height = 'auto'
+                        e.target.style.height = `${Math.min(192, e.target.scrollHeight)}px`
+                      }}
                       onPaste={(e) => {
                         const files = Array.from(e.clipboardData.files).filter((file) => file.type.startsWith('image/'))
                         if (files.length > 0) { e.preventDefault(); e.stopPropagation(); sidebarImageEditorRef.current?.addFiles(files) }
@@ -472,19 +481,29 @@ export function IdeaOverlay({
                           void handleSidebarSubmit()
                         } else if (e.key === 'Escape') {
                           e.preventDefault()
-                          setIsSidebarFocused(false)
+                          if (!sidebarDraft.trim() && sidebarImageCount === 0) {
+                            setIsSidebarFocused(false)
+                          }
                           sidebarInputRef.current?.blur()
                         }
                       }}
                       disabled={isSidebarSubmitting}
                       maxLength={50_000}
-                      rows={2}
-                      className="min-w-0 flex-1 resize-none bg-transparent text-sm leading-relaxed text-[var(--bd-read-text)] placeholder-[var(--bd-read-sub)]/50 focus:outline-hidden"
+                      rows={3}
+                      className="min-h-16 max-h-48 min-w-0 flex-1 resize-none overflow-y-auto reader-scrollbar bg-transparent text-sm leading-relaxed text-[var(--bd-read-text)] placeholder-[var(--bd-read-sub)]/50 focus:outline-hidden"
                     />
                   </div>
 
-                  {<IdeaImageEditor ref={sidebarImageEditorRef} bookVersionId={local ? undefined : bookId} disabled={isSidebarSubmitting} onChange={(files, pending) => { setSidebarFiles(files); setSidebarUploading(pending) }} />}
-                  <div className="flex items-center justify-between border-t border-stone-200/40 pt-2 dark:border-stone-800/40">
+                  <IdeaImageEditor
+                    key={sidebarComposerKey}
+                    ref={sidebarImageEditorRef}
+                    bookVersionId={local ? undefined : bookId}
+                    disabled={isSidebarSubmitting}
+                    showToolbar={false}
+                    onCountChange={setSidebarImageCount}
+                    onChange={(files, pending) => { setSidebarFiles(files); setSidebarUploading(pending) }}
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-200/40 pt-2 dark:border-stone-800/40">
                     <div className="flex items-center gap-2">
                       {visibilityEligible && (
                         <IdeaVisibilityControl
@@ -494,14 +513,32 @@ export function IdeaOverlay({
                           disabled={isSidebarSubmitting}
                         />
                       )}
+                      <div className="flex shrink-0 items-center gap-1 text-xs text-[var(--bd-read-sub)]">
+                        <button
+                          type="button"
+                          disabled={isSidebarSubmitting || sidebarUploading || sidebarImageCount >= IDEA_IMAGE_MAX_COUNT}
+                          onClick={() => sidebarImageEditorRef.current?.openFilePicker()}
+                          title={_('contentFiles.addImage')}
+                          aria-label={_('contentFiles.addImage')}
+                          className="flex h-7 w-7 items-center justify-center rounded-full transition-colors hover:bg-stone-500/10 hover:text-current disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                        >
+                          <ImageIcon />
+                        </button>
+                        {sidebarImageCount > 0 && (
+                          <span className="whitespace-nowrap tabular-nums">{sidebarImageCount} / {IDEA_IMAGE_MAX_COUNT}</span>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-2 text-xs">
+                    <div className="ml-auto flex items-center gap-2 text-xs">
                       <button
                         type="button"
                         disabled={isSidebarSubmitting}
                         onClick={() => {
                           setSidebarDraft('')
+                          setSidebarFiles(undefined)
+                          setSidebarImageCount(0)
+                          setSidebarComposerKey((k) => k + 1)
                           setIsSidebarFocused(false)
                         }}
                         className="px-2.5 py-1 text-xs text-[var(--bd-read-sub)] hover:text-[var(--bd-read-text)] transition-colors cursor-pointer"

@@ -175,14 +175,15 @@ struct DictionariesSettingsView: View {
                 if busy {
                     ProgressView()
                 }
-                if items.count > 1 || items.contains(where: { ($0.bundle || !store.offline) && canDelete($0) })
-                    || editMode?.wrappedValue.isEditing == true {
+                let canEditList = items.count > 1 || items.contains(where: { ($0.bundle || !store.offline) && canDelete($0) })
+                if editMode?.wrappedValue.isEditing == true {
                     EditButton()
                         .disabled(busy)
-                }
-                addMenu
-                if hasMoreMenuItems {
-                    moreMenu
+                } else {
+                    addMenu
+                    if hasMoreMenuItems || canEditList {
+                        moreMenu(canEdit: canEditList)
+                    }
                 }
             }
         }
@@ -247,8 +248,18 @@ struct DictionariesSettingsView: View {
         .accessibilityLabel(bookDockText("添加词典"))
     }
 
-    private var moreMenu: some View {
+    private func moreMenu(canEdit: Bool) -> some View {
         Menu {
+            if canEdit {
+                Button {
+                    editMode?.wrappedValue = .active
+                } label: {
+                    Label(bookDockText("编辑"), systemImage: "pencil")
+                }
+                if hasMoreMenuItems {
+                    Divider()
+                }
+            }
             if !exportableRules.isEmpty {
                 Button {
                     share(exportableRules)

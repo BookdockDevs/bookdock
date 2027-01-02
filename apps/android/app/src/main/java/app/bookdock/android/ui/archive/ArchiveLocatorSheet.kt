@@ -63,7 +63,7 @@ import app.bookdock.android.model.ArchiveLocatorReport
 import app.bookdock.android.model.ArchiveTheme
 import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.theme.BookdockTheme
@@ -457,12 +457,13 @@ fun ArchiveLocatorSheet(
             title = stringResource(R.string.archive_locator_confirm),
             message = stringResource(R.string.archive_locator_confirm_msg),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.archive_locator_confirm),
-                emphasized = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirming = false },
+                trailingText = stringResource(R.string.archive_locator_confirm),
+                onTrailingClick = {
                     confirming = false
-                    if (target == null || currentReport == null || mounting) return@BookdockDialogAction
+                    if (target == null || currentReport == null || mounting) return@BookdockDialogActionRow
                     mounting = true
                     errorMessage = null
                     scopeCoroutine.launch {
@@ -481,9 +482,8 @@ fun ArchiveLocatorSheet(
                         }
                     }
                 },
+                trailingEmphasized = true,
             )
-            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), onClick = { confirming = false })
         }
     }
 }

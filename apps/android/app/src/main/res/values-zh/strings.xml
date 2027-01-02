@@ -275,6 +275,8 @@
     <string name="reader_indent_none">无缩进</string>
     <string name="reader_justify">两端对齐</string>
     <string name="reader_vertical_padding">上下边距</string>
+    <string name="reader_page_width">页面宽度</string>
+    <string name="reader_page_width_auto">自适应</string>
     <string name="reader_chapter_title">章节标题</string>
     <string name="reader_chapter_title_align">标题对齐</string>
     <string name="reader_align_start">靠左</string>

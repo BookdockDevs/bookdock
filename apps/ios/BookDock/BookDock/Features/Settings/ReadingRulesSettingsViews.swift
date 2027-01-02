@@ -182,10 +182,9 @@ struct TocRulesSettingsView: View {
                 if busy {
                     ProgressView()
                 }
-                if !rules.isEmpty || editMode.isEditing {
+                if editMode.isEditing {
                     ResourceOrderEditButton(editMode: $editMode, finish: finishOrdering).disabled(busy)
-                }
-                if !editMode.isEditing {
+                } else {
                     Button {
                         creatingNew = true
                     } label: {
@@ -195,6 +194,14 @@ struct TocRulesSettingsView: View {
                     .accessibilityLabel(bookDockText("新建规则"))
 
                     Menu {
+                        if !rules.isEmpty {
+                            Button {
+                                editMode = .active
+                            } label: {
+                                Label(bookDockText("编辑"), systemImage: "pencil")
+                            }
+                            Divider()
+                        }
                         Button {
                             importing = true
                         } label: {
@@ -630,24 +637,26 @@ struct TocRuleEditorSheet: View {
                     }
                 }
 
-                ForEach(drafts.indices, id: \.self) { index in
+                ForEach($drafts) { $draft in
+                    let levelIndex = drafts.firstIndex(where: { $0.id == draft.id }) ?? 0
                     Section {
-                        TextField(bookDockText("正则表达式"), text: $drafts[index].regex)
+                        TextField(bookDockText("正则表达式"), text: $draft.regex)
                             .font(.system(.subheadline, design: .monospaced))
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        TextField(bookDockText("标题替换模板（可选）"), text: $drafts[index].replacement)
+                        TextField(bookDockText("标题替换模板（可选）"), text: $draft.replacement)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        Toggle(bookDockText("启用此层级"), isOn: $drafts[index].enabled)
+                        Toggle(bookDockText("启用此层级"), isOn: $draft.enabled)
                             .tint(nil as Color?)
                     } header: {
                         HStack {
-                            Text(String(format: bookDockText("第 %lld 级标题"), index + 1))
+                            Text(String(format: bookDockText("第 %lld 级标题"), levelIndex + 1))
                             Spacer()
                             if drafts.count > 1 {
                                 Button(bookDockText("删除"), role: .destructive) {
-                                    drafts.remove(at: index)
+                                    let idToRemove = draft.id
+                                    drafts.removeAll { $0.id == idToRemove }
                                 }
                                 .font(.caption)
                             }
@@ -995,10 +1004,9 @@ struct ReplacementsSettingsView: View {
                 if busy {
                     ProgressView()
                 }
-                if !rules.isEmpty || editMode.isEditing {
+                if editMode.isEditing {
                     ResourceOrderEditButton(editMode: $editMode, finish: finishOrdering).disabled(busy)
-                }
-                if !editMode.isEditing {
+                } else {
                     Button {
                         creatingNew = true
                     } label: {
@@ -1008,6 +1016,14 @@ struct ReplacementsSettingsView: View {
                     .accessibilityLabel(bookDockText("新建规则"))
 
                     Menu {
+                        if !rules.isEmpty {
+                            Button {
+                                editMode = .active
+                            } label: {
+                                Label(bookDockText("编辑"), systemImage: "pencil")
+                            }
+                            Divider()
+                        }
                         Button {
                             importing = true
                         } label: {
@@ -1573,6 +1589,8 @@ struct ReplacementRuleEditorSheet: View {
                         }
                         .pickerStyle(.segmented)
                         .disabled(saving)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                     } footer: {
                         if selection != nil && !pointAvailable {
                             Text(bookDockText("当前选区无法精确定位，已切换为本书匹配"))

@@ -24,6 +24,7 @@ import {
 } from '@bookdock/shared'
 
 import { blobKeyReferenced, deleteBlobRowIfUnreferenced } from '../../db/blob-refs'
+import { effectiveBookProgressSql } from '../progress/progress-display'
 import { getDb } from '../../db/client'
 import {
   bookmarks,
@@ -352,7 +353,7 @@ async function enrichBooks(userId: string, tallies: Map<string, VersionTally>): 
     db.select({
       bookVersionId: bookStates.bookVersionId,
       readStatus: bookStates.readStatus,
-      progress: bookStates.percent,
+      progress: effectiveBookProgressSql(),
     }).from(bookStates)
       .where(and(eq(bookStates.userId, userId), inArray(bookStates.bookVersionId, versionIds)))
       .all()

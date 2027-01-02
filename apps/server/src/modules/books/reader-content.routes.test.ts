@@ -10,6 +10,7 @@ import { getReaderManifest, readReaderEntryForWeb, readReaderSearchEntry, readRe
 import { acquireReaderMedia } from './reader-media.service'
 import { createReaderSearchStream, reserveReaderSearch } from './reader-search.service'
 import { readAuthorizedProgress } from '../progress/progress.service'
+import { listReplacements } from '../replacements/replacements.service'
 
 vi.mock('./books.service', () => ({
   getActiveBook: vi.fn(),
@@ -17,6 +18,10 @@ vi.mock('./books.service', () => ({
 
 vi.mock('../progress/progress.service', () => ({
   readAuthorizedProgress: vi.fn(async () => null),
+}))
+
+vi.mock('../replacements/replacements.service', () => ({
+  listReplacements: vi.fn(async () => []),
 }))
 
 vi.mock('./reader-content.service', () => ({
@@ -89,16 +94,24 @@ describe('reader content route authorization', () => {
   it('returns progress without inspecting the publication for a matching cache or a metadata refresh', async () => {
     vi.mocked(getActiveBook).mockResolvedValue(activeBook as Awaited<ReturnType<typeof getActiveBook>>)
     vi.mocked(readAuthorizedProgress).mockResolvedValueOnce({ cfi: 'chapter:1:0', updatedAt: 42 } as Awaited<ReturnType<typeof readAuthorizedProgress>>)
+    vi.mocked(listReplacements).mockResolvedValueOnce([
+      { id: 'r1', matchType: 'pattern', pattern: 'foo', replacement: 'bar', isRegex: false, applyTo: 'title', enabled: true, effectiveEnabled: true },
+    ] as Awaited<ReturnType<typeof listReplacements>>)
     const url = '/api/v1/books/book-1/reader/open'
     const cached = await appFor().request(url + '?cachedRevisionId=revision-1')
     expect(await cached.json()).toMatchObject({ data: {
       book: { id: 'book-1', revisionId: 'revision-1' },
       progress: { cfi: 'chapter:1:0', updatedAt: 42 },
       publication: { mode: 'cached' },
+      replacements: [{ id: 'r1', applyTo: 'title' }],
     } })
-    expect(await (await appFor().request(url + '?metadataOnly=1')).json()).toMatchObject({ data: { publication: { mode: 'metadata' } } })
+    const metadata = await (await appFor().request(url + '?metadataOnly=1')).json()
+    expect(metadata).toMatchObject({ data: { publication: { mode: 'metadata' } } })
+    expect(metadata.data.replacements).toBeUndefined()
     expect(getActiveBook).toHaveBeenCalledTimes(2)
     expect(readAuthorizedProgress).toHaveBeenCalledWith('reader-1', activeBook)
+    expect(listReplacements).toHaveBeenCalledTimes(1)
+    expect(listReplacements).toHaveBeenCalledWith('reader-1', 'book-1')
     expect(getReaderManifest).not.toHaveBeenCalled()
   })
 

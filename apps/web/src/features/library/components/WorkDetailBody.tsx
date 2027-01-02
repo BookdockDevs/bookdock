@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 
 import type { CatalogBook, Library, Review } from '@bookdock/shared'
-import { classificationValueKey } from '@bookdock/shared'
+import { classificationValueKey, hasStartedReading } from '@bookdock/shared'
 
 import { ApiError } from '@/api/client'
 import ConfirmDialog from '@/components/ui/ConfirmDialog'
@@ -91,7 +91,7 @@ export default function WorkDetailBody({
   const bookDetail = bookDetailQuery.data?.data
   const progress = bookDetail?.progress
   const lastReadAt = bookDetail?.lastReadAt
-  const hasProgress = progress != null && progress > 0
+  const hasProgress = hasStartedReading(progress, lastReadAt)
 
   const collect = useCollectBook()
   const updateVersion = useUpdateCatalogVersion()

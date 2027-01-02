@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import app.bookdock.android.data.server.cachedMetadataConfiguration
 import app.bookdock.android.data.server.cachedPersonalMetadataSources
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -83,7 +84,9 @@ import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -192,41 +195,29 @@ private fun TabNavHost(
         startDestination = ROUTE_TABS,
         modifier = modifier.fillMaxSize(),
         enterTransition = {
-            val target = targetState.destination.route
-            if (target == ROUTE_STORAGE || target == ROUTE_THIRD_PARTY_SERVICES || target == ROUTE_TTS || target == ROUTE_AI || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
-                target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
-            ) {
-                slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(200))
+            if (targetState.destination.route != ROUTE_TABS) {
+                slideInHorizontally(tween(260)) { it }
             } else {
                 fadeIn(tween(150))
             }
         },
         exitTransition = {
-            val target = targetState.destination.route
-            if (target == ROUTE_STORAGE || target == ROUTE_THIRD_PARTY_SERVICES || target == ROUTE_TTS || target == ROUTE_AI || target == ROUTE_DICTIONARIES || target == ROUTE_TOC_RULES || target == ROUTE_REPLACEMENTS || target == ROUTE_BOOK_DETAIL || target == ROUTE_BOOK_ARCHIVE ||
-                target == ROUTE_ARCHIVE_STATS || target == ROUTE_ARCHIVE_BOOKS
-            ) {
-                slideOutHorizontally(tween(240)) { -it / 6 } + fadeOut(tween(180))
+            if (targetState.destination.route != ROUTE_TABS) {
+                slideOutHorizontally(tween(260)) { -it / 3 } + fadeOut(tween(220), targetAlpha = 0.88f)
             } else {
                 fadeOut(tween(150))
             }
         },
         popEnterTransition = {
-            val initial = initialState.destination.route
-            if (initial == ROUTE_STORAGE || initial == ROUTE_THIRD_PARTY_SERVICES || initial == ROUTE_TTS || initial == ROUTE_AI || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
-                initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
-            ) {
-                slideInHorizontally(tween(240)) { -it / 6 } + fadeIn(tween(180))
+            if (initialState.destination.route != ROUTE_TABS) {
+                slideInHorizontally(tween(260)) { -it / 3 } + fadeIn(tween(220), initialAlpha = 0.88f)
             } else {
                 fadeIn(tween(150))
             }
         },
         popExitTransition = {
-            val initial = initialState.destination.route
-            if (initial == ROUTE_STORAGE || initial == ROUTE_THIRD_PARTY_SERVICES || initial == ROUTE_TTS || initial == ROUTE_AI || initial == ROUTE_DICTIONARIES || initial == ROUTE_TOC_RULES || initial == ROUTE_REPLACEMENTS || initial == ROUTE_BOOK_DETAIL || initial == ROUTE_BOOK_ARCHIVE ||
-                initial == ROUTE_ARCHIVE_STATS || initial == ROUTE_ARCHIVE_BOOKS
-            ) {
-                slideOutHorizontally(tween(240)) { it / 4 } + fadeOut(tween(180))
+            if (initialState.destination.route != ROUTE_TABS) {
+                slideOutHorizontally(tween(260)) { it }
             } else {
                 fadeOut(tween(150))
             }
@@ -548,7 +539,8 @@ fun RootScreen(
                                 onRetryNotes = { viewModel.loadArchiveBookNotes(target) },
                                 onDeleteMarks = { marks -> viewModel.deleteArchiveBookMarks(target, marks) },
                                 onBatchDeleteMarks = { marks, done -> viewModel.deleteArchiveBookMarks(target, marks, done) },
-                                onSaveEditedMark = { mark -> viewModel.editArchiveBookMark(mark, target) },
+                                onSaveEditedMark = { mark -> viewModel.editArchiveBookMark(mark, target, imageStore) },
+                                onLoadIdeaSharing = viewModel::loadIdeaSharingForEdit,
                                 onDeleteReview = { review -> viewModel.deleteArchiveBookReview(review.id, target) },
                                 onOpenBookAtCfi = { cfi ->
                                     libraryBook?.let { viewModel.openBookAtCfi(it, cfi, state.archiveBookNotesRevisionId.ifBlank { null }) }
@@ -997,51 +989,76 @@ fun RootScreen(
                                 onShowToast = viewModel::showToast,
                             )
                             editingIdeaMark?.let { mark ->
-                                var textValue by remember(mark.id) { mutableStateOf(mark.note.orEmpty()) }
-                                app.bookdock.android.ui.components.BookdockDialog(
-                                    onDismissRequest = { if (!ideaMutationBusy) editingIdeaMark = null },
+                                val ideaTarget = target.first as? DiscussionTarget.Idea
+                                val resolvedBookId = ideaCtx?.bookId
+                                    ?: ideaTarget?.bookVersionId?.takeIf { it.isNotBlank() }
+                                    ?: mark.bookId.orEmpty()
+                                val editImageStore = remember(ideaCtx, resolvedBookId) {
+                                    ideaCtx?.let { viewModel.archiveIdeaImages(it) }
+                                        ?: viewModel.serverIdeaImages(resolvedBookId)
+                                }
+                                var sharing by remember(mark.id) { mutableStateOf<app.bookdock.android.model.ReaderIdeaSharing?>(null) }
+                                var editError by remember(mark.id) { mutableStateOf<String?>(null) }
+                                LaunchedEffect(mark.id, resolvedBookId, ideaCtx?.isDevice, ideaTarget?.revisionId) {
+                                    if (ideaCtx?.isDevice != true && resolvedBookId.isNotBlank()) {
+                                        sharing = viewModel.loadIdeaSharingForEdit(
+                                            resolvedBookId,
+                                            ideaTarget?.revisionId ?: mark.revisionId,
+                                        )
+                                    }
+                                }
+                                app.bookdock.android.ui.reader.ReaderNoteEditorSheet(
+                                    imageStore = editImageStore,
+                                    initialImages = mark.images.orEmpty(),
+                                    initialText = mark.note.orEmpty(),
+                                    initialVisibility = mark.visibility,
+                                    sharing = sharing,
+                                    saving = state.archiveBookNotesBusy || ideaMutationBusy,
+                                    error = editError ?: state.archiveBookNotesMutationError,
                                     title = stringResource(R.string.archive_edit_note_title),
-                                ) {
-                                    app.bookdock.android.ui.components.BookdockDialogTextField(
-                                        value = textValue,
-                                        onValueChange = { textValue = it },
-                                        placeholder = stringResource(R.string.archive_edit_note_title),
-                                        autoFocus = true,
-                                    )
-                                    app.bookdock.android.ui.components.BookdockMenuDivider()
-                                    app.bookdock.android.ui.components.BookdockDialogAction(
-                                        text = stringResource(R.string.action_save),
-                                        emphasized = true,
-                                        enabled = !state.archiveBookNotesBusy && !ideaMutationBusy &&
-                                            (textValue.isNotBlank() || mark.images.orEmpty().isNotEmpty()),
-                                        onClick = {
-                                            val updated = mark.copy(note = textValue.trim())
-                                            if (ideaCtx != null) {
-                                                viewModel.editArchiveBookMark(updated, ideaCtx) {
-                                                    editingIdeaMark = null
-                                                    discussionReloadSeq++
-                                                }
-                                            } else {
-                                                ideaMutationBusy = true
-                                                discussionScope.launch {
-                                                    val result = viewModel.editServerIdea(updated)
-                                                    ideaMutationBusy = false
-                                                    if (result.isSuccess) {
+                                    excerpt = mark.text,
+                                    onSave = { savedText, visibility, draft ->
+                                        editError = null
+                                        val updated = mark.copy(
+                                            note = savedText,
+                                            visibility = visibility ?: mark.visibility,
+                                            images = draft.images,
+                                        )
+                                        if (ideaCtx != null) {
+                                            discussionScope.launch {
+                                                draft.persist {
+                                                    viewModel.editArchiveBookMark(updated, ideaCtx, editImageStore) {
                                                         editingIdeaMark = null
                                                         discussionReloadSeq++
-                                                    } else {
-                                                        result.exceptionOrNull()?.message?.let(viewModel::showToast)
                                                     }
                                                 }
                                             }
-                                        },
-                                    )
-                                    app.bookdock.android.ui.components.BookdockMenuDivider()
-                                    app.bookdock.android.ui.components.BookdockDialogAction(
-                                        text = stringResource(R.string.action_cancel),
-                                        onClick = { if (!ideaMutationBusy) editingIdeaMark = null },
-                                    )
-                                }
+                                        } else {
+                                            ideaMutationBusy = true
+                                            discussionScope.launch {
+                                                val result = runCatching {
+                                                    var saved: app.bookdock.android.model.ReaderMark? = null
+                                                    draft.persist {
+                                                        saved = viewModel.editServerIdea(updated, resolvedBookId, editImageStore).getOrThrow()
+                                                    }
+                                                    checkNotNull(saved)
+                                                }
+                                                ideaMutationBusy = false
+                                                if (result.isSuccess) {
+                                                    editingIdeaMark = null
+                                                    discussionReloadSeq++
+                                                } else {
+                                                    editError = result.exceptionOrNull()?.message
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onDismiss = {
+                                        if (!ideaMutationBusy && !state.archiveBookNotesBusy) {
+                                            editingIdeaMark = null
+                                        }
+                                    },
+                                )
                             }
                             editingReviewMode?.let { mode ->
                                 app.bookdock.android.ui.interactions.BookReviewEditorSheet(
@@ -1442,11 +1459,11 @@ fun RootScreen(
                                     sharedVersionCount = state.sharedDetailVersions.size,
                                     sharedVersion = if (isSharedDetail) serverBook else null,
                                     connectedToServer = state.connectedAccount != null,
-                                    existingCoverBytes = viewModel.peekCoverBytes(detailItem),
+                                    existingCoverBytes = viewModel.peekAnyCoverBytes(detailItem),
                                     initialLookupProvider = viewModel.prefs.loadLookupProvider(),
                                     initialLookupWeReadScope = viewModel.prefs.loadLookupWeReadScope(),
                                     initialLookupReplaceExisting = viewModel.prefs.loadLookupReplaceExisting(),
-                                    initialLookupApplyCover = viewModel.prefs.loadLookupApplyCover(!isCollectedSharedBook && viewModel.peekCoverBytes(detailItem) == null),
+                                    initialLookupApplyCover = viewModel.prefs.loadLookupApplyCover(!isCollectedSharedBook && !detailItem.hasConfirmedCover && viewModel.peekAnyCoverBytes(detailItem) == null),
                                     onLookupPrefsChanged = { provider, scope, replaceExisting, applyCover ->
                                         viewModel.prefs.saveLookupProvider(provider)
                                         viewModel.prefs.saveLookupWeReadScope(scope)
@@ -2263,6 +2280,8 @@ fun RootScreen(
                         )
                     },
                     onReloadReplacements = viewModel::reloadReaderReplacements,
+                    onApplyPendingReplacements = viewModel::applyPendingReaderReplacements,
+                    onDismissPendingReplacements = viewModel::dismissPendingReaderReplacements,
                     onRetryOpen = viewModel::retryOpenReader,
                     onClose = viewModel::closeReader,
                     onOpenAuthor = { author ->
@@ -2309,6 +2328,19 @@ fun RootScreen(
                 )
             }
 
+            val toastHaptics = LocalHapticFeedback.current
+            LaunchedEffect(state.toastMessage, state.toastStyle) {
+                if (state.toastMessage != null) {
+                    val feedback = when (state.toastStyle) {
+                        app.bookdock.android.ui.components.BookdockToastStyle.ERROR,
+                        app.bookdock.android.ui.components.BookdockToastStyle.WARNING,
+                        -> HapticFeedbackType.LongPress
+                        app.bookdock.android.ui.components.BookdockToastStyle.SUCCESS -> HapticFeedbackType.TextHandleMove
+                        app.bookdock.android.ui.components.BookdockToastStyle.INFO -> null
+                    }
+                    feedback?.let { toastHaptics.performHapticFeedback(it) }
+                }
+            }
             AnimatedVisibility(
                 visible = state.toastMessage != null,
                 enter = fadeIn() + slideInVertically { -it / 2 },
@@ -2320,9 +2352,11 @@ fun RootScreen(
             ) {
                 BookdockToastBanner(
                     message = state.toastMessage.orEmpty(),
+                    style = state.toastStyle,
                     onDismiss = viewModel::dismissToast,
                     actionLabel = state.toastActionLabel,
                     onAction = viewModel::invokeToastAction,
+                    hazeState = if (state.activeReader == null) hazeState else null,
                 )
             }
         }
@@ -2364,10 +2398,16 @@ internal fun BookdockBottomBar(
             },
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility),
+            contentAlignment = Alignment.Center,
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility)
+                .widthIn(max = 480.dp)
                 .height(50.dp)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -2438,6 +2478,7 @@ internal fun BookdockBottomBar(
                     )
                 }
             }
+        }
         }
     }
 }

@@ -1,4 +1,4 @@
-import type { BookFormat, ClientLibraryBookView, CatalogBook, ClientBookRef, CoverPaletteId } from '@bookdock/shared'
+import { formatReadingProgress, type BookFormat, type ClientLibraryBookView, type CatalogBook, type ClientBookRef, type CoverPaletteId } from '@bookdock/shared'
 
 import type { CoverSource } from './components/BookCover'
 
@@ -45,13 +45,12 @@ export interface BookRow {
 }
 
 /**
- * Whole-percent reading progress for library cards, list rows, and recent reads.
- * Values below 0.5 are hidden so they never round down to a misleading "0%",
- * matching the iOS client's display threshold.
+ * Reading progress label for library cards, list rows, and recent reads.
+ * Returns `"<1%"` for positive progress below 1%, whole percentages up to
+ * `"99%"` before completion, `"100%"` at completion, and `null` at 0%.
  */
-export function formatDisplayProgress(progress: number | null | undefined): number | null {
-  if (progress == null || !Number.isFinite(progress) || progress < 0.5) return null
-  return Math.min(100, Math.round(progress))
+export function formatDisplayProgress(progress: number | null | undefined): string | null {
+  return formatReadingProgress(progress)
 }
 
 /** What the card component needs to draw artwork, in either row's terms. */

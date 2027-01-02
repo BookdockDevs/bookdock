@@ -29,9 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -268,11 +266,9 @@ fun DictionaryResultView(
                         modifier = Modifier.padding(bottom = 12.dp),
                     )
                 }
-                OutlinedButton(
+                app.bookdock.android.ui.components.BookdockSecondaryButton(
                     onClick = { SystemTextLookup.openExternalUrl(context, link) },
-                    shape = BookdockShapeTokens.control,
-                    border = BorderStroke(0.5.dp, colors.cardBorder),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ink),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.OpenInNew,

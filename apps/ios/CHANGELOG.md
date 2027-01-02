@@ -4,6 +4,10 @@
 
 ### English
 
+- Library cards show `<1%` for early progress and cap rounded percentages at 99% until you reach the end. Book details offer Continue Reading even when the last recorded progress is zero.
+- Book details can show a cached cover while the higher-resolution image loads.
+- When you open a book from a compatible server, the reader receives text replacement rules with the book so it can apply them before displaying the first page.
+- The review editor now shows a character count when the title exceeds the limit and blocks saving until you shorten it.
 - Tap an illustration in a reflowable book to zoom in, copy, save or share it. The same viewer is available for images in ideas and reviews.
 - Open the book from a discussion or tap a quoted passage to return to the original text when available. You can also edit, share and delete your own ideas from discussion details.
 - The font editor now previews each available typeface. Long-press a font card to see actions for that font.
@@ -36,6 +40,10 @@
 
 ### 中文
 
+- 书库卡片将不足 1% 的阅读进度显示为 `<1%`，未读到结尾时最高显示 99%。有阅读时间记录的书，即使进度为零，详情页也会显示「继续阅读」。
+- 书籍详情加载高清封面时，可先显示已缓存的封面。
+- 从兼容的服务端打开书籍时，阅读器会同时收到文本替换规则，可在显示第一页前应用替换。
+- 书评标题超出字数限制时，编辑器会显示当前字数和上限，缩短标题后即可保存。
 - 轻点流式排版书籍中的插图，即可放大、复制、保存或分享。想法和书评中的图片也支持这些操作。
 - 在讨论详情中可查看书籍，轻点能定位的引文即可跳回原文。也可以直接编辑、分享或删除自己的想法。
 - 字体编辑列表支持预览可用字体的字形，长按字体卡片即可查看该字体的操作菜单。

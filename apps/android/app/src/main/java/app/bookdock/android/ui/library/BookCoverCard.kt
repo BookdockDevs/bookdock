@@ -130,6 +130,11 @@ fun BookCoverView(
     uploadProgress: UploadTransferProgress? = null,
     heroShadowColor: Color? = null,
     coverIdentity: String? = null,
+    /**
+     * Keep a quiet palette surface (without title/author/format typography) while
+     * a known real cover is loading so image covers never flash a default cover.
+     */
+    showQuietPlaceholder: Boolean = false,
 ) {
     val colors = BookdockTheme.colors
     val context = LocalContext.current
@@ -144,15 +149,22 @@ fun BookCoverView(
     }
     val targetPixelSize = coverTier.decodeMaxPixels
     val hasCoverBytes = coverBytes != null && coverBytes.isNotEmpty()
-    // Byte arrays have no stable Coil key. Keep size-specific entries so a shelf
-    // thumbnail can bridge the first detail frame without limiting its final resolution.
+    // Byte arrays have no stable Coil key. Keep size-specific entries so any
+    // cached tier (exact -> higher -> lower) can bridge the first frame without
+    // flashing a placeholder or capping the final resolution.
     val memoryKey = coverIdentity?.let { "cover:$targetPixelSize:$it" }
-    val preview = remember(context, memoryKey) {
-        if (memoryKey == null) return@remember null
+    val preview = remember(context, memoryKey, coverIdentity, coverTier) {
+        if (memoryKey == null || coverIdentity == null) return@remember null
         val cache = context.imageLoader.memoryCache ?: return@remember null
-        val image = cache[MemoryCache.Key(memoryKey)]?.image
-            ?: if (heroShadowColor != null) cache[MemoryCache.Key("cover:${CoverTier.MEDIUM.decodeMaxPixels}:$coverIdentity")]?.image else null
-        (image as? BitmapImage)?.let { BitmapPainter(it.bitmap.asImageBitmap()) }
+        val exact = cache[MemoryCache.Key(memoryKey)]?.image
+        val resolvedImage = exact
+            ?: coverTier.higherTiers.firstNotNullOfOrNull { t ->
+                cache[MemoryCache.Key("cover:${t.decodeMaxPixels}:$coverIdentity")]?.image
+            }
+            ?: coverTier.lowerTiers.firstNotNullOfOrNull { t ->
+                cache[MemoryCache.Key("cover:${t.decodeMaxPixels}:$coverIdentity")]?.image
+            }
+        (resolvedImage as? BitmapImage)?.let { BitmapPainter(it.bitmap.asImageBitmap()) }
     }
     val imageRequest = remember(context, coverBytes, targetPixelSize, memoryKey) {
         if (hasCoverBytes) {
@@ -267,6 +279,8 @@ fun BookCoverView(
                     contentScale = if (cropsToFill) ContentScale.Crop else ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),
                 )
+            } else if (showQuietPlaceholder || hasCoverBytes) {
+                QuietCoverLoadingSurface(dark = dark)
             } else {
                 MorandiCoverPlaceholder(
                     title = title,
@@ -372,6 +386,23 @@ private fun CoverCornerBadge(
             modifier = Modifier.size(13.dp),
         )
     }
+}
+
+@Composable
+private fun QuietCoverLoadingSurface(dark: Boolean) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = if (dark) 0.04f else 0.12f),
+                        Color.Transparent,
+                        Color.Black.copy(alpha = if (dark) 0.16f else 0.06f),
+                    ),
+                ),
+            ),
+    )
 }
 
 @Composable
@@ -555,6 +586,7 @@ fun BookGridCard(
     val contextMenu = LocalBookdockContextMenu.current
     val haptic = LocalHapticFeedback.current
     var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item, CoverTier.MEDIUM)) }
+    var coverLoadFinished by remember(coverIdentity) { mutableStateOf(coverBytes != null || !item.hasConfirmedCover) }
     var menuExpanded by remember { mutableStateOf(false) }
     var coverBounds by remember { mutableStateOf<Rect?>(null) }
 
@@ -562,6 +594,7 @@ fun BookGridCard(
         if (coverBytes == null) {
             coverBytes = loadCover(item, CoverTier.MEDIUM)
         }
+        coverLoadFinished = true
     }
 
     val renderMenuContent: @Composable ColumnScope.((() -> Unit) -> Unit) -> Unit = { runAction ->
@@ -664,6 +697,7 @@ fun BookGridCard(
                 isHighlighted = isHighlighted,
                 isDownloading = isDownloading,
                 uploadProgress = uploadProgress,
+                showQuietPlaceholder = item.hasConfirmedCover && !coverLoadFinished,
             )
         }
 
@@ -692,10 +726,10 @@ fun BookGridCard(
                     modifier = Modifier.weight(1f),
                 )
             } else {
-                if (item.progressPercent >= 0.5) {
-                    val pct = item.progressPercent.coerceAtMost(100.0).roundToInt()
+                val progressLabel = item.progressDisplayText
+                if (progressLabel != null) {
                     Text(
-                        text = "$pct%",
+                        text = progressLabel,
                         fontSize = 12.sp,
                         color = colors.inkSecondary,
                         style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
@@ -794,7 +828,7 @@ internal fun ColumnScope.BookCardMenuContent(
     } else {
         BookdockMenuItem(
             text = stringResource(
-                if (item.progressPercent >= 0.5) R.string.continue_reading else R.string.start_reading
+                if (item.hasStartedReading) R.string.continue_reading else R.string.start_reading
             ),
             leadingIcon = {
                 Icon(

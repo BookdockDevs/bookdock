@@ -180,6 +180,7 @@ import app.bookdock.android.ui.archive.ArchiveTimeFormMode
 import app.bookdock.android.ui.archive.ArchiveTimeFormSheet
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGlassSurface
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
@@ -266,6 +267,8 @@ fun ReaderScreen(
     lookupHost: ReaderLookupHost? = null,
     aiHost: ReaderAiHost? = null,
     onReloadReplacements: suspend (Long, String?, Double?, List<ReaderReplacementRule>) -> Unit = { _, _, _, _ -> },
+    onApplyPendingReplacements: (Long, String, String?, Double?) -> Unit = { _, _, _, _ -> },
+    onDismissPendingReplacements: (Long) -> Unit = {},
     onRetryOpen: () -> Unit,
     onClose: () -> Unit,
     automaticTimerEnabled: Boolean = true,
@@ -390,6 +393,7 @@ fun ReaderScreen(
     var resolvedScrolling by remember(session.generation) { mutableStateOf(false) }
     var showAutoReadingSheet by remember(session.generation) { mutableStateOf(false) }
     var chromeVisible by remember(session.generation) { mutableStateOf(false) }
+    var hasUserNavigated by remember(session.generation) { mutableStateOf(false) }
     var coverBytes by remember(session.generation) { mutableStateOf<ByteArray?>(null) }
     var readerArtwork by remember(session.generation, coverBytes) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(session.generation, coverBytes) {
@@ -948,6 +952,7 @@ fun ReaderScreen(
     var showDataSheet by remember(session.generation) { mutableStateOf(false) }
     var contentsTab by remember(session.generation) { mutableStateOf(ReaderContentsTab.CONTENTS) }
     var toastMessage by remember(session.generation) { mutableStateOf<String?>(null) }
+    var toastUndoAction by remember(session.generation) { mutableStateOf<(() -> Unit)?>(null) }
     val coroutineScope = rememberCoroutineScope()
     val imageSaveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("image/*"),
@@ -1181,8 +1186,30 @@ fun ReaderScreen(
         }
     }
 
+    val undoLabel = stringResource(R.string.action_undo)
     val performDeleteMark: (ReaderMark) -> Unit = { target ->
-        mutateAnnotation(editing = showNotesSheet, write = { annotationCommands.delete(target.id) })
+        var receiptId: String? = null
+        val canUndo = !(session.content is ReadingContent.Server && target.type == ReaderMarkType.NOTE)
+        mutateAnnotation(
+            editing = showNotesSheet,
+            write = { receiptId = annotationCommands.deleteWithUndo(target.id) },
+            onSaved = {
+                val id = receiptId
+                toastMessage = deletedText
+                toastUndoAction = if (canUndo && id != null) {
+                    {
+                        toastMessage = null
+                        toastUndoAction = null
+                        mutateAnnotation(
+                            editing = false,
+                            write = { annotationCommands.undoDelete(id) },
+                        )
+                    }
+                } else {
+                    null
+                }
+            },
+        )
     }
 
     val requestDeleteMark: (ReaderMark) -> Unit = { target ->
@@ -1315,10 +1342,11 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(toastMessage) {
+    LaunchedEffect(toastMessage, toastUndoAction) {
         if (toastMessage != null) {
-            delay(2600L)
+            delay(if (toastUndoAction != null) 4200L else 2600L)
             toastMessage = null
+            toastUndoAction = null
         }
     }
 
@@ -1536,6 +1564,25 @@ fun ReaderScreen(
         webViewRef?.restoreSyncedPosition(synced.progress, synced.requestedAt)
     }
 
+    LaunchedEffect(session.pendingReplacementRulesJson) {
+        val pending = session.pendingReplacementRulesJson ?: return@LaunchedEffect
+        val untouched = !hasUserNavigated &&
+            activeSelection == null &&
+            !chromeVisible &&
+            !timerPanelOpen() &&
+            noteDraft == null &&
+            !footnoteOpen &&
+            editingIdeaId == null &&
+            activeTrial == null &&
+            !speechState.isSpeaking &&
+            autoReadingState?.isActive != true
+        if (untouched) {
+            onApplyPendingReplacements(session.generation, pending, currentCfi, currentFraction)
+        } else {
+            onDismissPendingReplacements(session.generation)
+        }
+    }
+
     // Android System Back handling priority:
     // 1. Footnote overlay -> 2. Active text selection -> 3. Sheets -> 4. Close reader
     var exitParkIntent by remember(mountKey) { mutableStateOf<ResidentReaderSlot.Parked?>(null) }
@@ -1557,6 +1604,7 @@ fun ReaderScreen(
                     curlVisit = curlHostRef?.visit ?: 0,
                 ),
                 session.displayedProgressVersion,
+                replacementRulesJson = webView.appliedReplacementRulesJson ?: session.initialReplacementRulesJson,
             )
         }
         onClose()
@@ -1742,6 +1790,11 @@ fun ReaderScreen(
                             val positionChanged = currentCfi != nextCfi || currentFraction != event.fraction ||
                                 currentChapterTitle != nextChapter
                             currentCfi = nextCfi
+                            if (ready && positionChanged && event.activity != "initial" &&
+                                event.activity != "sync" && event.activity != "passive"
+                            ) {
+                                hasUserNavigated = true
+                            }
                             currentFraction = event.fraction
                             currentChapterTitle = nextChapter
                             currentChapterHref = event.chapterHref.takeIf { it.isNotBlank() }
@@ -2028,7 +2081,13 @@ fun ReaderScreen(
                 }
                 AndroidView(
                     factory = { ctx ->
-                        val parked = ResidentReaderSlot.take(ctx, session.content.bookKey, pubSource, session.resumeProgress)
+                        val parked = ResidentReaderSlot.take(
+                            ctx,
+                            session.content.bookKey,
+                            pubSource,
+                            session.resumeProgress,
+                            expectedReplacementRulesJson = session.initialReplacementRulesJson,
+                        )
                         val publication = if (parked != null) {
                             reused = true
                             parked.view.resumeFromPark(session.generation, bridgeListener)
@@ -3082,7 +3141,25 @@ fun ReaderScreen(
                     .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(top = 64.dp),
             ) {
-                BookdockToastBanner(message = message, onDismiss = { toastMessage = null })
+                val toastStyle = when {
+                    message.contains("失败") || message.contains("错误") || message.contains("无法") ||
+                        message.contains("failed", ignoreCase = true) || message.contains("error", ignoreCase = true) ->
+                        app.bookdock.android.ui.components.BookdockToastStyle.ERROR
+                    message == deletedText || message == copiedText || message == readerImageSavedText ->
+                        app.bookdock.android.ui.components.BookdockToastStyle.SUCCESS
+                    else -> app.bookdock.android.ui.components.BookdockToastStyle.INFO
+                }
+                BookdockToastBanner(
+                    message = message,
+                    style = toastStyle,
+                    actionLabel = if (toastUndoAction != null) undoLabel else null,
+                    actionIcon = Icons.AutoMirrored.Outlined.Undo,
+                    onAction = { toastUndoAction?.invoke() },
+                    onDismiss = {
+                        toastMessage = null
+                        toastUndoAction = null
+                    },
+                )
             }
         }
     }
@@ -3183,6 +3260,9 @@ fun ReaderScreen(
             paletteSeed = session.paletteSeed,
             customPaletteId = session.customPaletteId,
             coverBytes = coverBytes,
+            coverIdentity = session.coverItem?.coverIdentity(
+                (session.content as? ReadingContent.Server)?.account?.scopeKey,
+            ),
             progressFraction = currentFraction,
             chapters = chapters,
             currentChapterHref = currentChapterHref,
@@ -3704,6 +3784,7 @@ fun ReaderScreen(
             sharing = ideaSharing,
             saving = annotationBusy,
             error = editorError,
+            excerpt = draft.existing?.text ?: draft.selection?.text,
             onSave = saveIdea@{ savedText, visibility, images ->
                 val selection = draft.selection
                 val existing = draft.existing
@@ -3755,49 +3836,27 @@ fun ReaderScreen(
             title = stringResource(R.string.notes_rename_bookmark),
             message = editorError,
             body = {
-                androidx.compose.foundation.text.BasicTextField(
+                app.bookdock.android.ui.components.BookdockDialogTextField(
                     value = bookmarkNameDraft,
                     onValueChange = { bookmarkNameDraft = it },
-                    singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(
-                        fontSize = 15.sp,
-                        color = colors.ink,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                    decorationBox = { inner ->
-                        Box {
-                            if (bookmarkNameDraft.isEmpty()) {
-                                Text(
-                                    text = stringResource(R.string.notes_rename_bookmark_hint),
-                                    fontSize = 15.sp,
-                                    color = colors.inkTertiary,
-                                )
-                            }
-                            inner()
-                        }
-                    },
+                    placeholder = stringResource(R.string.notes_rename_bookmark_hint),
+                    autoFocus = true,
+                    modifier = Modifier.padding(horizontal = 0.dp),
                 )
             },
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_save),
-                emphasized = true,
-                enabled = !annotationBusy,
-                onClick = {
+            app.bookdock.android.ui.components.BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { if (!annotationBusy) { renamingBookmark = null; editorError = null } },
+                trailingText = stringResource(R.string.action_save),
+                trailingEnabled = !annotationBusy,
+                onTrailingClick = {
                     mutateAnnotation(
                         editing = true,
                         write = { annotationCommands.saveMark(target.copy(text = bookmarkNameDraft.trim()), creating = false) },
                         onSaved = { renamingBookmark = null },
                     )
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                enabled = !annotationBusy,
-                onClick = { renamingBookmark = null; editorError = null },
             )
         }
     }
@@ -3808,23 +3867,20 @@ fun ReaderScreen(
             title = stringResource(R.string.notes_delete_idea_confirm_title),
             message = editorError ?: stringResource(R.string.notes_delete_idea_confirm_message),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                enabled = !annotationBusy,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirmingDeleteIdea = null; editorError = null },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     mutateAnnotation(
                         editing = true,
                         write = { annotationCommands.delete(target.id) },
                         onSaved = { confirmingDeleteIdea = null },
                     )
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                enabled = !annotationBusy,
-                onClick = { confirmingDeleteIdea = null; editorError = null },
+                leadingEnabled = !annotationBusy,
+                trailingDestructive = true,
+                trailingEnabled = !annotationBusy,
             )
         }
     }
@@ -4096,15 +4152,12 @@ private fun ReaderToolOverlays(
             onDismissRequest = onDismissNavFailure,
             message = stringResource(R.string.reader_navigation_error),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_retry),
-                emphasized = true,
-                onClick = onRetryNav,
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = onDismissNavFailure,
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = onDismissNavFailure,
+                trailingText = stringResource(R.string.action_retry),
+                onTrailingClick = onRetryNav,
+                trailingEmphasized = true,
             )
         }
     }

@@ -73,10 +73,13 @@ struct BookReviewEditorSheet: View {
         bodyFormat == .markdown && serverContext != nil && !(serverContext?.bookVersionID.isEmpty ?? true)
     }
 
+    private var titleTooLong: Bool {
+        title.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count > NativeDomain.limits.reviewTitle
+    }
+
     private var canSubmit: Bool {
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedBody = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmedTitle.utf16.count <= NativeDomain.limits.reviewTitle, bodyText.utf16.count <= NativeDomain.limits.reviewBody else { return false }
+        guard !titleTooLong, bodyText.utf16.count <= NativeDomain.limits.reviewBody else { return false }
         return (rating != nil || !trimmedBody.isEmpty) && !uploadingImage
     }
 
@@ -101,6 +104,14 @@ struct BookReviewEditorSheet: View {
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
                     Divider()
+                } else if titleTooLong {
+                    Text("\(title.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count)/\(NativeDomain.limits.reviewTitle)")
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                    Divider()
                 }
 
                 if isPreviewing {
@@ -120,7 +131,7 @@ struct BookReviewEditorSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(bookDockText("取消")) {
-                        cancelAndDismiss()
+                        dismiss()
                     }
                     .disabled(saving)
                 }
@@ -152,6 +163,13 @@ struct BookReviewEditorSheet: View {
         }
         .tint(.primary)
         .interactiveDismissDisabled(saving || uploadingImage)
+        .onDisappear {
+            if hasUploadedImages, let server = serverContext?.server {
+                let idToCancel = draftID
+                hasUploadedImages = false
+                Task { try? await server.cancelContentDraft(idToCancel) }
+            }
+        }
     }
 
     // MARK: - Subviews
@@ -448,14 +466,6 @@ struct BookReviewEditorSheet: View {
         } catch {
             errorMessage = BookDockServer.userFacingMessage(for: error)
         }
-    }
-
-    private func cancelAndDismiss() {
-        if hasUploadedImages, let server = serverContext?.server {
-            let idToCancel = draftID
-            Task { try? await server.cancelContentDraft(idToCancel) }
-        }
-        dismiss()
     }
 
     private func save() {

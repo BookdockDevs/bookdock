@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.Locale
+import kotlin.math.roundToInt
 
 data class ServerAccount(
     val instanceUrl: String,
@@ -191,6 +192,12 @@ sealed interface LibraryBookItem {
     val progressPercent: Double
     val lastReadAtMs: Long?
     val addedAtMs: Long
+
+    val progressDisplayText: String?
+        get() = formatReadingProgress(progressPercent)
+
+    val hasStartedReading: Boolean
+        get() = (progressPercent.isFinite() && progressPercent > 0.0) || (lastReadAtMs != null && lastReadAtMs!! > 0L)
     val deletedAtMs: Long?
     val fileSize: Long
     val pinned: Boolean
@@ -198,6 +205,13 @@ sealed interface LibraryBookItem {
     val paletteSeed: String
     val customPaletteId: String?
     val isDevice: Boolean
+
+    /** True when the book metadata already confirms an image cover exists. */
+    val hasConfirmedCover: Boolean
+        get() = when (this) {
+            is Device -> book.hasCover
+            is Server -> !book.coverKey.isNullOrBlank() || !book.coverUrl.isNullOrBlank()
+        }
 
     fun coverIdentity(accountScope: String?, tier: CoverTier = CoverTier.MEDIUM): String {
         val base = when (this) {
@@ -1144,6 +1158,13 @@ data class BookExportTarget(
     val badge: String
         get() = listOfNotNull(versionLabel?.takeIf { it.isNotBlank() }, sourceFormat.uppercase(Locale.ROOT))
             .joinToString(" · ")
+}
+
+fun formatReadingProgress(progressPercent: Double): String? {
+    if (!progressPercent.isFinite() || progressPercent <= 0.0) return null
+    if (progressPercent < 1.0) return "<1%"
+    if (progressPercent >= 100.0) return "100%"
+    return "${progressPercent.roundToInt().coerceAtMost(99)}%"
 }
 
 fun sha256Hex(input: String): String {

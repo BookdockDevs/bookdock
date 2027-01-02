@@ -146,7 +146,7 @@ export default function ProfileAccountSection({ profile, editable = true }: Prof
                 type="button"
                 aria-label={_('settings.avatarChange')}
                 onClick={() => fileInputRef.current?.click()}
-                className="absolute inset-0 flex flex-col items-center justify-center rounded-full bg-stone-950/60 text-white opacity-0 backdrop-blur-[1px] transition-opacity group-hover:opacity-100 cursor-pointer"
+                className="absolute inset-0 flex flex-col items-center justify-center rounded-full bg-stone-950/60 text-white opacity-0 backdrop-blur-[1px] transition-opacity group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 [@media(hover:none)]:bg-stone-950/35 cursor-pointer"
               >
                 <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
@@ -165,7 +165,7 @@ export default function ProfileAccountSection({ profile, editable = true }: Prof
                   }}
                   title={_('settings.avatarRemove')}
                   aria-label={_('settings.avatarRemove')}
-                  className="absolute -right-0.5 -top-0.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-stone-900 text-stone-300 shadow-sm opacity-0 ring-2 ring-white transition-all hover:bg-red-600 hover:text-white group-hover:opacity-100 cursor-pointer dark:bg-stone-700 dark:ring-stone-900"
+                  className="absolute -right-0.5 -top-0.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-stone-900 text-stone-300 shadow-sm opacity-0 ring-2 ring-white transition-all hover:bg-red-600 hover:text-white group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 cursor-pointer dark:bg-stone-700 dark:ring-stone-900"
                 >
                   <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="18" y1="6" x2="6" y2="18" />

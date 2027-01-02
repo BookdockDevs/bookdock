@@ -15,6 +15,7 @@ import { listBrowsableLibraries } from '../books/legado.service'
 import { listLibraryVersionEntries } from '../libraries/catalog.service'
 import { ensurePrivateLibrary, getOwnsSourceVersionIds, isLibraryManager, resolveSourceReadSync } from '../libraries/library-access'
 import { loadLibraryHiddenTaxonomy, workHiddenExclusion } from '../libraries/library-query'
+import { resolveBookProgress } from '../progress/progress-display'
 import { toExternalBook } from './ext.service'
 
 const CURSOR_TTL_MS = 24 * 60 * 60 * 1000
@@ -242,11 +243,12 @@ async function readSnapshot(userId: string, libraryId: string, previous?: Catalo
             bookVersionId: bookStates.bookVersionId,
             readStatus: bookStates.readStatus,
             percent: bookStates.percent,
+            progressData: bookStates.progressData,
             lastReadAt: bookStates.lastReadAt,
           }).from(bookStates).where(eq(bookStates.userId, userId)).all()) {
             stateByVersion.set(state.bookVersionId, {
               readStatus: (state.readStatus as ReadStatus) ?? 'reading',
-              progress: state.percent ?? 0,
+              progress: resolveBookProgress(state),
               lastReadAt: state.lastReadAt ?? null,
             })
           }

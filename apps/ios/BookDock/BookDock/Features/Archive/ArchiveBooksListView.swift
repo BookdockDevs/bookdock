@@ -271,7 +271,7 @@ private struct ArchiveBooksFilterPopover: View {
                 Text(bookDockText("记录类型"))
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
-                HStack(spacing: 6) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
                     filterChip(title: bookDockText("全部"), active: query.kinds.isEmpty) {
                         query.kinds.removeAll()
                     }

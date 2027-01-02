@@ -42,6 +42,7 @@ extension BookDockServer {
     struct ReaderOpening: Sendable {
         let book: ServerBook
         let progress: ReaderProgress?
+        let replacements: [ReaderReplacementRule]?
         let manifest: ServerPublicationManifest?
         let firstEntry: (path: String, data: Data)?
         let useFile: Bool
@@ -84,6 +85,7 @@ extension BookDockServer {
             }
             let book: ServerBook
             let progress: ReaderProgress?
+            let replacements: [ReaderReplacementRule]?
             let publication: Publication
         }
         let query = [
@@ -132,7 +134,8 @@ extension BookDockServer {
         case "file": break
         default: throw ServerError.invalidResponse
         }
-        return ReaderOpening(book: payload.book, progress: payload.progress, manifest: manifest, firstEntry: firstEntry, useFile: useFile)
+        return ReaderOpening(book: payload.book, progress: payload.progress, replacements: payload.replacements,
+                             manifest: manifest, firstEntry: firstEntry, useFile: useFile)
     }
 
     func seedPublicationEntry(_ entry: (path: String, data: Data), content: ReadingContent) {

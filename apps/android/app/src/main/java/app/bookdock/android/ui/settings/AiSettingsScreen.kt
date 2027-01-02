@@ -225,9 +225,14 @@ private fun AiSettingsContent(
     val serverConnections = cloudConfig?.connections.orEmpty()
     val serverModels = cloudConfig?.models.orEmpty()
     val serverCommands = cloudConfig?.prompts.orEmpty()
-    val visibleDeviceConnections = remember(deviceConnections, serverConnections) {
+    val visibleDeviceConnections = remember(deviceConnections, serverConnections, isLoggedIn, cloudConfig, connectionLabels) {
         val serverIds = serverConnections.map { it.id }.toSet()
-        deviceConnections.filter { it.remoteId == null || it.remoteId !in serverIds }
+        val awaitingCloudPreview = isLoggedIn && cloudConfig == null && !connectionLabels.isNullOrEmpty()
+        deviceConnections.filter { conn ->
+            if (conn.remoteId == null) true
+            else if (awaitingCloudPreview) false
+            else conn.remoteId !in serverIds
+        }
     }
     val commandsLoaded = if (isLoggedIn) cloudConfig != null else localLoaded
     val activeCommands = if (isLoggedIn) serverCommands else deviceCommands
@@ -426,7 +431,42 @@ private fun AiSettingsContent(
                     )
                     BookdockGroupedCard(shape = BookdockShapeTokens.card) {
                         val noConnections = serverConnections.isEmpty() && visibleDeviceConnections.isEmpty()
-                        if (cloudConfig == null) SettingsPreviewRows(connectionLabels.orEmpty())
+                        val previewConnections = if (cloudConfig == null) connectionLabels.orEmpty() else emptyList()
+                        previewConnections.forEachIndexed { idx, label ->
+                            if (idx > 0) BookdockInsetDivider(startIndent = 58.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                AIBrandIcon(name = label, size = 34.dp)
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.55f)
+                                            .height(11.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.ink.copy(alpha = 0.08f)),
+                                    )
+                                }
+                            }
+                        }
+                        if (previewConnections.isNotEmpty()) {
+                            BookdockInsetDivider(startIndent = if (visibleDeviceConnections.isNotEmpty()) 58.dp else 14.dp)
+                        }
                         if (noConnections && localLoaded && (!isLoggedIn || cloudConfig != null || connectionLabels?.isEmpty() == true) && localError == null && cloudError == null) {
                             Column(
                                 modifier = Modifier
@@ -773,10 +813,50 @@ private fun AiSettingsContent(
                         }
                     }
 
+                    if (!commandsLoaded && !commandLabels.isNullOrEmpty()) {
+                        BookdockGroupedCard(shape = BookdockShapeTokens.card) {
+                            commandLabels.orEmpty().forEachIndexed { idx, label ->
+                                if (idx > 0) BookdockInsetDivider(startIndent = 14.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.75f)
+                                                .height(11.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.ink.copy(alpha = 0.08f)),
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 42.dp, height = 24.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.surfaceMuted),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     BookdockGroupedCard(shape = BookdockShapeTokens.card) {
-                        if (!commandsLoaded && !commandLabels.isNullOrEmpty()) {
-                            SettingsPreviewRows(commandLabels.orEmpty())
-                        } else if (!commandsLoaded && commandLabels == null && (if (isLoggedIn) cloudError else localError) == null) {
+                        if (!commandsLoaded && commandLabels == null && (if (isLoggedIn) cloudError else localError) == null) {
                             BookdockDelayedLoading {
                                 Box(
                                     modifier = Modifier

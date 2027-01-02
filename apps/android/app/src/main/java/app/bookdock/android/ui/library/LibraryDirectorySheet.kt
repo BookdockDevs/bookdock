@@ -105,6 +105,7 @@ import app.bookdock.android.ui.components.BookdockContextMenuOverlay
 import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockDialogTextField
 import app.bookdock.android.ui.components.BookdockDragHandle
 import app.bookdock.android.ui.components.BookdockGroupedCard
@@ -1170,11 +1171,11 @@ fun LibraryDirectorySheet(
                 placeholder = stringResource(R.string.directory_library_name),
             )
             BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_save),
-                emphasized = true,
-                enabled = renamePersonalText.trim().isNotEmpty(),
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { showRenamePersonal = false },
+                trailingText = stringResource(R.string.action_save),
+                onTrailingClick = {
                     val trimmed = renamePersonalText.trim()
                     showRenamePersonal = false
                     if (trimmed != personalLibraryTitle) {
@@ -1184,11 +1185,8 @@ fun LibraryDirectorySheet(
                         }
                     }
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { showRenamePersonal = false },
+                trailingEmphasized = true,
+                trailingEnabled = renamePersonalText.trim().isNotEmpty(),
             )
         }
     }
@@ -1205,11 +1203,11 @@ fun LibraryDirectorySheet(
                 placeholder = stringResource(R.string.directory_shelf_name),
             )
             BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.directory_create),
-                emphasized = true,
-                enabled = newShelfText.trim().isNotEmpty(),
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { showCreateShelf = false },
+                trailingText = stringResource(R.string.directory_create),
+                onTrailingClick = {
                     val trimmed = newShelfText.trim()
                     showCreateShelf = false
                     scope.launch {
@@ -1217,11 +1215,8 @@ fun LibraryDirectorySheet(
                         if (err != null) actionError = err
                     }
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { showCreateShelf = false },
+                trailingEmphasized = true,
+                trailingEnabled = newShelfText.trim().isNotEmpty(),
             )
         }
     }
@@ -1239,11 +1234,11 @@ fun LibraryDirectorySheet(
                 placeholder = stringResource(R.string.directory_shelf_name),
             )
             BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_save),
-                emphasized = true,
-                enabled = renameShelfText.trim().isNotEmpty(),
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { renamingShelf = null },
+                trailingText = stringResource(R.string.action_save),
+                onTrailingClick = {
                     val trimmed = renameShelfText.trim()
                     renamingShelf = null
                     scope.launch {
@@ -1251,11 +1246,8 @@ fun LibraryDirectorySheet(
                         if (err != null) actionError = err
                     }
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { renamingShelf = null },
+                trailingEmphasized = true,
+                trailingEnabled = renameShelfText.trim().isNotEmpty(),
             )
         }
     }
@@ -1268,21 +1260,18 @@ fun LibraryDirectorySheet(
             title = stringResource(R.string.directory_delete_shelf_confirm_fmt, targetDeleteShelf.name),
             message = stringResource(R.string.directory_delete_shelf_message),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.directory_delete_shelf),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { deletingShelf = null },
+                trailingText = stringResource(R.string.directory_delete_shelf),
+                onTrailingClick = {
                     deletingShelf = null
                     scope.launch {
                         val err = onDeleteShelf(targetDeleteShelf)
                         if (err != null) actionError = err
                     }
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { deletingShelf = null },
+                trailingDestructive = true,
             )
         }
     }
@@ -1372,11 +1361,11 @@ fun LibraryDirectorySheet(
                 }
             }
             BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_save),
-                emphasized = true,
-                enabled = editClassificationText.trim().isNotEmpty(),
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { editingClassification = null },
+                trailingText = stringResource(R.string.action_save),
+                onTrailingClick = {
                     val trimmed = editClassificationText.trim()
                     val nextParent = editCategoryParentPath
                     val updateParent = isCategory && canEditParent && nextParent != editCategoryInitialParent
@@ -1394,11 +1383,8 @@ fun LibraryDirectorySheet(
                         if (err != null) actionError = err
                     }
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { editingClassification = null },
+                trailingEmphasized = true,
+                trailingEnabled = editClassificationText.trim().isNotEmpty(),
             )
         }
     }
@@ -1414,21 +1400,18 @@ fun LibraryDirectorySheet(
                 if (isCategory) R.string.directory_clear_category_message else R.string.directory_clear_tag_message,
             ),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_clear),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { clearingClassification = null },
+                trailingText = stringResource(R.string.action_clear),
+                onTrailingClick = {
                     clearingClassification = null
                     scope.launch {
                         val err = onApplyDirectoryChange(listOf(clearRow), null, null, null, null, false, true)
                         if (err != null) actionError = err
                     }
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { clearingClassification = null },
+                trailingDestructive = true,
             )
         }
     }

@@ -1,6 +1,12 @@
 package app.bookdock.android.ui.theme
 
 import android.app.Activity
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -13,7 +19,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -22,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import app.bookdock.android.model.ThemeMode
+import kotlinx.coroutines.launch
 
 @Immutable
 data class BookdockColors(
@@ -157,6 +168,47 @@ private val BookdockShapes = Shapes(
     extraLarge = RoundedCornerShape(20.dp),
 )
 
+/**
+ * Restrained SwiftUI-style press highlight replacing Material's expanding ink ripple:
+ * subtle transient overlay on press with quick fade-out on release.
+ */
+private data class BookdockPressIndication(private val isDark: Boolean) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        BookdockPressIndicationNode(interactionSource, isDark)
+}
+
+private class BookdockPressIndicationNode(
+    private val interactionSource: InteractionSource,
+    private val isDark: Boolean,
+) : Modifier.Node(), DrawModifierNode {
+    private val alpha = Animatable(0f)
+
+    override fun onAttach() {
+        coroutineScope.launch {
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        launch { alpha.animateTo(1f, tween(durationMillis = 60)) }
+                    }
+                    is PressInteraction.Release, is PressInteraction.Cancel -> {
+                        launch { alpha.animateTo(0f, tween(durationMillis = 150)) }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        drawContent()
+        val a = alpha.value
+        if (a > 0f) {
+            val baseColor = if (isDark) Color.White else Color.Black
+            val maxAlpha = if (isDark) 0.08f else 0.055f
+            drawRect(color = baseColor.copy(alpha = maxAlpha * a))
+        }
+    }
+}
+
 // Override Material 3's default bodyLarge (24.sp lineHeight, +0.5.sp letterSpacing)
 // so compact SwiftUI-calibrated text renders with natural font metrics and tracking.
 private fun compactStyle(size: Float, weight: FontWeight = FontWeight.Normal) = TextStyle(
@@ -206,8 +258,13 @@ fun BookdockTheme(
             colorScheme = if (dark) BookdockDarkColorScheme else BookdockLightColorScheme,
             shapes = BookdockShapes,
             typography = BookdockTypography,
-            content = content,
-        )
+        ) {
+            // Override MaterialTheme's default ripple AFTER MaterialTheme installs it.
+            CompositionLocalProvider(
+                LocalIndication provides BookdockPressIndication(isDark = dark),
+                content = content,
+            )
+        }
     }
 }
 

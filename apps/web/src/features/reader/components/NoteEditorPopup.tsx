@@ -19,6 +19,15 @@ import IdeaVisibilityControl from './IdeaVisibilityControl'
 
 const VIEWPORT_MARGIN = 12
 const EDITOR_WIDTH = 400
+const MODAL_SELECTOR = '[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]'
+
+function hasForeignModal(root: HTMLElement | null): boolean {
+  if (!root) return false
+  for (const modal of document.querySelectorAll(MODAL_SELECTOR)) {
+    if (!modal.contains(root)) return true
+  }
+  return false
+}
 
 /** Enter-animation start offset: the bubble slides in from the selection side */
 const ANIMATION_OFFSET: Record<NotePlacement, { dx: string; dy: string }> = {
@@ -71,12 +80,14 @@ export function NoteEditorPopup({ rect, geometry, initialNote, saving, onSave, o
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape' && !saving) {
+        if (hasForeignModal(rootRef.current)) return
         markEscConsumed()
         onClose()
       }
     }
     function onPointerDown(e: MouseEvent) {
-      if (!saving && rootRef.current && !rootRef.current.contains(e.target as Node)) onClose()
+      if (saving || hasForeignModal(rootRef.current)) return
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) onClose()
     }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('mousedown', onPointerDown)

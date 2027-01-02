@@ -24,7 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -53,7 +53,7 @@ import app.bookdock.android.model.InstanceReviewContext
 import app.bookdock.android.model.InteractionAuthor
 import app.bookdock.android.model.ReviewDraft
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPillButton
@@ -171,7 +171,7 @@ fun AllReviewsScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                     contentDescription = stringResource(R.string.action_back),
                     tint = colors.ink,
                     modifier = Modifier.size(22.dp),
@@ -355,10 +355,11 @@ fun AllReviewsScreen(
             onDismissRequest = { deleting = null },
             title = stringResource(R.string.review_delete_title),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { deleting = null },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     deleting = null
                     scope.launch {
                         deleteReview(target.id)
@@ -366,11 +367,7 @@ fun AllReviewsScreen(
                             .onFailure { it.message?.let(onShowToast) }
                     }
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { deleting = null },
+                trailingDestructive = true,
             )
         }
     }

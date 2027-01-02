@@ -15,7 +15,7 @@ import { canRestoreField, sourceProvenanceLabel, sourceTextForField } from './me
 import { autoGrow, draftFrom } from './types'
 import { actionInset, metaInputClass } from './ui'
 
-const fieldTextareaClass = `${metaInputClass} min-h-[88px] max-h-64 resize-none overflow-hidden leading-relaxed`
+const fieldTextareaClass = `${metaInputClass} min-h-[120px] max-h-96 resize-none overflow-hidden leading-relaxed`
 
 interface MetadataFieldDialogProps {
   book: Pick<ClientLibraryBookView, 'id' | 'title' | 'author' | 'authors' | 'coverPaletteId' | 'clientVersion' | 'ref'>
@@ -90,7 +90,7 @@ export default function MetadataFieldDialog({ book, bookmeta, field, label, cata
       title={_('library.editMetadataField', { field: label })}
       onClose={() => { if (!pending) onClose() }}
       closeLabel={_('library.cancel')}
-      size="sm"
+      size={field === 'description' ? 'default' : 'sm'}
       footer={<div className="ml-auto flex gap-2">
         <Button variant="secondary" onClick={onClose} disabled={pending}>{_('library.cancel')}</Button>
         <Button type="submit" form={formId} disabled={pending || !changed || invalid}>{pending ? `${_('library.save')}...` : _('library.save')}</Button>
@@ -108,7 +108,7 @@ export default function MetadataFieldDialog({ book, bookmeta, field, label, cata
 
         <div className="relative">
           {field === 'description' ? (
-            <textarea ref={autoGrow} autoFocus aria-label={label} maxLength={4000} rows={5} value={value} disabled={pending} onChange={(event) => { setValue(event.target.value); autoGrow(event.target) }} className={`${fieldTextareaClass} overflow-y-auto! overscroll-contain${restoreInset(field, value)}`} />
+            <textarea ref={autoGrow} autoFocus aria-label={label} maxLength={4000} rows={6} value={value} disabled={pending} onChange={(event) => { setValue(event.target.value); autoGrow(event.target) }} className={`${fieldTextareaClass} overflow-y-auto! overscroll-contain${restoreInset(field, value)}`} />
           ) : (
             <input autoFocus type="text" aria-label={label} required={field === 'title'} maxLength={field === 'title' ? 300 : field === 'authors' ? 500 : undefined} value={value} disabled={pending} onChange={(event) => setValue(event.target.value)} placeholder={field === 'authors' ? _('library.authorListHint') : undefined} className={`${metaInputClass}${restoreInset(field, value)}`} />
           )}

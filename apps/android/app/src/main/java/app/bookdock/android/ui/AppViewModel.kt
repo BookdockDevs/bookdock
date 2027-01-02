@@ -151,6 +151,8 @@ data class ActiveReaderSession(
     val source: PublicationSource?,
     val initialProgress: ReadingProgress?,
     val resolveReplacementRules: (suspend () -> String)? = null,
+    val initialReplacementRulesJson: String? = null,
+    val pendingReplacementRulesJson: String? = null,
     val offlineMode: Boolean = false,
     val opening: Boolean = false,
     val openError: String? = null,
@@ -378,6 +380,8 @@ data class AppUiState(
 
     // Transient feedback
     val toastMessage: String? = null,
+    val toastStyle: app.bookdock.android.ui.components.BookdockToastStyle =
+        app.bookdock.android.ui.components.BookdockToastStyle.INFO,
     val toastActionLabel: String? = null,
 ) {
     val isConnected: Boolean get() = connectedAccount != null
@@ -5260,14 +5264,21 @@ class AppViewModel(context: Context) {
         // An older opening must not overwrite the snapshot returned after the edit.
         readerRulesJob?.cancelAndJoin()
         if (_state.value.activeReader?.generation != generation) return
+        val nextSnapshot: String?
         val nextResolver: suspend () -> String = when (val content = session.content) {
             is ReadingContent.Server -> {
                 val snapshot = withContext(Dispatchers.IO) {
                     replacementStore.editedServerRules(content, rules, readingRules, readingOrderSync)
                 }
+                nextSnapshot = snapshot
                 suspend { snapshot }
             }
-            else -> loadOpeningReplacements(content, offline = session.offlineMode)
+            else -> {
+                nextSnapshot = withContext(Dispatchers.IO) {
+                    replacementStore.cachedEffectiveRules(content, _state.value.connectedAccount, readingRules, readingOrderSync)
+                }
+                loadOpeningReplacements(content, generation, offline = session.offlineMode)
+            }
         }
         val updatedProgress = if (!currentCfi.isNullOrBlank()) {
             ReadingProgress(
@@ -5285,6 +5296,8 @@ class AppViewModel(context: Context) {
             st.copy(
                 activeReader = cur.copy(
                     resolveReplacementRules = nextResolver,
+                    initialReplacementRulesJson = nextSnapshot,
+                    pendingReplacementRulesJson = null,
                     initialProgress = updatedProgress,
                     remountKey = cur.remountKey + 1,
                 ),
@@ -5292,13 +5305,62 @@ class AppViewModel(context: Context) {
         }
     }
 
+    fun applyPendingReaderReplacements(
+        generation: Long,
+        rulesJson: String,
+        currentCfi: String?,
+        currentFraction: Double?,
+    ) {
+        _state.update { st ->
+            val cur = st.activeReader ?: return@update st
+            if (cur.generation != generation) return@update st
+            val updatedProgress = if (!currentCfi.isNullOrBlank()) {
+                ReadingProgress(
+                    cfi = currentCfi,
+                    contentCfi = currentCfi,
+                    fraction = currentFraction,
+                    revisionId = cur.content.revisionId,
+                )
+            } else {
+                cur.resumeProgress
+            }
+            st.copy(
+                activeReader = cur.copy(
+                    resolveReplacementRules = suspend { rulesJson },
+                    initialReplacementRulesJson = rulesJson,
+                    pendingReplacementRulesJson = null,
+                    initialProgress = updatedProgress,
+                    remountKey = cur.remountKey + 1,
+                ),
+            )
+        }
+    }
+
+    fun dismissPendingReaderReplacements(generation: Long) {
+        _state.update { st ->
+            val cur = st.activeReader ?: return@update st
+            if (cur.generation != generation || cur.pendingReplacementRulesJson == null) return@update st
+            st.copy(activeReader = cur.copy(pendingReplacementRulesJson = null))
+        }
+    }
+
     private fun loadOpeningReplacements(
         content: ReadingContent,
+        generation: Long,
         offline: Boolean = false,
+        prefetchedRulesJson: String? = null,
     ): suspend () -> String {
         val server = activeServer
         val account = _state.value.connectedAccount
-        val opening = OpeningReplacementRules()
+        val opening = OpeningReplacementRules(
+            onLateRefresh = { updated ->
+                _state.update { st ->
+                    val cur = st.activeReader ?: return@update st
+                    if (cur.generation != generation) return@update st
+                    st.copy(activeReader = cur.copy(pendingReplacementRulesJson = updated))
+                }
+            },
+        )
         readerRulesJob = scope.launch {
             replacementStore.open(
                 content,
@@ -5308,6 +5370,7 @@ class AppViewModel(context: Context) {
                 opening,
                 rulesStore = readingRules,
                 orderSync = readingOrderSync,
+                prefetchedRulesJson = prefetchedRulesJson,
             )
         }.also { job ->
             job.invokeOnCompletion { opening.publishCached("[]") }
@@ -5372,7 +5435,8 @@ class AppViewModel(context: Context) {
                     format = item.book.format,
                 )
                 val progress = overrideProgress?.copy(revisionId = item.book.contentRevision) ?: vault.getProgress(item.book.id, item.book.contentRevision)
-                val replacements = loadOpeningReplacements(content)
+                val initialReplacementsJson = replacementStore.cachedEffectiveRules(content, _state.value.connectedAccount, readingRules, readingOrderSync)
+                val replacements = loadOpeningReplacements(content, gen)
                 releaseTemporaryReaderFile()
                 _state.update {
                     it.copy(
@@ -5392,6 +5456,7 @@ class AppViewModel(context: Context) {
                             ),
                             initialProgress = progress,
                             resolveReplacementRules = replacements,
+                            initialReplacementRulesJson = initialReplacementsJson,
                         )
                     )
                 }
@@ -5465,7 +5530,21 @@ class AppViewModel(context: Context) {
                                 manifestJson = opened.manifestJson,
                             )
                         }
-                        val replacements = loadOpeningReplacements(resolvedContent, opened.offlineMode)
+                        val initialReplacementsJson = withContext(Dispatchers.IO) {
+                            replacementStore.cachedEffectiveRules(
+                                resolvedContent,
+                                account,
+                                readingRules,
+                                readingOrderSync,
+                                prefetchedRulesJson = opened.replacementsJson,
+                            )
+                        }
+                        val replacements = loadOpeningReplacements(
+                            resolvedContent,
+                            gen,
+                            opened.offlineMode,
+                            prefetchedRulesJson = opened.replacementsJson,
+                        )
                         _state.update { st ->
                             if (st.activeReader?.generation != gen) st
                             else st.copy(
@@ -5475,6 +5554,8 @@ class AppViewModel(context: Context) {
                                     source = pubSource,
                                     initialProgress = overrideProgress?.copy(revisionId = resolvedContent.revisionId) ?: opened.progress,
                                     resolveReplacementRules = replacements,
+                                    initialReplacementRulesJson = initialReplacementsJson,
+                                    pendingReplacementRulesJson = null,
                                     offlineMode = opened.offlineMode,
                                     opening = false,
                                     openError = null,
@@ -7425,9 +7506,10 @@ class AppViewModel(context: Context) {
         }
     }
 
-    fun editArchiveBookMark(
+    internal fun editArchiveBookMark(
         mark: app.bookdock.android.model.ReaderMark,
         target: app.bookdock.android.model.BookArchiveTarget,
+        imageStore: app.bookdock.android.ui.reader.IdeaImages? = null,
         onCommitted: (() -> Unit)? = null,
     ) {
         if (_state.value.archiveBookMarks.none { it.id == mark.id }) return
@@ -7436,7 +7518,53 @@ class AppViewModel(context: Context) {
                 withContext(Dispatchers.IO) {
                     app.bookdock.android.data.device.DeviceReadingRecords(vault, target.bookId).edit(mark)
                 }
-            } else checkNotNull(server).editMark(mark)
+            } else {
+                uploadStagedIdeaImagesAndEdit(checkNotNull(server), target.bookId, mark, imageStore)
+            }
+        }
+    }
+
+    suspend fun loadIdeaSharingForEdit(
+        bookId: String,
+        revisionId: String?,
+    ): app.bookdock.android.model.ReaderIdeaSharing? {
+        val server = activeServer ?: return null
+        if (bookId.isBlank()) return null
+        return runCatching { server.ideaSharing(bookId, revisionId) }.getOrNull()
+    }
+
+    internal fun serverIdeaImages(bookId: String): app.bookdock.android.ui.reader.IdeaImages {
+        val acc = _state.value.connectedAccount ?: activeServer?.account
+        val bookKey = if (acc != null) {
+            ReadingContent.Server(acc, bookId, null, "", "personal", "epub").bookKey
+        } else {
+            "reader.server.idea.$bookId"
+        }
+        return app.bookdock.android.ui.reader.IdeaImages(remoteStore.imageDirectory(bookKey)) { activeServer }
+    }
+
+    private suspend fun uploadStagedIdeaImagesAndEdit(
+        server: app.bookdock.android.data.server.BookDockServer,
+        bookId: String,
+        mark: app.bookdock.android.model.ReaderMark,
+        imageStore: app.bookdock.android.ui.reader.IdeaImages?,
+    ): app.bookdock.android.model.ReaderMark {
+        val rawImages = mark.images.orEmpty()
+        val hasStaged = mark.type == app.bookdock.android.model.ReaderMarkType.NOTE &&
+            imageStore != null &&
+            bookId.isNotBlank() &&
+            rawImages.any { it.url == null }
+        if (!hasStaged) return server.editMark(mark)
+        val draftId = java.util.UUID.randomUUID().toString()
+        return try {
+            val uploaded = rawImages.map { img ->
+                if (img.url != null) img
+                else server.uploadIdeaImage(bookId, mark.id, draftId, img, imageStore!!.file(img))
+            }
+            server.editMark(mark.copy(images = uploaded), draftId)
+        } catch (error: Exception) {
+            runCatching { server.cancelImageDraft(draftId) }
+            throw error
         }
     }
 
@@ -9119,7 +9247,7 @@ class AppViewModel(context: Context) {
         scopeKey: String?,
     ): ByteArray? {
         if (scopeKey != _state.value.connectedAccount?.scopeKey) return null
-        if (item != null) loadCoverBytes(item)?.let { return it }
+        if (item != null) loadCoverBytes(item, CoverTier.SMALL)?.let { return it }
         if (stat.isDevice || scopeKey == null) return null
         val server = activeServer ?: return null
         if (server.account?.scopeKey != scopeKey) return null
@@ -9131,8 +9259,25 @@ class AppViewModel(context: Context) {
         return bytes
     }
 
-    fun peekCoverBytes(item: LibraryBookItem, tier: CoverTier = CoverTier.MEDIUM): ByteArray? =
-        coverCache.get(item.coverIdentity(_state.value.connectedAccount?.scopeKey, tier))
+    /** Returns cached bytes that satisfy `tier` (exact or higher tier) without a network fetch. */
+    fun peekCoverBytes(item: LibraryBookItem, tier: CoverTier = CoverTier.MEDIUM): ByteArray? {
+        val scope = _state.value.connectedAccount?.scopeKey
+        coverCache.get(item.coverIdentity(scope, tier))?.let { return it }
+        for (higher in tier.higherTiers) {
+            coverCache.get(item.coverIdentity(scope, higher))?.let { return it }
+        }
+        return null
+    }
+
+    /** Returns the best available cached bytes across all tiers (exact -> higher -> lower). */
+    fun peekAnyCoverBytes(item: LibraryBookItem, preferredTier: CoverTier = CoverTier.LARGE): ByteArray? {
+        peekCoverBytes(item, preferredTier)?.let { return it }
+        val scope = _state.value.connectedAccount?.scopeKey
+        for (lower in preferredTier.lowerTiers) {
+            coverCache.get(item.coverIdentity(scope, lower))?.let { return it }
+        }
+        return null
+    }
 
     suspend fun loadCoverBytes(item: LibraryBookItem, tier: CoverTier = CoverTier.MEDIUM): ByteArray? {
         val account = _state.value.connectedAccount
@@ -9141,6 +9286,9 @@ class AppViewModel(context: Context) {
         val cacheKey = item.coverIdentity(accountScope, tier)
         return withContext(Dispatchers.IO) {
             coverCache.get(cacheKey)?.let { return@withContext it }
+            for (higher in tier.higherTiers) {
+                coverCache.get(item.coverIdentity(accountScope, higher))?.let { return@withContext it }
+            }
             missingCovers.get(cacheKey)?.let { until ->
                 if (android.os.SystemClock.elapsedRealtime() < until) return@withContext null
             }
@@ -9150,11 +9298,18 @@ class AppViewModel(context: Context) {
                     else vault.coverFile(item.book.id).takeIf { it.exists() && it.length() > 0L }?.readBytes()
                 }
                 is LibraryBookItem.Server -> {
-                    val diskFile = accountScope?.let { scope ->
-                        File(File(coverDiskCacheRoot, scope), "${sha256Hex(cacheKey).take(24)}.bin")
+                    fun diskFileFor(key: String): File? = accountScope?.let { scope ->
+                        File(File(coverDiskCacheRoot, scope), "${sha256Hex(key).take(24)}.bin")
                     }
+                    val diskFile = diskFileFor(cacheKey)
+                    val higherDiskFile = tier.higherTiers
+                        .asSequence()
+                        .mapNotNull { diskFileFor(item.coverIdentity(accountScope, it)) }
+                        .firstOrNull { it.exists() && it.length() > 0L }
                     if (diskFile != null && diskFile.exists() && diskFile.length() > 0L) {
                         diskFile.readBytes()
+                    } else if (higherDiskFile != null) {
+                        higherDiskFile.readBytes()
                     } else {
                         if (server == null || server.account != account || activeServer !== server) return@withContext null
                         val deferred = coverInFlight.computeIfAbsent(cacheKey) {
@@ -9528,14 +9683,38 @@ class AppViewModel(context: Context) {
         }
     }
 
-    fun showToast(message: String) {
-        showActionToast(message, null, null)
+    fun showToast(
+        message: String,
+        style: app.bookdock.android.ui.components.BookdockToastStyle = inferToastStyle(message),
+    ) {
+        showActionToast(message, null, style, null)
     }
 
-    private fun showActionToast(message: String, actionLabel: String?, action: (() -> Unit)?) {
+    private fun inferToastStyle(message: String): app.bookdock.android.ui.components.BookdockToastStyle = when {
+        message.contains("失败") || message.contains("错误") || message.contains("无法") ||
+            message.contains("failed", ignoreCase = true) || message.contains("error", ignoreCase = true) ->
+            app.bookdock.android.ui.components.BookdockToastStyle.ERROR
+        message.contains("已保存") || message.contains("已上传") || message.contains("已下载") ||
+            message.contains("已复制") || message.contains("已导出") || message.contains("已完成") ||
+            message.contains("已还原") || message.contains("已删除") || message.contains("已移至") ||
+            message.contains("saved", ignoreCase = true) || message.contains("copied", ignoreCase = true) ||
+            message.contains("downloaded", ignoreCase = true) || message.contains("uploaded", ignoreCase = true) ->
+            app.bookdock.android.ui.components.BookdockToastStyle.SUCCESS
+        message.contains("网络") || message.contains("离线") || message.contains("暂不支持") ||
+            message.contains("offline", ignoreCase = true) ->
+            app.bookdock.android.ui.components.BookdockToastStyle.WARNING
+        else -> app.bookdock.android.ui.components.BookdockToastStyle.INFO
+    }
+
+    private fun showActionToast(
+        message: String,
+        actionLabel: String?,
+        style: app.bookdock.android.ui.components.BookdockToastStyle = inferToastStyle(message),
+        action: (() -> Unit)?,
+    ) {
         toastJob?.cancel()
         toastAction = action
-        _state.update { it.copy(toastMessage = message, toastActionLabel = actionLabel) }
+        _state.update { it.copy(toastMessage = message, toastStyle = style, toastActionLabel = actionLabel) }
         toastJob = scope.launch {
             delay(if (action == null) 2800L else 6000L)
             dismissToast()
@@ -9692,9 +9871,14 @@ class AppViewModel(context: Context) {
         server.deleteReview(reviewId)
     }
 
-    suspend fun editServerIdea(mark: app.bookdock.android.model.ReaderMark): Result<app.bookdock.android.model.ReaderMark> = runCatching {
+    internal suspend fun editServerIdea(
+        mark: app.bookdock.android.model.ReaderMark,
+        bookId: String? = null,
+        imageStore: app.bookdock.android.ui.reader.IdeaImages? = null,
+    ): Result<app.bookdock.android.model.ReaderMark> = runCatching {
         val server = activeServer ?: throw IllegalStateException("Not connected")
-        val updated = server.editMark(mark)
+        val resolvedBookId = bookId?.takeIf { it.isNotBlank() } ?: mark.bookId.orEmpty()
+        val updated = uploadStagedIdeaImagesAndEdit(server, resolvedBookId, mark, imageStore)
         server.invalidateProfileCaches()
         server.invalidateLibraryActivityCaches()
         updated

@@ -16,9 +16,12 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { getUserErrorMessage, getUserErrorNotification } from '@/lib/error-message'
 import { notify } from '@/lib/notifications'
 
+import { cn } from '@/lib/utils'
+
 import { useLocalReader } from '../../reading-data/reader-source-context'
 import { useAnnotations, useDeleteAnnotation, useUpdateAnnotation } from '../hooks/useAnnotations'
 import { useIdeaAction, useIdeaComposer, useIdeaDiscussion } from '../hooks/useIdeas'
+import { ChevronLeftIcon, QuoteLeftIcon } from './annotation-icons'
 import AnnotationInlineEditor from './AnnotationInlineEditor'
 import IdeaDetailCard from './IdeaDetailCard'
 import IdeaDiscussionPanel from './IdeaDiscussionPanel'
@@ -65,15 +68,15 @@ export default function IdeaDetailModal({ ideaId, bookVersionId, title, onClose,
   const modalVariant = theme === 'reader' ? 'reader' : 'default'
   if (source.isPending) {
     return (
-      <Modal title={title} onClose={onClose} closeLabel={_('library.close')} variant={modalVariant} size="xl" centered hideHeader contentClassName="!flex-none !overflow-hidden !p-0">
-        <div className="p-4"><div role="status" className="h-48 animate-pulse rounded-xl bg-stone-500/10" /></div>
+      <Modal title={title} onClose={onClose} closeLabel={_('library.close')} variant={modalVariant} size="xl" centered>
+        <div role="status" className="h-48 animate-pulse rounded-xl bg-stone-500/10" />
       </Modal>
     )
   }
   if (source.isError || !source.data) {
     return (
-      <Modal title={title} onClose={onClose} closeLabel={_('library.close')} variant={modalVariant} size="xl" centered hideHeader contentClassName="!flex-none !overflow-hidden !p-0">
-        <div className="p-4"><QueryErrorState isRetrying={source.isFetching} onRetry={() => void source.refetch()} /></div>
+      <Modal title={title} onClose={onClose} closeLabel={_('library.close')} variant={modalVariant} size="xl" centered>
+        <QueryErrorState isRetrying={source.isFetching} onRetry={() => void source.refetch()} />
       </Modal>
     )
   }
@@ -145,22 +148,63 @@ export default function IdeaDetailModal({ ideaId, bookVersionId, title, onClose,
       <Modal title={title} onClose={onClose} closeLabel={_('library.close')} variant={modalVariant} size="xl" centered hideHeader contentClassName="!flex-none !overflow-hidden !p-0">
         <div className="flex min-h-0 max-h-[calc(100dvh-2rem)] flex-col overflow-hidden">
           {editing ? (
-            <div className="p-4">
-              <AnnotationInlineEditor
-                saving={updateAnnotation.isPending}
-                error={editError}
-                initial={annotation.note ?? ''}
-                placeholder={_('annotation.notePlaceholder')}
-                onSave={handleSaveEdit}
-                bookVersionId={!local ? bookVersionId : undefined}
-                targetId={annotation.id}
-                initialImages={annotation.images}
-                initialVisibility={annotation.visibility ?? 'private'}
-                visibilityEligible={composer.data?.data.eligible}
-                sourceReadable={composer.data?.data.sourceReadable}
-                onCancel={() => { setEditing(false); setEditError(null) }}
-                theme={theme}
-              />
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className={cn(
+                'flex shrink-0 items-center gap-2 border-b border-stone-200/40 px-3 pt-3 pb-2 dark:border-stone-800/40',
+                theme === 'reader' ? 'bg-[var(--bd-read-bg)]' : 'bg-white dark:bg-stone-900',
+              )}>
+                <button
+                  type="button"
+                  disabled={updateAnnotation.isPending}
+                  onClick={() => { setEditing(false); setEditError(null) }}
+                  title={_('common.back')}
+                  aria-label={_('common.back')}
+                  className={cn(
+                    '-ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-stone-500/10 hover:text-current cursor-pointer disabled:opacity-40',
+                    theme === 'reader' ? 'text-[var(--bd-read-sub)]' : 'text-stone-500 dark:text-stone-400',
+                  )}
+                >
+                  <ChevronLeftIcon />
+                </button>
+                <span className="truncate text-sm font-semibold">{_('annotation.editNote')}</span>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto reader-scrollbar px-5 py-4 space-y-4">
+                {annotation.text?.trim() && (
+                  <div className="rounded-xl border border-stone-200/50 bg-stone-500/[0.04] p-3 text-left dark:border-stone-800/50 dark:bg-stone-500/[0.08]">
+                    <div className={cn('flex items-center gap-1.5', theme === 'reader' ? 'text-[var(--bd-read-sub)]' : 'text-stone-500 dark:text-stone-400')}>
+                      <QuoteLeftIcon height={13} />
+                    </div>
+                    <p className={cn('mt-1.5 line-clamp-3 whitespace-pre-wrap text-sm leading-6', theme === 'reader' ? 'text-[var(--bd-read-sub)]' : 'text-stone-500 dark:text-stone-400')}>
+                      {annotation.text}
+                    </p>
+                  </div>
+                )}
+                <div className={cn(
+                  'rounded-xl border p-3.5',
+                  theme === 'reader'
+                    ? 'border-[var(--bd-read-accent)]/35 bg-stone-500/[0.03]'
+                    : 'border-stone-200/80 bg-stone-50/60 dark:border-stone-800 dark:bg-stone-900/50',
+                )}>
+                  <AnnotationInlineEditor
+                    saving={updateAnnotation.isPending}
+                    error={editError}
+                    initial={annotation.note ?? ''}
+                    placeholder={_('annotation.notePlaceholder')}
+                    onSave={handleSaveEdit}
+                    bookVersionId={!local ? bookVersionId : undefined}
+                    targetId={annotation.id}
+                    initialImages={annotation.images}
+                    initialVisibility={annotation.visibility ?? 'private'}
+                    visibilityEligible={composer.data?.data.eligible}
+                    sourceReadable={composer.data?.data.sourceReadable}
+                    onCancel={() => { setEditing(false); setEditError(null) }}
+                    theme={theme}
+                    closeOnOutsideClick={false}
+                    minRows={4}
+                    className="p-0"
+                  />
+                </div>
+              </div>
             </div>
           ) : (
             <IdeaDetailCard

@@ -188,7 +188,12 @@ struct ReaderIdeaPopoverContent: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
                 .padding(.bottom, 10)
-                .frame(minWidth: 212, idealWidth: 256, maxWidth: 300, alignment: .leading)
+                .frame(
+                    minWidth: isInlineEditing ? 280 : 212,
+                    idealWidth: isInlineEditing ? 320 : 256,
+                    maxWidth: isInlineEditing ? 360 : 300,
+                    alignment: .leading
+                )
                 .fixedSize(horizontal: false, vertical: true)
                 .contentShape(Rectangle())
                 .simultaneousGesture(
@@ -543,94 +548,113 @@ struct ReaderIdeaPopoverContent: View {
                 .foregroundStyle(.red)
         }
 
-        HStack(spacing: 10) {
-            let atLimit = editImages.count >= Self.maxImages
-            PhotosPicker(
-                selection: $editSelectedPhotos,
-                maxSelectionCount: max(1, Self.maxImages - editImages.count),
-                matching: .images
-            ) {
-                Image(systemName: "photo")
-                    .font(.subheadline)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .tint(.secondary)
-            .foregroundStyle(.secondary)
-            .disabled(editProcessingImages || atLimit)
-            .accessibilityLabel(bookDockText("从相册选择"))
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                let atLimit = editImages.count >= Self.maxImages
+                PhotosPicker(
+                    selection: $editSelectedPhotos,
+                    maxSelectionCount: max(1, Self.maxImages - editImages.count),
+                    matching: .images
+                ) {
+                    Image(systemName: "photo")
+                        .font(.subheadline)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .tint(.secondary)
+                .foregroundStyle(.secondary)
+                .disabled(editProcessingImages || atLimit)
+                .accessibilityLabel(bookDockText("从相册选择"))
 
-            Button {
-                editImportingFiles = true
-            } label: {
-                Image(systemName: "folder")
-                    .font(.subheadline)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(editProcessingImages || atLimit)
-            .foregroundStyle(.secondary)
-            .accessibilityLabel(bookDockText("选择文件"))
-
-            if isRemote && editVisibilityEligible {
-                Menu {
-                    Button {
-                        editVisibility = .private
-                        editUserChangedVisibility = true
-                    } label: {
-                        Label(bookDockText("私密"), systemImage: editVisibility == .private ? "checkmark" : "lock")
-                    }
-                    Button {
-                        editVisibility = .shared
-                        editUserChangedVisibility = true
-                    } label: {
-                        Label(bookDockText("共享"), systemImage: editVisibility == .shared ? "checkmark" : "globe")
-                    }
+                Button {
+                    editImportingFiles = true
                 } label: {
+                    Image(systemName: "folder")
+                        .font(.subheadline)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(editProcessingImages || atLimit)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(bookDockText("选择文件"))
+
+                if !editImages.isEmpty || editProcessingImages {
                     HStack(spacing: 4) {
-                        Image(systemName: editVisibility == .shared ? "globe" : "lock.fill")
-                            .font(.caption2)
-                        Text(editVisibility == .shared ? bookDockText("共享") : bookDockText("私密"))
-                            .font(.caption.weight(.medium))
+                        if editProcessingImages {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text("\(editImages.count)/\(Self.maxImages)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color(.tertiarySystemFill), in: Capsule())
                 }
-                .accessibilityLabel(bookDockText("可见性"))
+
+                Spacer(minLength: 4)
+
+                if isRemote && editVisibilityEligible {
+                    Menu {
+                        Button {
+                            editVisibility = .private
+                            editUserChangedVisibility = true
+                        } label: {
+                            Label(bookDockText("私密"), systemImage: editVisibility == .private ? "checkmark" : "lock")
+                        }
+                        Button {
+                            editVisibility = .shared
+                            editUserChangedVisibility = true
+                        } label: {
+                            Label(bookDockText("共享"), systemImage: editVisibility == .shared ? "checkmark" : "globe")
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: editVisibility == .shared ? "globe" : "lock.fill")
+                                .font(.caption2)
+                            Text(editVisibility == .shared ? bookDockText("共享") : bookDockText("私密"))
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color(.tertiarySystemFill), in: Capsule())
+                    }
+                    .accessibilityLabel(bookDockText("可见性"))
+                }
             }
 
-            Spacer()
+            HStack(spacing: 10) {
+                Spacer()
 
-            Button(bookDockText("取消")) {
-                cleanupInlineStagedImages()
-                inlineEditingID = nil
-            }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .buttonStyle(.plain)
-
-            Button(bookDockText("保存")) {
-                do {
-                    try onInlineSave(
-                        item.mark,
-                        editText,
-                        editImages,
-                        (isRemote && editVisibilityEligible) ? editVisibility : nil
-                    )
-                    editNewlyStaged.removeAll()
+                Button(bookDockText("取消")) {
+                    cleanupInlineStagedImages()
                     inlineEditingID = nil
-                } catch {
-                    editErrorMessage = error.localizedDescription
                 }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+
+                Button(bookDockText("保存")) {
+                    do {
+                        try onInlineSave(
+                            item.mark,
+                            editText,
+                            editImages,
+                            (isRemote && editVisibilityEligible) ? editVisibility : nil
+                        )
+                        editNewlyStaged.removeAll()
+                        inlineEditingID = nil
+                    } catch {
+                        editErrorMessage = error.localizedDescription
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .tint(.blue)
+                .disabled(!canSaveInlineEdit || editProcessingImages)
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .controlSize(.small)
-            .tint(.blue)
-            .disabled(!canSaveInlineEdit || editProcessingImages)
         }
     }
 

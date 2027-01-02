@@ -18,8 +18,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.ui.res.stringResource
+import app.bookdock.android.R
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -34,6 +38,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -99,6 +104,19 @@ internal fun rememberCollapsingHeaderScrollConnection(
 }
 
 /**
+ * Consumes unconsumed taps, long-presses, and drags on floating chrome (top/bottom bars)
+ * after child controls have had their turn, so touches never pass through to scrolling content underneath.
+ */
+internal fun Modifier.consumeChromePointers(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent()
+            event.changes.forEach { it.consume() }
+        }
+    }
+}
+
+/**
  * Shared iOS-style large-title top bar: compact inline title fades in as the large title collapses,
  * actions stay pinned to the compact row, and the bar stays visually transparent (matching the
  * page background) until scrolling content actually passes underneath it.
@@ -144,6 +162,7 @@ fun BookdockCollapsingTopBar(
         modifier = modifier
             .fillMaxWidth()
             .then(frostModifier)
+            .consumeChromePointers()
             .padding(top = app.bookdock.android.ui.stableStatusTopPadding()),
     ) {
         Box(
@@ -217,4 +236,75 @@ internal fun collapsedFractionOf(collapse: HeaderOffset, maxCollapsePx: Float): 
 internal fun rememberContentUnderTopBar(scrollState: ScrollState): Boolean {
     val under = remember(scrollState) { derivedStateOf { scrollState.value > 0 } }
     return under.value
+}
+
+/**
+ * Canonical subpage top navigation bar using the iOS-aligned `<` back chevron,
+ * centered title, `stableStatusTopPadding()`, and optional Haze frost + hairline divider.
+ */
+@Composable
+fun BookdockSubpageTopBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    backContentDescription: String = stringResource(R.string.action_back),
+    background: Color = BookdockTheme.colors.groupedCanvas,
+    hazeState: HazeState? = null,
+    showDivider: Boolean = false,
+    trailing: @Composable RowScope.() -> Unit = {},
+) {
+    val colors = BookdockTheme.colors
+    val frostModifier = if (hazeState != null && showDivider) {
+        Modifier.hazeEffect(
+            state = hazeState,
+            style = bookdockFrostStyle(
+                tintAlpha = if (colors.isDark) 0.78f else 0.82f,
+                backgroundColor = background,
+            ),
+        )
+    } else {
+        Modifier
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(frostModifier)
+            .consumeChromePointers()
+            .padding(top = app.bookdock.android.ui.stableStatusTopPadding()),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .padding(horizontal = 8.dp),
+        ) {
+            BookdockIconButton(
+                icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                contentDescription = backContentDescription,
+                onClick = onBack,
+                iconSize = 24.dp,
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
+            Text(
+                text = title,
+                fontSize = 16.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 72.dp),
+            )
+            Row(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                content = trailing,
+            )
+        }
+        if (showDivider) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.hairline)
+        }
+    }
 }

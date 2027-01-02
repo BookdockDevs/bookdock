@@ -38,6 +38,15 @@ export default function ContentImagePreview({ images: sourceImages, initialIndex
       panelClassName="max-h-[90vh] bg-black/90"
       contentClassName="relative flex items-center justify-center !p-4 sm:!p-6"
     >
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label={_('library.close')}
+        title={_('library.close')}
+        className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-lg text-white transition-colors hover:bg-black/80 cursor-pointer"
+      >
+        ×
+      </button>
       <img src={image.url || undefined} alt={image.name} className="max-h-[calc(90vh-3rem)] max-w-full object-contain" />
       {images.length > 1 && (
         <>

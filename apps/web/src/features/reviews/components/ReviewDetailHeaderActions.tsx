@@ -93,7 +93,7 @@ export default function ReviewDetailHeaderActions({
   return (
     <InteractionHeaderActions
       liked={local ? false : review.liked}
-      onToggleLike={toggleLike}
+      onToggleLike={local ? undefined : toggleLike}
       isLikePending={local ? false : likeAction.isPending}
       canLike={!local && Boolean(user)}
       onCopy={handleCopy}

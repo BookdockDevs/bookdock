@@ -392,6 +392,25 @@ struct DiscussionDetailView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if server != nil && selectedTab == .comments && isSharedSubject {
                 composerBar
+            } else if let errorMessage, (review != nil || idea != nil || localMark != nil) {
+                HStack(spacing: 8) {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        self.errorMessage = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.regularMaterial)
+                .overlay(alignment: .top) { Divider() }
             }
         }
         .navigationTitle(review != nil ? bookDockText("书评详情") : bookDockText("想法详情"))
@@ -1172,13 +1191,13 @@ struct DiscussionDetailView: View {
                 Button {
                     submitComment()
                 } label: {
-                    Image(systemName: "arrow.up.circle.fill")
+                    Image(systemName: editingComment != nil ? "checkmark.circle.fill" : "arrow.up.circle.fill")
                         .font(.title2)
                         .foregroundStyle(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || mutating ? Color.secondary.opacity(0.4) : Color.primary)
                         .frame(width: 34, height: 34)
                 }
                 .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || mutating)
-                .accessibilityLabel(bookDockText("发送"))
+                .accessibilityLabel(editingComment != nil ? bookDockText("保存") : bookDockText("发送"))
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 10)

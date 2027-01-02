@@ -223,7 +223,7 @@ internal fun ReaderIdeaPopover(
             modifier = Modifier
                 .offset { placement.offset }
                 .graphicsLayer { alpha = if (measured) 1f else 0f }
-                .widthIn(min = 216.dp, max = 264.dp)
+                .widthIn(min = if (isEditing) 280.dp else 216.dp, max = if (isEditing) 336.dp else 264.dp)
                 .onSizeChanged { size ->
                     cardWidthPx = size.width
                     cardHeightPx = size.height
@@ -649,7 +649,23 @@ internal fun ReaderIdeaListSheet(
                     modifier = Modifier.weight(1f),
                 )
                 items.firstOrNull()?.let { primary ->
-                    androidx.compose.material3.TextButton({ onWriteOwn(primary) }) { Text(stringResource(R.string.idea_write_mine)) }
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .clip(CircleShape)
+                            .background(colors.groupedCanvas)
+                            .border(0.5.dp, colors.hairline, CircleShape)
+                            .clickable(role = Role.Button) { onWriteOwn(primary) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.idea_write_mine),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.ink,
+                        )
+                    }
                 }
                 BookdockCloseButton(
                     contentDescription = stringResource(R.string.action_close),
@@ -685,7 +701,7 @@ internal fun ReaderIdeaListSheet(
                             Text(authorLabel,
                                 fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
-                                color = if (item.own) androidx.compose.material3.MaterialTheme.colorScheme.primary else colors.inkSecondary)
+                                color = if (item.own) colors.ink else colors.inkSecondary)
                             if (time != null) Text("· $time", color = colors.inkTertiary, fontSize = 12.sp)
                             Spacer(Modifier.weight(1f))
                             statsLabel?.let { Text(it, color = colors.inkSecondary, fontSize = 11.sp) }

@@ -38,7 +38,7 @@ export default function ListItemInfo({ book }: ListItemInfoProps) {
       if (displayProgress != null) {
         parts.push({
           key: 'progress',
-          text: _('library.listInfoProgress', { n: displayProgress }),
+          text: displayProgress,
           className: 'font-mono font-medium text-stone-600 dark:text-stone-300',
         })
       }

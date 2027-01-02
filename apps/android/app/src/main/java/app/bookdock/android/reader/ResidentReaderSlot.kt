@@ -32,6 +32,7 @@ object ResidentReaderSlot {
         val ready: ReaderBridgeEvent.Ready,
         val position: ReaderBridgeEvent.Relocate,
         val displayedProgressVersion: Long?,
+        val replacementRulesJson: String? = null,
     )
 
     private var parked: Parked? = null
@@ -55,11 +56,18 @@ object ResidentReaderSlot {
         mainHandler.postDelayed({ release() }, 5 * 60_000L)
     }
 
-    fun take(context: Context, key: String, source: PublicationSource, progress: ReadingProgress?): Parked? {
+    fun take(
+        context: Context,
+        key: String,
+        source: PublicationSource,
+        progress: ReadingProgress?,
+        expectedReplacementRulesJson: String? = null,
+    ): Parked? {
         val candidate = parked ?: return null
-        // Manifest equality includes the live server connection. A newer position must win.
+        // Manifest equality includes the live server connection. A newer position or changed replacements must win.
         if (candidate.view.context !== context || candidate.bookKey != key ||
             candidate.view.source != source ||
+            (expectedReplacementRulesJson != null && candidate.replacementRulesJson != expectedReplacementRulesJson) ||
             !canResumePosition(candidate.position.cfi, candidate.displayedProgressVersion, progress) ||
             isMemoryTight(context)
         ) {

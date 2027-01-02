@@ -3,9 +3,7 @@ package app.bookdock.android.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,7 +24,7 @@ internal fun BookdockSkeleton(layout: SkeletonLayout, modifier: Modifier = Modif
     val colors = BookdockTheme.colors
     val color = colors.ink.copy(alpha = 0.075f)
     @Composable fun block(size: Modifier, round: Boolean = false) {
-        Box(size.background(color, if (round) CircleShape else RoundedCornerShape(6.dp)))
+        Box(size.background(color, if (round) CircleShape else ContinuousRoundedCornerShape(6.dp)))
     }
     BookdockDelayedLoading {
         val cards = layout == SkeletonLayout.NOTES || layout == SkeletonLayout.METRIC_GRID
@@ -94,7 +92,7 @@ internal fun BookdockSkeleton(layout: SkeletonLayout, modifier: Modifier = Modif
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         repeat(2) {
                             Column(
-                                Modifier.weight(1f).background(colors.surface, RoundedCornerShape(16.dp)).padding(14.dp),
+                                Modifier.weight(1f).background(colors.surface, ContinuousRoundedCornerShape(14.dp)).padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -171,6 +169,9 @@ internal fun BookdockLoadFailure(message: String, onRetry: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(message, color = colors.inkSecondary, fontSize = 14.sp, textAlign = TextAlign.Center)
-        TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry), color = colors.ink) }
+        BookdockTextAction(
+            text = stringResource(R.string.action_retry),
+            onClick = onRetry,
+        )
     }
 }

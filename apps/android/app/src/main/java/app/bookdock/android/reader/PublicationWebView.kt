@@ -301,6 +301,9 @@ class PublicationWebView(
 ) : WebView(context) {
 
     // Mutable so a parked instance can serve a new reader session (ResidentReaderSlot):
+    @Volatile
+    internal var appliedReplacementRulesJson: String? = null
+        private set
     // the generation guards stale bridge events, the listener rewires to the new screen.
     @Volatile private var activeGeneration = sessionGeneration
     @Volatile private var eventListener: ((Long, ReaderBridgeEvent) -> Unit)? = onEvent
@@ -509,9 +512,11 @@ class PublicationWebView(
                     }
                     "resolve-replacement-rules" -> {
                         CoroutineScope(publicationRequests + Dispatchers.Main.immediate).launch {
-                            val rulesArray = runCatching {
-                                JSONArray(resolveReplacementRules?.invoke() ?: "[]")
-                            }.getOrElse { JSONArray() }
+                            val resolved = runCatching {
+                                resolveReplacementRules?.invoke() ?: "[]"
+                            }.getOrElse { "[]" }
+                            appliedReplacementRulesJson = resolved
+                            val rulesArray = runCatching { JSONArray(resolved) }.getOrElse { JSONArray() }
                             reply.postMessage(JSONObject()
                                 .put("type", "replacement-rules")
                                 .put("rules", rulesArray)
@@ -982,8 +987,11 @@ class PublicationWebView(
         put("touchAnnotationHitArea", true)
         put("deferInitialPosition", true)
         put("trackReadingActivity", true)
-        // Caps the user-requested side gutters; tablet tier matches the iOS 120pt limit.
-        put("nativeGutterLimit", if (resources.configuration.smallestScreenWidthDp >= 600) 120 else 44)
+        // Caps the user-requested side gutters; regular-width tier matches the iOS 120pt limit.
+        put(
+            "nativeGutterLimit",
+            if (resources.configuration.screenWidthDp >= 600 || resources.configuration.smallestScreenWidthDp >= 600) 120 else 44,
+        )
         put("progress", initialProgress?.toRestoreJson())
         if (source is PublicationSource.LocalFile) {
             put("localArchiveSize", source.file.length())

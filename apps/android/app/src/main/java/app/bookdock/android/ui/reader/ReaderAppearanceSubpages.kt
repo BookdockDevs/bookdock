@@ -20,7 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
@@ -445,11 +445,13 @@ internal fun ReaderLayoutSubpage(
                 },
             )
             BookdockInsetDivider(startIndent = 16.dp)
+            val isRegularWidth = app.bookdock.android.ui.components.isBookdockRegularWidth()
+            val maxVerticalPadding = if (isRegularWidth) 120 else 80
             StepperSettingRow(
                 title = stringResource(R.string.reader_vertical_padding),
-                valueText = vPadding.toString(),
+                valueText = vPadding.coerceAtMost(maxVerticalPadding).toString(),
                 canDecrease = vPadding > 0,
-                canIncrease = vPadding < 80,
+                canIncrease = vPadding < maxVerticalPadding,
                 onDecrease = {
                     onUpdateConfig {
                         val next = (vPadding - 4).coerceAtLeast(0)
@@ -458,11 +460,37 @@ internal fun ReaderLayoutSubpage(
                 },
                 onIncrease = {
                     onUpdateConfig {
-                        val next = (vPadding + 4).coerceAtMost(80)
+                        val next = (vPadding + 4).coerceAtMost(maxVerticalPadding)
                         if (scrollMode) it.copy(scrollVerticalPadding = next) else it.copy(verticalPadding = next)
                     }
                 },
             )
+            if (isRegularWidth) {
+                BookdockInsetDivider(startIndent = 14.dp)
+                val currentPageWidth = if (scrollMode) config.scrollPageWidth else config.pageWidth
+                StepperSettingRow(
+                    title = stringResource(R.string.reader_page_width),
+                    valueText = if (currentPageWidth <= 0) {
+                        stringResource(R.string.reader_page_width_auto)
+                    } else {
+                        "${currentPageWidth} px"
+                    },
+                    canDecrease = currentPageWidth > 0,
+                    canIncrease = currentPageWidth < 1400,
+                    onDecrease = {
+                        onUpdateConfig {
+                            val next = if (currentPageWidth <= 400) 0 else currentPageWidth - 50
+                            if (scrollMode) it.copy(scrollPageWidth = next) else it.copy(pageWidth = next)
+                        }
+                    },
+                    onIncrease = {
+                        onUpdateConfig {
+                            val next = if (currentPageWidth <= 0) 650 else (currentPageWidth + 50).coerceAtMost(1400)
+                            if (scrollMode) it.copy(scrollPageWidth = next) else it.copy(pageWidth = next)
+                        }
+                    },
+                )
+            }
         }
 
         BookdockGroupedCard(shape = BookdockShapeTokens.card) {
@@ -798,7 +826,7 @@ internal fun SubpageScaffold(
                 .padding(horizontal = 6.dp),
         ) {
             BookdockIconButton(
-                icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                 contentDescription = stringResource(R.string.action_back),
                 iconSize = 19.dp,
                 onClick = onBack,

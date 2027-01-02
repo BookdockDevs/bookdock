@@ -169,6 +169,7 @@ struct ReadingScreen: View {
     @State var replacementRules: [ReaderReplacementRule]?
     @State var replacementRefreshID = UUID()
     @State var hasPresentedPublication = false
+    @State var hasUserNavigated = false
     @State var replacementVersion = 0
     @State var replacementCounts: [String: Int] = [:]
     @State var replacementCountsKey: String?

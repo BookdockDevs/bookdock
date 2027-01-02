@@ -32,7 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Description
@@ -272,7 +272,7 @@ fun ProfileScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                     contentDescription = stringResource(R.string.action_back),
                     tint = colors.ink,
                     modifier = Modifier.size(22.dp),
@@ -982,10 +982,14 @@ internal fun ShowcaseBookCard(
     var loadedCoverBytes by remember(item.stableId, coverIdentity, overrideCoverBytes != null) {
         mutableStateOf(if (overrideCoverBytes != null) null else peekCover?.invoke(item, CoverTier.SMALL))
     }
+    var coverLoadFinished by remember(item.stableId, coverIdentity, overrideCoverBytes != null) {
+        mutableStateOf(overrideCoverBytes != null || loadedCoverBytes != null || !item.hasConfirmedCover)
+    }
     LaunchedEffect(item.stableId, coverIdentity, overrideCoverBytes != null) {
         if (overrideCoverBytes == null && loadedCoverBytes == null && loadCover != null) {
             loadedCoverBytes = runCatching { loadCover(item, CoverTier.SMALL) }.getOrNull()
         }
+        coverLoadFinished = true
     }
     val coverBytes = overrideCoverBytes ?: loadedCoverBytes
     Surface(
@@ -1013,6 +1017,7 @@ internal fun ShowcaseBookCard(
                 compact = true,
                 tier = CoverTier.SMALL,
                 coverIdentity = coverIdentity,
+                showQuietPlaceholder = item.hasConfirmedCover && !coverLoadFinished,
                 modifier = Modifier
                     .width(48.dp)
                     .height(68.dp),

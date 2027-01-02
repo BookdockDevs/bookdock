@@ -25,11 +25,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -317,39 +315,44 @@ fun DictionaryRuleEditorSheet(
                     }
                 }
 
+                // Type picker sits directly on the grouped canvas, never wrapped inside a card
+                if (editable) {
+                    BookdockSegmentedControl(
+                        options = listOf(
+                            stringResource(R.string.dict_editor_type_online),
+                            stringResource(R.string.dict_editor_type_external),
+                        ),
+                        selectedIndex = if (external) 1 else 0,
+                        onSelect = { index ->
+                            external = index == 1
+                            clearPreview()
+                        },
+                    )
+                }
+
                 // Basic info
                 BookdockGroupedCard(shape = BookdockShapeTokens.card) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         BookdockTextField(
                             value = name,
                             onValueChange = { name = it },
                             placeholder = stringResource(R.string.dict_editor_name),
                             singleLine = true,
+                            bordered = false,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                         )
-                        if (editable) {
-                            BookdockSegmentedControl(
-                                options = listOf(
-                                    stringResource(R.string.dict_editor_type_online),
-                                    stringResource(R.string.dict_editor_type_external),
-                                ),
-                                selectedIndex = if (external) 1 else 0,
-                                onSelect = { index ->
-                                    external = index == 1
-                                    clearPreview()
-                                },
-                            )
-                        } else if (item != null) {
+                        if (!editable && item != null) {
                             val label = if (!item.domain.isNullOrBlank()) {
                                 R.string.dict_editor_source to item.domain
                             } else if (item.fileNames.isNotEmpty()) {
                                 R.string.dict_editor_files to item.fileNames.joinToString(", ")
                             } else null
                             if (label != null) {
+                                BookdockInsetDivider(startIndent = 16.dp)
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
@@ -540,12 +543,10 @@ fun DictionaryRuleEditorSheet(
                                         inner()
                                     },
                                 )
-                                OutlinedButton(
+                                app.bookdock.android.ui.components.BookdockSecondaryButton(
                                     onClick = { submit(preview = true) },
                                     enabled = !busy && testWord.trim().isNotEmpty(),
-                                    shape = BookdockShapeTokens.control,
-                                    border = BorderStroke(0.5.dp, colors.cardBorder),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ink),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                 ) {
                                     Text(
                                         text = stringResource(R.string.dict_editor_test_preview),

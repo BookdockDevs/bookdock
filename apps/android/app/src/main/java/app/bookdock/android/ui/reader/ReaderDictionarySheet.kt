@@ -23,11 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -425,15 +423,13 @@ fun ReaderDictionarySheet(
                                         textAlign = TextAlign.Center,
                                     )
                                 }
-                                OutlinedButton(
+                                app.bookdock.android.ui.components.BookdockSecondaryButton(
                                     onClick = {
                                         val ok = SystemTextLookup.openProcessText(context, word, systemTitle)
                                         systemUnavailable = !ok
                                     },
                                     enabled = word.isNotEmpty(),
-                                    shape = BookdockShapeTokens.control,
-                                    border = BorderStroke(0.5.dp, colors.cardBorder),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ink),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                 ) {
                                     Text(
                                         text = stringResource(R.string.dict_open_system),
@@ -456,11 +452,9 @@ fun ReaderDictionarySheet(
                                     textAlign = TextAlign.Center,
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    OutlinedButton(
+                                    app.bookdock.android.ui.components.BookdockSecondaryButton(
                                         onClick = { startLookup(refresh = true) },
-                                        shape = BookdockShapeTokens.control,
-                                        border = BorderStroke(0.5.dp, colors.cardBorder),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ink),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                     ) {
                                         Text(
                                             text = stringResource(R.string.action_retry),
@@ -469,11 +463,9 @@ fun ReaderDictionarySheet(
                                     }
                                     val fb = fallbackUrl
                                     if (fb != null) {
-                                        OutlinedButton(
+                                        app.bookdock.android.ui.components.BookdockSecondaryButton(
                                             onClick = { SystemTextLookup.openExternalUrl(context, fb) },
-                                            shape = BookdockShapeTokens.control,
-                                            border = BorderStroke(0.5.dp, colors.cardBorder),
-                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.ink),
+                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                         ) {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Outlined.OpenInNew,

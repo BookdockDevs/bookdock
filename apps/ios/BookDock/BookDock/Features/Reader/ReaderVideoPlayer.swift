@@ -30,7 +30,7 @@ struct ReaderVideoPlayer: View {
                     } else {
                         ProgressView(bookDockText("正在加载视频…"))
                             .padding(16)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .allowsHitTesting(false)
                     }
                     Spacer()

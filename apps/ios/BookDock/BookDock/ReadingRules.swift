@@ -230,7 +230,13 @@ enum ReadingRules {
     static func cachedReplacements(for content: ReadingContent, server: BookDockServer) -> [ReaderReplacementRule] {
         guard let account = server.account, (try? server.readingScope(content)) != nil else { return [] }
         let cache = replacementCache(for: content, account: account)
-        return (try? JSONDecoder().decode([ReaderReplacementRule].self, from: Data(contentsOf: cache))) ?? []
+        if let data = try? Data(contentsOf: cache),
+           let rules = try? JSONDecoder().decode([ReaderReplacementRule].self, from: data) {
+            return rules
+        }
+        return server.cachedGlobalReplacementRules().filter {
+            $0.matchType == "pattern" && ($0.bookId == nil || $0.bookId?.isEmpty == true)
+        }
     }
 
     static func cacheReplacements(_ rules: [ReaderReplacementRule], for content: ReadingContent, account: ServerAccount) {

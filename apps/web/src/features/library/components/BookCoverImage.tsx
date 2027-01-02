@@ -23,6 +23,18 @@ const BOOK_SPINE_GRADIENT =
 const loadedCoverCache = new Set<string>()
 
 /**
+ * Derive the equivalent medium-tier URL for a large-tier cover URL so detail
+ * and editor views can bridge seamlessly from an already-loaded shelf cover.
+ */
+function deriveMediumBridgeSrc(source: string | null): string | null {
+  if (!source || source.startsWith('blob:') || !source.includes('size=large')) return null
+  const stripped = source.replace(/([?&])size=large(&|$)/, (_, prefix: string, suffix: string) =>
+    prefix === '?' && suffix === '&' ? '?' : suffix === '&' ? '&' : '',
+  )
+  return stripped !== source ? stripped : null
+}
+
+/**
  * The only cover fields this component reads. Narrowing the prop to exactly
  * these is what lets a shared library's version reuse the same cover as a
  * private book - the two carry their artwork under different row types, but the
@@ -84,7 +96,12 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
       : null)
     : coverSrc
   const isLocalBlob = Boolean(source?.startsWith('blob:'))
+  const isHeroTier = coverTier === 'large' || Boolean(source?.includes('size=large'))
   const isCached = Boolean(source && loadedCoverCache.has(source))
+  const mediumBridgeCandidate = deriveMediumBridgeSrc(source)
+  const bridgeSrc = !isCached && mediumBridgeCandidate && loadedCoverCache.has(mediumBridgeCandidate)
+    ? mediumBridgeCandidate
+    : null
   const [error, setError] = useState(false)
   const [loaded, setLoaded] = useState(isCached)
   const coverDisplayMode = useUiStore(selectCoverDisplayMode)
@@ -95,9 +112,15 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
   const isSm = size === 'sm'
   const isCard = size === 'card'
   const hasCover = Boolean(source) && !error
-  const isFramelessArtwork = frameless && coverFit === 'full' && hasCover && loaded
-  const isFullArtwork = !frameless && coverFit === 'full' && hasCover && loaded
-  const showPlaceholderText = !hasCover || !loaded
+  const isConfirmedCover = Boolean(book.coverKey) || Boolean(coverSrc && !coverSrc.includes('v=auto'))
+  const hasVisibleArtwork = hasCover && (loaded || Boolean(bridgeSrc))
+  const activeSrc = loaded ? source : (bridgeSrc ?? source)
+  const isFramelessArtwork = frameless && coverFit === 'full' && hasVisibleArtwork
+  const isFullArtwork = !frameless && coverFit === 'full' && hasVisibleArtwork
+  // Keep placeholder typography hidden while a known real cover is loading so
+  // image covers never flash a fake default cover; speculative EPUB auto-cover
+  // probes (v=auto) keep title text visible until artwork actually loads.
+  const showPlaceholderText = !hasCover || (!hasVisibleArtwork && !isConfirmedCover)
 
   useEffect(() => {
     setError(false)
@@ -144,21 +167,40 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
           >
             <img
               ref={(img) => {
-                if (img?.complete && img?.naturalWidth > 0 && !loaded) {
+                if (!bridgeSrc && img?.complete && img?.naturalWidth > 0 && !loaded) {
                   markLoaded()
                 }
               }}
-              src={source ?? undefined}
+              src={activeSrc ?? undefined}
               alt={book.title}
               decoding={isLocalBlob ? 'sync' : 'async'}
-              onLoad={markLoaded}
+              onLoad={bridgeSrc && !loaded ? undefined : markLoaded}
               className="block h-auto max-h-full w-auto max-w-full text-transparent"
               onError={() => {
-                if (source) loadedCoverCache.delete(source)
-                setError(true)
+                if (activeSrc) loadedCoverCache.delete(activeSrc)
+                if (!bridgeSrc || loaded) setError(true)
               }}
-              loading={isLocalBlob ? 'eager' : 'lazy'}
+              loading={isLocalBlob || isHeroTier ? 'eager' : 'lazy'}
             />
+            {bridgeSrc && !loaded && source && (
+              <img
+                ref={(img) => {
+                  if (img?.complete && img?.naturalWidth > 0 && !loaded) {
+                    markLoaded()
+                  }
+                }}
+                src={source}
+                alt=""
+                aria-hidden="true"
+                decoding="async"
+                loading="eager"
+                onLoad={markLoaded}
+                onError={() => {
+                  loadedCoverCache.delete(source)
+                }}
+                className="pointer-events-none absolute inset-0 h-full w-full opacity-0"
+              />
+            )}
             {spine && (
               <span className={cn('pointer-events-none absolute inset-0', BOOK_SPINE_GRADIENT)} />
             )}
@@ -229,41 +271,62 @@ export default function BookCoverImage({ book, size = 'md', showFormat = true, c
         </>
       ) : null}
 
-      {/* Keep the placeholder visible while the artwork is loading; its text is
-          hidden after load so transparent covers do not show duplicate titles.
-          text-transparent keeps the img's alt text (visible while the browser
-          re-decodes a cached cover after a remount) from flashing at the
-          top-left corner of the box. */}
+      {/* Keep a quiet palette surface while a known cover loads, and hide
+          placeholder typography once artwork is visible so transparent covers
+          never show duplicate titles. text-transparent keeps the img's alt
+          text (visible while the browser re-decodes a cached cover after a
+          remount) from flashing at the top-left corner of the box. */}
       {hasCover && (
-        <img
-          ref={(img) => {
-            if (img?.complete && img?.naturalWidth > 0 && !loaded) {
-              markLoaded()
-            }
-          }}
-          src={source ?? undefined}
-          alt={book.title}
-          decoding={isLocalBlob ? 'sync' : 'async'}
-          onLoad={markLoaded}
-          className={cn(
-            'block w-full text-transparent',
-            isFramelessArtwork
-              ? cn('h-auto border border-stone-200/80 shadow-xs dark:border-stone-700/60', BOOK_COVER_RADIUS)
-              : 'absolute inset-0 h-full',
-            isCached || isLocalBlob ? undefined : 'transition-opacity duration-300',
-            loaded ? 'opacity-100' : 'opacity-0',
-            isFramelessArtwork
-              ? undefined
-              : coverFit === 'full'
-                ? 'bg-stone-100 object-contain p-1 dark:bg-stone-800'
-                : 'object-cover',
+        <>
+          <img
+            ref={(img) => {
+              if (!bridgeSrc && img?.complete && img?.naturalWidth > 0 && !loaded) {
+                markLoaded()
+              }
+            }}
+            src={activeSrc ?? undefined}
+            alt={book.title}
+            decoding={isLocalBlob ? 'sync' : 'async'}
+            onLoad={bridgeSrc && !loaded ? undefined : markLoaded}
+            className={cn(
+              'block w-full text-transparent',
+              isFramelessArtwork
+                ? cn('h-auto border border-stone-200/80 shadow-xs dark:border-stone-700/60', BOOK_COVER_RADIUS)
+                : 'absolute inset-0 h-full',
+              isCached || isLocalBlob || Boolean(bridgeSrc) ? undefined : 'transition-opacity duration-300',
+              hasVisibleArtwork ? 'opacity-100' : 'opacity-0',
+              isFramelessArtwork
+                ? undefined
+                : coverFit === 'full'
+                  ? 'bg-stone-100 object-contain p-1 dark:bg-stone-800'
+                  : 'object-cover',
+            )}
+            onError={() => {
+              if (activeSrc) loadedCoverCache.delete(activeSrc)
+              if (!bridgeSrc || loaded) setError(true)
+            }}
+            loading={isLocalBlob || isHeroTier ? 'eager' : 'lazy'}
+          />
+          {bridgeSrc && !loaded && source && (
+            <img
+              ref={(img) => {
+                if (img?.complete && img?.naturalWidth > 0 && !loaded) {
+                  markLoaded()
+                }
+              }}
+              src={source}
+              alt=""
+              aria-hidden="true"
+              decoding="async"
+              loading="eager"
+              onLoad={markLoaded}
+              onError={() => {
+                loadedCoverCache.delete(source)
+              }}
+              className="pointer-events-none absolute inset-0 h-full w-full opacity-0"
+            />
           )}
-          onError={() => {
-            if (source) loadedCoverCache.delete(source)
-            setError(true)
-          }}
-          loading={isLocalBlob ? 'eager' : 'lazy'}
-        />
+        </>
       )}
 
       {/* Shared spine crease lighting for both placeholders and real covers */}

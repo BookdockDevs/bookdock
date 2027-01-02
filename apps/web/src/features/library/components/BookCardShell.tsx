@@ -90,8 +90,7 @@ export default function BookCardShell({
   const showTitle = activeFields.includes('title')
   const authorText = formatAuthorList(row.authors, row.author ?? '')
   const showAuthor = activeFields.includes('author') && Boolean(authorText)
-  const displayProgress = activeFields.includes('progress') && !trashCard ? formatDisplayProgress(row.progress) : null
-  const progressText = displayProgress != null ? `${displayProgress}%` : null
+  const progressText = activeFields.includes('progress') && !trashCard ? formatDisplayProgress(row.progress) : null
   const hasSubtitle = showAuthor || Boolean(progressText)
   const hasCardInfo = showTitle || hasSubtitle || !!infoFooter
 

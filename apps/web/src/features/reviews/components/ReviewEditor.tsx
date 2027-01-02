@@ -252,13 +252,13 @@ export default function ReviewEditor({
             {isSource && uploads}
             <button
               type="button"
-              disabled={save.isPending || (!isSource && !visualAvailable)}
+              disabled={save.isPending || !visualAvailable}
               onClick={toggleSource}
               title={isSource ? _('review.visualEdit') : _('review.sourceEdit')}
               aria-label={isSource ? _('review.visualEdit') : _('review.sourceEdit')}
               aria-pressed={isSource}
               className={cn(
-                'flex h-8 w-8 items-center justify-center rounded-lg transition-colors',
+                'flex h-8 w-8 items-center justify-center rounded-lg transition-colors disabled:cursor-not-allowed disabled:opacity-40',
                 isSource
                   ? 'bg-stone-200 text-stone-900 hover:bg-stone-300 dark:bg-stone-700 dark:text-stone-100 dark:hover:bg-stone-600'
                   : 'text-stone-500 hover:bg-stone-100 hover:text-stone-800 dark:text-stone-400 dark:hover:bg-stone-800 dark:hover:text-stone-200',

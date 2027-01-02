@@ -6,7 +6,7 @@ import UIKit
 /// Server cover derivative tiers (width caps in pixels), mirroring
 /// `COVER_TIER_WIDTH` in apps/server/src/lib/cover.ts. Cover responses are
 /// cached as immutable, so a tier's pixels never change in place.
-enum CoverTier: String {
+enum CoverTier: String, CaseIterable {
     case small
     case medium
     case large
@@ -21,6 +21,24 @@ enum CoverTier: String {
 
     /// Longest-edge decode bound for a 2:3 portrait cover at this tier width.
     var maxPixelSize: CGFloat { width * 1.5 }
+
+    /// Strictly larger tiers that can satisfy this tier without another network fetch.
+    var higherTiers: [CoverTier] {
+        switch self {
+        case .small: return [.large, .medium]
+        case .medium: return [.large]
+        case .large: return []
+        }
+    }
+
+    /// Strictly smaller tiers (highest resolution first) usable as an immediate bridge while loading.
+    var lowerTiers: [CoverTier] {
+        switch self {
+        case .large: return [.medium, .small]
+        case .medium: return [.small]
+        case .small: return []
+        }
+    }
 
     /// Older servers ignore unknown `size` tiers and answer with the medium
     /// derivative. Refuse to persist those bytes under a larger tier's disk key,
@@ -38,7 +56,8 @@ final class DiskImageCache: @unchecked Sendable {
     private static let maxDiskBytes: Int64 = 150 * 1024 * 1024
     private static let maxDiskFiles = 1_500
     private let directory: URL
-    private let queue = DispatchQueue(label: "local.bookdock.DiskImageCache", qos: .utility)
+    private let readQueue = DispatchQueue(label: "local.bookdock.DiskImageCache.read", qos: .userInitiated, attributes: .concurrent)
+    private let writeQueue = DispatchQueue(label: "local.bookdock.DiskImageCache.write", qos: .utility)
     private var writesSincePrune = 0
 
     private init() {
@@ -80,18 +99,33 @@ final class DiskImageCache: @unchecked Sendable {
     }
 
     func loadImage(for key: String, fallbackKey: String? = nil, maxPixelSize: CGFloat = 540) async -> UIImage? {
-        let url = fileURL(for: key)
-        let candidates = [url] + (fallbackKey.map { [fileURL(for: $0)] } ?? [])
+        let keys = [key] + (fallbackKey.map { [$0] } ?? [])
+        return await loadFirstAvailableImage(keys: keys, migrateFrom: fallbackKey, to: key, maxPixelSize: maxPixelSize)?.image
+    }
+
+    /// Reads and decodes the first available image among `keys` on a concurrent
+    /// user-initiated queue so cold-start reads never stall behind disk writes or pruning.
+    func loadFirstAvailableImage(
+        keys: [String],
+        migrateFrom legacyKey: String? = nil,
+        to targetKey: String? = nil,
+        maxPixelSize: CGFloat = 540
+    ) async -> (image: UIImage, matchedKey: String)? {
+        guard !keys.isEmpty else { return nil }
+        let candidates = keys.map { (key: $0, url: fileURL(for: $0)) }
         return await withCheckedContinuation { continuation in
-            queue.async {
+            readQueue.async {
                 for candidate in candidates {
-                    guard let data = try? Data(contentsOf: candidate),
+                    guard let data = try? Data(contentsOf: candidate.url),
                           let image = Self.decodeThumbnail(data: data, maxPixelSize: maxPixelSize) else { continue }
-                    try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: candidate.path)
-                    if candidate != url {
-                        self.store(data, for: key)
+                    let path = candidate.url.path
+                    self.writeQueue.async {
+                        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path)
                     }
-                    continuation.resume(returning: image)
+                    if let legacyKey, let targetKey, candidate.key == legacyKey, targetKey != legacyKey {
+                        self.store(data, for: targetKey)
+                    }
+                    continuation.resume(returning: (image, candidate.key))
                     return
                 }
                 continuation.resume(returning: nil)
@@ -101,7 +135,7 @@ final class DiskImageCache: @unchecked Sendable {
 
     func store(_ data: Data, for key: String) {
         let url = fileURL(for: key)
-        queue.async { [weak self] in
+        writeQueue.async { [weak self] in
             try? data.write(to: url, options: .atomic)
             guard let self else { return }
             self.writesSincePrune += 1
@@ -114,7 +148,7 @@ final class DiskImageCache: @unchecked Sendable {
 
     func remove(for key: String) {
         let url = fileURL(for: key)
-        queue.async {
+        writeQueue.async {
             try? FileManager.default.removeItem(at: url)
         }
     }
@@ -173,6 +207,32 @@ final class CoverImageCache {
         "\(cacheKey)@\(Int(maxPixelSize))"
     }
 
+    static func serverCoverVersion(for book: ServerBook) -> String? {
+        guard let coverKey = book.coverKey else { return nil }
+        return book.coverVersion ?? Data(SHA256.hash(data: Data(coverKey.utf8))).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    static func serverCacheKey(account: ServerAccount, bookID: String, version: String, archive: Bool, tier: CoverTier) -> String {
+        let namespace = archive ? "archive-cover:" : "cover:"
+        let keyParts = [account.instance.absoluteString, account.id, bookID]
+        let tierComponent: [String] = tier == .medium ? [] : [tier.rawValue]
+        return namespace + ReadingContent.hash(keyParts + [version] + tierComponent)
+    }
+
+    static func legacyMediumCacheKey(account: ServerAccount, book: ServerBook, archive: Bool) -> String? {
+        guard book.coverVersion == nil, let coverKey = book.coverKey else { return nil }
+        let namespace = archive ? "archive-cover:" : "cover:"
+        let keyParts = [account.instance.absoluteString, account.id, book.id]
+        return namespace + ReadingContent.hash(keyParts + [coverKey])
+    }
+
+    static func deviceCacheKey(bookID: UUID, archive: Bool) -> String {
+        "device-cover:\(bookID.uuidString):\(archive ? "1" : "0")"
+    }
+
     func image(for cacheKey: String, maxPixelSize: CGFloat = 540) -> UIImage? {
         cache.object(forKey: memoryKey(for: cacheKey, maxPixelSize: maxPixelSize) as NSString)
     }
@@ -180,6 +240,42 @@ final class CoverImageCache {
     func store(_ image: UIImage, for cacheKey: String, maxPixelSize: CGFloat = 540) {
         let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
         cache.setObject(image, forKey: memoryKey(for: cacheKey, maxPixelSize: maxPixelSize) as NSString, cost: max(cost, 1))
+    }
+
+    func evictDeviceCover(bookID: UUID) {
+        for archive in [false, true] {
+            let key = Self.deviceCacheKey(bookID: bookID, archive: archive)
+            for tier in CoverTier.allCases {
+                cache.removeObject(forKey: memoryKey(for: key, maxPixelSize: tier.maxPixelSize) as NSString)
+            }
+        }
+    }
+
+    /// Returns the best cached image for `targetTier`: exact or higher tier first
+    /// (`satisfiesTarget = true`), then lower tiers as a bridge (`satisfiesTarget = false`).
+    func bestMemoryImage(
+        keyForTier: (CoverTier) -> String,
+        targetTier: CoverTier
+    ) -> (image: UIImage, satisfiesTarget: Bool)? {
+        if let exact = image(for: keyForTier(targetTier), maxPixelSize: targetTier.maxPixelSize) {
+            return (exact, true)
+        }
+        for higher in targetTier.higherTiers {
+            if let img = image(for: keyForTier(higher), maxPixelSize: higher.maxPixelSize) {
+                return (img, true)
+            }
+        }
+        for lower in targetTier.lowerTiers {
+            if let img = image(for: keyForTier(lower), maxPixelSize: lower.maxPixelSize) {
+                return (img, false)
+            }
+        }
+        return nil
+    }
+
+    func bestDeviceMemoryImage(bookID: UUID, archive: Bool, targetTier: CoverTier) -> (image: UIImage, satisfiesTarget: Bool)? {
+        let key = Self.deviceCacheKey(bookID: bookID, archive: archive)
+        return bestMemoryImage(keyForTier: { _ in key }, targetTier: targetTier)
     }
 
     func cancelAll() {
@@ -190,8 +286,9 @@ final class CoverImageCache {
         }
     }
 
-    func load(cacheKey: String, fallbackKey: String?, bookID: String, server: BookDockServer, account: ServerAccount,
-              archive: Bool, tier: CoverTier, maxPixelSize: CGFloat) async -> LoadResult {
+    func load(cacheKey: String, fallbackKey: String?, higherTierKeys: [String] = [], bookID: String, server: BookDockServer,
+              account: ServerAccount, archive: Bool, tier: CoverTier, maxPixelSize: CGFloat,
+              priority: BookDockServer.RequestPriority = .background) async -> LoadResult {
         if let cached = image(for: cacheKey, maxPixelSize: maxPixelSize) { return .image(cached) }
         let flightKey = memoryKey(for: cacheKey, maxPixelSize: maxPixelSize)
 
@@ -204,21 +301,30 @@ final class CoverImageCache {
             task = existing.task
         } else {
             let newTask = Task<LoadResult, Never> { [weak self] in
-                if let diskImage = await DiskImageCache.shared.loadImage(for: cacheKey, fallbackKey: fallbackKey, maxPixelSize: maxPixelSize) {
+                // Check exact key, legacy medium fallback, and any higher-resolution tier already on disk.
+                var diskKeys = [cacheKey]
+                if let fallbackKey { diskKeys.append(fallbackKey) }
+                diskKeys.append(contentsOf: higherTierKeys)
+                if let diskHit = await DiskImageCache.shared.loadFirstAvailableImage(
+                    keys: diskKeys,
+                    migrateFrom: fallbackKey,
+                    to: cacheKey,
+                    maxPixelSize: maxPixelSize
+                ) {
                     guard !Task.isCancelled, server.account == account else { return .failed }
-                    self?.store(diskImage, for: cacheKey, maxPixelSize: maxPixelSize)
-                    return .image(diskImage)
+                    self?.store(diskHit.image, for: cacheKey, maxPixelSize: maxPixelSize)
+                    return .image(diskHit.image)
                 }
                 guard !Task.isCancelled, server.account == account else { return .failed }
                 let data: Data?
                 do {
-                    data = try await server.fetchCoverData(for: bookID, archive: archive, tier: tier)
+                    data = try await server.fetchCoverData(for: bookID, archive: archive, tier: tier, priority: priority)
                 } catch {
                     return .failed
                 }
                 guard !Task.isCancelled, server.account == account else { return .failed }
                 guard let data else { return .unavailable }
-                let decoded = await Task.detached(priority: .utility) {
+                let decoded = await Task.detached(priority: priority == .foreground ? .userInitiated : .utility) {
                     DiskImageCache.decodeThumbnail(data: data, maxPixelSize: maxPixelSize)
                 }.value
                 guard !Task.isCancelled, server.account == account, let decoded else { return .failed }
@@ -243,6 +349,41 @@ final class CoverImageCache {
         }
         if inFlight[flightKey]?.id == entryID { inFlight[flightKey] = nil }
         return result
+    }
+
+    func prefetch(
+        book: LibraryBookItem,
+        server: BookDockServer?,
+        tier: CoverTier,
+        archive: Bool = false,
+        priority: BookDockServer.RequestPriority = .background
+    ) async {
+        guard let server, let account = server.account,
+              let serverBook = book.serverBook,
+              let version = Self.serverCoverVersion(for: serverBook) else { return }
+        let targetKey = Self.serverCacheKey(account: account, bookID: serverBook.id, version: version, archive: archive, tier: tier)
+        if let hit = bestMemoryImage(
+            keyForTier: { Self.serverCacheKey(account: account, bookID: serverBook.id, version: version, archive: archive, tier: $0) },
+            targetTier: tier
+        ), hit.satisfiesTarget {
+            return
+        }
+        let legacyKey = tier == .medium ? Self.legacyMediumCacheKey(account: account, book: serverBook, archive: archive) : nil
+        let higherKeys = tier.higherTiers.map {
+            Self.serverCacheKey(account: account, bookID: serverBook.id, version: version, archive: archive, tier: $0)
+        }
+        _ = await load(
+            cacheKey: targetKey,
+            fallbackKey: legacyKey,
+            higherTierKeys: higherKeys,
+            bookID: serverBook.id,
+            server: server,
+            account: account,
+            archive: archive,
+            tier: tier,
+            maxPixelSize: tier.maxPixelSize,
+            priority: priority
+        )
     }
 
     private func releaseWaiter(for cacheKey: String, id: UUID) {
@@ -402,9 +543,11 @@ struct BookCoverView: View {
     var onResolvedImage: ((UIImage?) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var deviceCover: (bookID: UUID, archive: Bool, image: UIImage)?
+    @State private var deviceCover: (bookID: UUID, archive: Bool, maxPixelSize: CGFloat, image: UIImage)?
     @State private var deviceCoverUpdate = 0
     @State private var loadedCover: (scope: ServerCoverScope, key: String, image: UIImage)?
+    @State private var bridgeCover: (scope: ServerCoverScope, image: UIImage)?
+    @State private var unavailableKey: String?
 
     private nonisolated struct DeviceCoverRequest: Equatable, Sendable {
         let bookID: UUID
@@ -423,32 +566,60 @@ struct BookCoverView: View {
 
     private struct ServerCoverRequest {
         let scope: ServerCoverScope
+        let version: String
         let cacheKey: String
         let legacyCacheKey: String?
+        let higherTierKeys: [String]
+        let lowerTierDiskKeys: [String]
         let sizedKey: String
+
+        func cacheKey(for tier: CoverTier) -> String {
+            CoverImageCache.serverCacheKey(
+                account: scope.account,
+                bookID: scope.bookID,
+                version: version,
+                archive: scope.archive,
+                tier: tier
+            )
+        }
     }
 
     private var palette: MorandiPalette {
         MorandiPalette.palette(for: book.paletteSeed, customID: paletteOverride ?? book.customPaletteId)
     }
 
+    private var hasConfirmedServerCover: Bool {
+        book.serverBook?.coverKey != nil
+    }
+
     private var serverCoverRequest: ServerCoverRequest? {
-        guard let book = book.serverBook, let coverKey = book.coverKey, let account = server?.account else { return nil }
-        let scope = ServerCoverScope(account: account, bookID: book.id, revisionID: book.revisionId,
-                                     libraryID: book.sharedLibraryId, archive: archiveCover)
-        let namespace = archiveCover ? "archive-cover:" : "cover:"
-        let keyParts = [account.instance.absoluteString, account.id, book.id]
-        // Match the catalog changes feed's representation of a storage key.
-        let version = book.coverVersion ?? Data(SHA256.hash(data: Data(coverKey.utf8))).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        let tierComponent: [String] = coverTier == .medium ? [] : [coverTier.rawValue]
-        let key = namespace + ReadingContent.hash(keyParts + [version] + tierComponent)
+        guard let serverBook = book.serverBook,
+              let version = CoverImageCache.serverCoverVersion(for: serverBook),
+              let account = server?.account else { return nil }
+        let scope = ServerCoverScope(account: account, bookID: serverBook.id, revisionID: serverBook.revisionId,
+                                     libraryID: serverBook.sharedLibraryId, archive: archiveCover)
+        let key = CoverImageCache.serverCacheKey(account: account, bookID: serverBook.id, version: version, archive: archiveCover, tier: coverTier)
         // The legacy fallback holds medium-tier bytes, so only medium requests may read it.
-        let legacyKey = book.coverVersion == nil && coverTier == .medium ? namespace + ReadingContent.hash(keyParts + [coverKey]) : nil
-        return ServerCoverRequest(scope: scope, cacheKey: key, legacyCacheKey: legacyKey,
-                                  sizedKey: CoverImageCache.shared.memoryKey(for: key, maxPixelSize: targetPixelSize))
+        let legacyKey = coverTier == .medium ? CoverImageCache.legacyMediumCacheKey(account: account, book: serverBook, archive: archiveCover) : nil
+        let higherKeys = coverTier.higherTiers.map {
+            CoverImageCache.serverCacheKey(account: account, bookID: serverBook.id, version: version, archive: archiveCover, tier: $0)
+        }
+        var lowerKeys: [String] = []
+        for lower in coverTier.lowerTiers {
+            lowerKeys.append(CoverImageCache.serverCacheKey(account: account, bookID: serverBook.id, version: version, archive: archiveCover, tier: lower))
+            if lower == .medium, let legacyMedium = CoverImageCache.legacyMediumCacheKey(account: account, book: serverBook, archive: archiveCover) {
+                lowerKeys.append(legacyMedium)
+            }
+        }
+        return ServerCoverRequest(
+            scope: scope,
+            version: version,
+            cacheKey: key,
+            legacyCacheKey: legacyKey,
+            higherTierKeys: higherKeys,
+            lowerTierDiskKeys: lowerKeys,
+            sizedKey: CoverImageCache.shared.memoryKey(for: key, maxPixelSize: targetPixelSize)
+        )
     }
 
     private var deviceCoverRequest: DeviceCoverRequest? {
@@ -466,15 +637,37 @@ struct BookCoverView: View {
 
     private func displayedImage(for request: ServerCoverRequest?) -> UIImage? {
         if let deviceCoverRequest {
-            guard let deviceCover,
-                  deviceCover.bookID == deviceCoverRequest.bookID,
-                  deviceCover.archive == deviceCoverRequest.archive else { return nil }
-            return deviceCover.image
+            if let deviceCover,
+               deviceCover.bookID == deviceCoverRequest.bookID,
+               deviceCover.archive == deviceCoverRequest.archive,
+               deviceCover.maxPixelSize >= deviceCoverRequest.maxPixelSize {
+                return deviceCover.image
+            }
+            if let cached = CoverImageCache.shared.bestDeviceMemoryImage(
+                bookID: deviceCoverRequest.bookID,
+                archive: deviceCoverRequest.archive,
+                targetTier: coverTier
+            ) {
+                return cached.image
+            }
+            if let deviceCover,
+               deviceCover.bookID == deviceCoverRequest.bookID,
+               deviceCover.archive == deviceCoverRequest.archive {
+                return deviceCover.image
+            }
+            return nil
         }
         guard let request else { return nil }
         if let loadedCover, loadedCover.key == request.sizedKey { return loadedCover.image }
-        if let cached = CoverImageCache.shared.image(for: request.cacheKey, maxPixelSize: targetPixelSize) { return cached }
-        return loadedCover?.scope == request.scope ? loadedCover?.image : nil
+        if let cached = CoverImageCache.shared.bestMemoryImage(
+            keyForTier: { request.cacheKey(for: $0) },
+            targetTier: coverTier
+        ) {
+            return cached.image
+        }
+        if let loadedCover, loadedCover.scope == request.scope { return loadedCover.image }
+        if let bridgeCover, bridgeCover.scope == request.scope { return bridgeCover.image }
+        return nil
     }
 
     private func bookShape(cornerOverride: CGFloat? = nil) -> UnevenRoundedRectangle {
@@ -502,6 +695,13 @@ struct BookCoverView: View {
         let shape = bookShape(cornerOverride: cornerRadius)
         let serverCoverRequest = serverCoverRequest
         let image = displayedImage(for: serverCoverRequest)
+        let isAwaitingConfirmedCover: Bool = {
+            guard image == nil else { return false }
+            if let serverCoverRequest {
+                return unavailableKey != serverCoverRequest.sizedKey
+            }
+            return hasConfirmedServerCover
+        }()
         let ratio: CGFloat = {
             if naturalAspectInFullMode, !displayMode.cropsToFill,
                let image, image.size.height > 0 {
@@ -512,7 +712,7 @@ struct BookCoverView: View {
         Color.clear
             .aspectRatio(ratio, contentMode: .fit)
             .overlay(alignment: contentAlignment) {
-                coverArtwork(image)
+                coverArtwork(image, isAwaitingConfirmedCover: isAwaitingConfirmedCover)
                     .overlay { bookSpineOverlay }
                     .clipShape(shape)
                     .overlay(bookEdgeBorder(shape: shape))
@@ -530,11 +730,22 @@ struct BookCoverView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: DeviceLibrary.coverDidChange)) { notification in
                 guard let request = deviceCoverRequest, notification.object as? UUID == request.bookID else { return }
+                CoverImageCache.shared.evictDeviceCover(bookID: request.bookID)
+                deviceCover = nil
                 deviceCoverUpdate &+= 1
             }
             .task(id: deviceCoverRequest) {
                 guard let request = deviceCoverRequest else { return }
-                let result = await Task.detached(priority: .utility) { () throws -> UIImage? in
+                if let cached = CoverImageCache.shared.bestDeviceMemoryImage(
+                    bookID: request.bookID,
+                    archive: request.archive,
+                    targetTier: coverTier
+                ), cached.satisfiesTarget {
+                    deviceCover = (request.bookID, request.archive, request.maxPixelSize, cached.image)
+                    onResolvedImage?(cached.image)
+                    return
+                }
+                let result = await Task.detached(priority: .userInitiated) { () throws -> UIImage? in
                     guard let bytes = try DeviceLibrary.coverData(request.bookID, archive: request.archive) else { return nil }
                     guard let image = DiskImageCache.decodeThumbnail(data: bytes, maxPixelSize: request.maxPixelSize) else {
                         throw CocoaError(.fileReadCorruptFile)
@@ -542,7 +753,11 @@ struct BookCoverView: View {
                     return image
                 }.result
                 guard !Task.isCancelled, case .success(let image) = result else { return }
-                deviceCover = image.map { (request.bookID, request.archive, $0) }
+                if let image {
+                    let cacheKey = CoverImageCache.deviceCacheKey(bookID: request.bookID, archive: request.archive)
+                    CoverImageCache.shared.store(image, for: cacheKey, maxPixelSize: request.maxPixelSize)
+                }
+                deviceCover = image.map { (request.bookID, request.archive, request.maxPixelSize, $0) }
                 onResolvedImage?(image)
             }
             .task(id: serverCoverRequest?.sizedKey) {
@@ -564,7 +779,7 @@ struct BookCoverView: View {
     }
 
     @ViewBuilder
-    private func coverArtwork(_ displayedImage: UIImage?) -> some View {
+    private func coverArtwork(_ displayedImage: UIImage?, isAwaitingConfirmedCover: Bool) -> some View {
         if let displayedImage {
             if displayMode.cropsToFill {
                 GeometryReader { geo in
@@ -579,16 +794,38 @@ struct BookCoverView: View {
                     .resizable()
                     .scaledToFit()
             }
+        } else if isAwaitingConfirmedCover {
+            loadingCoverSurface
         } else if let url = importedCoverURL, url.scheme?.lowercased() == "https" {
             AsyncImage(url: url) { phase in
                 if let image = phase.image {
                     image.resizable().scaledToFit()
-                } else {
+                } else if phase.error != nil {
                     placeholderCover
+                } else {
+                    loadingCoverSurface
                 }
             }
         } else {
             placeholderCover
+        }
+    }
+
+    /// Quiet palette surface shown while a known image cover is reading from disk
+    /// or network, avoiding a flash of typography default cover before artwork arrives.
+    private var loadingCoverSurface: some View {
+        let bg = palette.background(for: colorScheme)
+        return ZStack {
+            bg
+            LinearGradient(
+                colors: [
+                    Color.white.opacity(colorScheme == .dark ? 0.04 : 0.12),
+                    .clear,
+                    Color.black.opacity(colorScheme == .dark ? 0.16 : 0.06),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         }
     }
 
@@ -704,29 +941,98 @@ struct BookCoverView: View {
         guard !Task.isCancelled else { return }
         guard let request, let server else {
             loadedCover = nil
+            bridgeCover = nil
+            unavailableKey = nil
             onResolvedImage?(nil)
             return
         }
         if loadedCover?.scope != request.scope { loadedCover = nil }
+        if bridgeCover?.scope != request.scope { bridgeCover = nil }
+        if unavailableKey != request.sizedKey { unavailableKey = nil }
         let scope = request.scope
         if let loadedCover, loadedCover.key == request.sizedKey {
             onResolvedImage?(loadedCover.image)
             return
         }
+        if let memHit = CoverImageCache.shared.bestMemoryImage(
+            keyForTier: { request.cacheKey(for: $0) },
+            targetTier: coverTier
+        ) {
+            if memHit.satisfiesTarget {
+                loadedCover = (scope, request.sizedKey, memHit.image)
+                bridgeCover = nil
+                onResolvedImage?(memHit.image)
+                return
+            }
+            bridgeCover = (scope, memHit.image)
+            onResolvedImage?(memHit.image)
+        } else if !request.lowerTierDiskKeys.isEmpty {
+            // On cold start (memory cache empty), bridge immediately from any cached
+            // lower-tier cover on disk while the higher tier fetches from the server.
+            let priority: BookDockServer.RequestPriority = coverTier == .large ? .foreground : .background
+            async let bridgeHit = DiskImageCache.shared.loadFirstAvailableImage(
+                keys: request.lowerTierDiskKeys,
+                maxPixelSize: targetPixelSize
+            )
+            async let loadResult = CoverImageCache.shared.load(
+                cacheKey: request.cacheKey,
+                fallbackKey: request.legacyCacheKey,
+                higherTierKeys: request.higherTierKeys,
+                bookID: scope.bookID,
+                server: server,
+                account: scope.account,
+                archive: scope.archive,
+                tier: coverTier,
+                maxPixelSize: targetPixelSize,
+                priority: priority
+            )
+            if let hit = await bridgeHit, !Task.isCancelled, server.account == scope.account {
+                if loadedCover?.key != request.sizedKey {
+                    bridgeCover = (scope, hit.image)
+                    onResolvedImage?(hit.image)
+                }
+            }
+            let result = await loadResult
+            guard !Task.isCancelled, server.account == scope.account else { return }
+            applyServerLoadResult(result, scope: scope, sizedKey: request.sizedKey)
+            return
+        }
+
+        let priority: BookDockServer.RequestPriority = coverTier == .large ? .foreground : .background
         let result = await CoverImageCache.shared.load(
-            cacheKey: request.cacheKey, fallbackKey: request.legacyCacheKey, bookID: scope.bookID,
-            server: server, account: scope.account, archive: scope.archive, tier: coverTier, maxPixelSize: targetPixelSize
+            cacheKey: request.cacheKey,
+            fallbackKey: request.legacyCacheKey,
+            higherTierKeys: request.higherTierKeys,
+            bookID: scope.bookID,
+            server: server,
+            account: scope.account,
+            archive: scope.archive,
+            tier: coverTier,
+            maxPixelSize: targetPixelSize,
+            priority: priority
         )
         guard !Task.isCancelled, server.account == scope.account else { return }
+        applyServerLoadResult(result, scope: scope, sizedKey: request.sizedKey)
+    }
+
+    private func applyServerLoadResult(_ result: CoverImageCache.LoadResult, scope: ServerCoverScope, sizedKey: String) {
         switch result {
         case .image(let image):
-            loadedCover = (scope, request.sizedKey, image)
+            loadedCover = (scope, sizedKey, image)
+            bridgeCover = nil
+            unavailableKey = nil
             onResolvedImage?(image)
         case .unavailable:
             loadedCover = nil
+            bridgeCover = nil
+            unavailableKey = sizedKey
             onResolvedImage?(nil)
         case .failed:
-            onResolvedImage?(loadedCover?.image)
+            let fallback = loadedCover?.image ?? bridgeCover?.image
+            if fallback == nil {
+                unavailableKey = sizedKey
+            }
+            onResolvedImage?(fallback)
         }
     }
 }

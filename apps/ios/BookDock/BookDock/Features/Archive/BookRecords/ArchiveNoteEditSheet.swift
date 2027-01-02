@@ -99,6 +99,7 @@ struct ArchiveNoteEditSheet: View {
             }
         }
         .tint(.primary)
+        .interactiveDismissDisabled(saving || processingImages)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(Color(.systemGroupedBackground))
@@ -112,12 +113,22 @@ struct ArchiveNoteEditSheet: View {
                 Text(quote)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                    .lineLimit(4)
             }
         }
 
         Section(bookDockText("想法内容")) {
-            TextEditor(text: $draftText)
-                .frame(minHeight: 130)
+            ZStack(alignment: .topLeading) {
+                if draftText.isEmpty {
+                    Text(bookDockText("写下你的想法…"))
+                        .foregroundStyle(.tertiary)
+                        .padding(.top, 8)
+                        .padding(.leading, 5)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: $draftText)
+                    .frame(minHeight: 130)
+            }
         }
 
         imagesSection
@@ -129,6 +140,8 @@ struct ArchiveNoteEditSheet: View {
                     Text(bookDockText("书库共享")).tag(ReaderVisibility.shared)
                 }
                 .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
             }
         }
     }

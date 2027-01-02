@@ -23,6 +23,7 @@ import { excludedReadingBookVersionIds } from './reading-visibility'
 import { readingHoldings } from './reading-holdings'
 import { pendingBookDataDeletionVersionIds } from '../libraries/library-query'
 import { isProgressMigrationCompleted } from '../progress/progress-migration'
+import { effectiveBookProgressSql } from '../progress/progress-display'
 import { AppError } from '../../middleware/error'
 import { addLedgerReading, deleteLedgerSession, ensureReadingArchive, ensureReadingProjections, READING_WORD_UNITS_SCALE, updateLedgerSession } from './reading-ledger.service'
 import { readingTimestampBounds } from '../../lib/reading-range'
@@ -420,7 +421,7 @@ export async function getByBook(userId: string, range: { from?: string; to?: str
   const hiddenIds = excludedReadingBookVersionIds(db, userId, showHidden)
   const totals = db.select({
     bookId: readingRecords.bookId,
-    progress: sql<number>`coalesce(${bookStates.percent}, 0)`,
+    progress: effectiveBookProgressSql(),
     readStatus: sql<ReadingRecordBookItem['readStatus']>`coalesce(${bookStates.readStatus}, 'reading')`,
     durationSeconds: sql<number>`sum(${readingRecords.durationSeconds})`,
     days: sql<number>`count(distinct CASE WHEN ${readingRecords.durationSeconds} >= 60 THEN ${readingRecords.date} END)`,

@@ -117,6 +117,8 @@ readerContentRoutes.get('/:id/reader/open', async (c) => {
     if (replacements) result.replacements = replacements
   } else if (query.data.view === 'eink') {
     result.replacements = await listReplacements(userId, id)
+  } else if (query.data.metadataOnly !== '1') {
+    result.replacements = await listReplacements(userId, id)
   }
   return c.json({ data: result }, 200, { 'Cache-Control': 'private, no-store' })
 })

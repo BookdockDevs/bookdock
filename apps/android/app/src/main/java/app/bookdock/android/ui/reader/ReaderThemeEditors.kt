@@ -43,8 +43,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -119,6 +117,7 @@ import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.components.BookdockSwipeAction
 import app.bookdock.android.ui.components.BookdockSwipeActionRow
+import app.bookdock.android.ui.components.BookdockSlider
 import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.components.BookdockTextField
 import app.bookdock.android.ui.components.ContextMenuAnchorBounds
@@ -472,11 +471,10 @@ internal fun ReaderPaletteEditorSheet(
                                 Text(stringResource(R.string.reader_palette_opacity), fontSize = 14.sp, color = colors.ink)
                                 Text("${(opacity * 100).roundToInt()}%", fontSize = 13.sp, color = colors.inkSecondary)
                             }
-                            Slider(
+                            BookdockSlider(
                                 value = opacity.toFloat(),
                                 onValueChange = { opacity = (it * 100).roundToInt() / 100.0 },
                                 valueRange = 0.1f..1f,
-                                colors = SliderDefaults.colors(thumbColor = colors.ink, activeTrackColor = colors.ink),
                             )
                         }
                         BookdockInsetDivider(startIndent = 14.dp)
@@ -492,11 +490,10 @@ internal fun ReaderPaletteEditorSheet(
                                 Text(stringResource(R.string.reader_palette_blur), fontSize = 14.sp, color = colors.ink)
                                 Text("${blur.roundToInt()}", fontSize = 13.sp, color = colors.inkSecondary)
                             }
-                            Slider(
+                            BookdockSlider(
                                 value = blur.toFloat(),
                                 onValueChange = { blur = it.roundToInt().toDouble() },
                                 valueRange = 0f..20f,
-                                colors = SliderDefaults.colors(thumbColor = colors.ink, activeTrackColor = colors.ink),
                             )
                         }
                     }

@@ -3,7 +3,7 @@ import { useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 
-import type { AnnotationRes, AnnotationStyle, AnnotationUpdateReq, ArchiveRecordType, ReadingRange, Review } from '@bookdock/shared'
+import { hasStartedReading, type AnnotationRes, type AnnotationStyle, type AnnotationUpdateReq, type ArchiveRecordType, type ReadingRange, type Review } from '@bookdock/shared'
 
 import { ApiError } from '@/api/client'
 import { useReadingLedger } from '@/api/hooks/reading-records'
@@ -124,7 +124,7 @@ export default function BookNotesView({ bookVersionId, bookView = 'notes', bookT
   // renders the header immediately and book.data overrides it once available.
   const displayedBook = book.data?.data ?? ((book.isPending || sourceUnavailable) ? archivedBook : null)
   const currentBookTitle = displayedBook?.title ?? ledger.data?.data?.title ?? ''
-  const hasProgress = (book.data?.data.progress ?? 0) > 0
+  const hasProgress = hasStartedReading(book.data?.data.progress, book.data?.data.lastReadAt)
   const tab = bookType
   const normalizedSort = bookSort === 'recent' ? 'time-desc' : bookSort ?? 'chapter'
   const isChapterSort = normalizedSort === 'chapter' || normalizedSort === 'chapter-desc'

@@ -3,7 +3,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 
 import type { ClientCategoryView, ClientLibraryDetailView, ClientLibraryBookView, ReadStatus, Review, UndoReceipt } from '@bookdock/shared'
-import { classificationValueKey } from '@bookdock/shared'
+import { classificationValueKey, hasStartedReading } from '@bookdock/shared'
 
 import { catalogBookTarget, catalogHomeTarget } from '@/features/reading-data/catalog-navigation'
 import { isDeviceBook } from '@/features/reading-data/book-source'
@@ -262,7 +262,7 @@ export default function BookDetailView({
     void navigate({ ...catalogHomeTarget(), search: { ...taxonomy, ...search } })
   }
 
-  const hasProgress = displayBook.progress != null && displayBook.progress > 0
+  const hasProgress = hasStartedReading(displayBook.progress, displayBook.lastReadAt)
 
   const metaRows = buildMetaRows(
     {

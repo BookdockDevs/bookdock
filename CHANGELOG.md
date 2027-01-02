@@ -10,6 +10,9 @@ All notable changes to Bookdock are documented here.
 
 ### Changed
 
+- Web library cards show `<1%` for early progress and cap rounded percentages at 99% until you reach the end. Book details offer Continue Reading even when the last recorded progress is zero.
+- Web book details and the cover editor can show the cached library cover while the larger image loads.
+- You can paste images directly into the text box when editing an idea on the Web. Image previews now have a close button.
 - The Web library uses import time when sorting never-read books by recent activity without changing `lastReadAt`. Recently Read only includes books marked as reading with a recorded last-read time, even at zero progress.
 - On the Web, you can now edit, share or delete your own ideas directly from activity and notification details. Library managers can also delete ideas they moderate.
 - On iOS and Android, tap an illustration in a reflowable book to zoom, save or share it. Discussion details now link to the book and let you jump to the quoted passage when available.
@@ -1797,6 +1800,11 @@ All notable changes to Bookdock are documented here.
 
 #### 优化
 
+- Web 书库卡片将不足 1% 的阅读进度显示为 `<1%`，未读到结尾时最高显示 99%。有阅读时间记录的书，即使进度为零，详情页也会显示「继续阅读」。
+- Web 书籍详情和封面编辑器加载大图时，可先显示书库中已缓存的封面。
+- 在 Web 端编辑想法时，可以直接将图片粘贴到输入框。图片预览也新增了关闭按钮。
+- Web 端支持在动态和通知详情中编辑、分享或删除自己的想法。书库管理员也可以删除管理范围内的想法。
+- iOS 和 Android 支持轻点流式排版书籍中的插图来放大、保存或分享。讨论详情可打开对应书籍，也可从能定位的引文跳回原文。
 - Web 书库按「最近阅读」排序时，未读书籍按导入时间参与排序，不改写 `lastReadAt`。首页「继续阅读」只显示有阅读时间记录的在读书籍，进度为零也会保留。
 - Android 和 iOS 现在与 Web 阅读器的手动计时行为一致。离开阅读器后，计时会在可配置的宽限期内暂停；关闭保存面板会保持暂停状态，方便稍后继续。iOS 实时活动仍支持后台计时。
 - 起点元数据查询现在返回更大尺寸的 600px 封面，并从读者标签填充书籍标签，不再使用编辑标签。已有的 300px 封面链接仍然可用。

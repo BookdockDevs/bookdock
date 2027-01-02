@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -237,6 +238,12 @@ fun ArchiveScreen(
                 .nestedScroll(headerScrollConnection)
                 .verticalScroll(archiveScrollState)
                 .padding(top = headerHeight + 10.dp * (1f - collapseFraction), bottom = 84.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 820.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             val cold = !state.archiveHasSnapshot && state.archiveBooks.isEmpty() && summary.totalSeconds == 0
@@ -313,6 +320,7 @@ fun ArchiveScreen(
                     }
                 }
             }
+        }
         }
         BookdockCollapsingTopBar(
             title = stringResource(R.string.archive_title),

@@ -1,11 +1,15 @@
 package app.bookdock.android.ui.library
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Inbox
@@ -91,12 +95,62 @@ internal fun BookClassificationSheet(
     val invalid = if (kind == DirectoryKind.TAG) additions.any { it.length > 100 } else
         input.isNotBlank() && (input.split('/').size > 2 || input.split('/').any { it.trim().length !in 1..100 })
     BookdockSheet(onDismissRequest = { if (!saving) dismiss() }) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
-            Text(stringResource(membershipTitle(kind)), Modifier.padding(12.dp), fontSize = 19.sp)
+        val colors = BookdockTheme.colors
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.action_cancel),
+                    fontSize = 15.sp,
+                    color = colors.inkSecondary,
+                    modifier = Modifier
+                        .clickable(enabled = !saving, onClick = dismiss)
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                )
+                Text(
+                    text = stringResource(membershipTitle(kind)),
+                    fontSize = 16.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    color = colors.ink,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.weight(1f),
+                )
+                if (kind == DirectoryKind.TAG) {
+                    val canSave = !saving && !invalid
+                    Text(
+                        text = stringResource(R.string.action_save),
+                        fontSize = 15.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                        color = if (canSave) colors.ink else colors.inkTertiary,
+                        modifier = Modifier
+                            .clickable(enabled = canSave) {
+                                submit(initial.copy(tags = (tags + additions).distinct()))
+                            }
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                    )
+                } else {
+                    Spacer(Modifier.size(36.dp))
+                }
+            }
             if (kind != DirectoryKind.SHELF) {
-                BookdockDialogTextField(input, { input = it }, stringResource(
-                    if (kind == DirectoryKind.TAG) R.string.directory_tag_prompt else R.string.directory_path_prompt,
-                ), autoFocus = false)
+                BookdockDialogTextField(
+                    input,
+                    { input = it },
+                    stringResource(
+                        if (kind == DirectoryKind.TAG) R.string.directory_tag_prompt else R.string.directory_path_prompt,
+                    ),
+                    autoFocus = false,
+                    modifier = Modifier.padding(horizontal = 0.dp),
+                )
             }
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                 BookdockGroupedCard {
@@ -135,13 +189,8 @@ internal fun BookClassificationSheet(
                 }
             }
             if (invalid) Text(stringResource(R.string.metadata_invalid_classification),
-                Modifier.padding(12.dp), color = BookdockTheme.colors.destructive)
-            error?.let { Text(it, Modifier.padding(12.dp)) }
-            if (kind == DirectoryKind.TAG) BookdockDialogAction(
-                text = stringResource(R.string.action_save), enabled = !saving && !invalid, emphasized = true,
-                onClick = { submit(initial.copy(tags = (tags + additions).distinct())) },
-            )
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), enabled = !saving, onClick = dismiss)
+                Modifier.padding(top = 10.dp), color = BookdockTheme.colors.destructive, fontSize = 13.sp)
+            error?.let { Text(it, Modifier.padding(top = 8.dp), color = BookdockTheme.colors.destructive, fontSize = 13.sp) }
         }
     }
 }
@@ -165,10 +214,24 @@ internal fun rememberShelfMenu(viewModel: AppViewModel, session: Long): ShelfMen
     var input by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     creating?.let { item ->
-        BookdockDialog(onDismissRequest = { if (!saving) creating = null }, title = stringResource(R.string.directory_new_shelf)) {
-            BookdockDialogTextField(input, { input = it }, stringResource(R.string.directory_shelf_name))
-            BookdockDialogAction(text = stringResource(R.string.directory_create), enabled = !saving && input.isNotBlank(),
-                onClick = {
+        BookdockDialog(
+            onDismissRequest = { if (!saving) creating = null },
+            title = stringResource(R.string.directory_new_shelf),
+            body = {
+                BookdockDialogTextField(
+                    input,
+                    { input = it },
+                    stringResource(R.string.directory_shelf_name),
+                    modifier = Modifier.padding(horizontal = 0.dp),
+                )
+            },
+        ) {
+            app.bookdock.android.ui.components.BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { if (!saving) creating = null },
+                trailingText = stringResource(R.string.directory_create),
+                trailingEnabled = !saving && input.isNotBlank(),
+                onTrailingClick = {
                     saving = true
                     scope.launch {
                         val error = when (item) {
@@ -179,8 +242,8 @@ internal fun rememberShelfMenu(viewModel: AppViewModel, session: Long): ShelfMen
                         creating = null
                         error?.let(viewModel::showToast)
                     }
-                })
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), enabled = !saving, onClick = { creating = null })
+                },
+            )
         }
     }
     return { item, runAction, back ->

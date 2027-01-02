@@ -39,7 +39,7 @@ import app.bookdock.android.model.bookSummaryCardContent
 import app.bookdock.android.model.epochMillisToIsoDate
 import app.bookdock.android.model.formatArchiveDuration
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockLoadFailure
 import app.bookdock.android.ui.components.BookdockMenuDivider
@@ -231,18 +231,19 @@ internal fun BookArchiveDataSection(
         BookdockDialog(
             onDismissRequest = dismiss,
             title = stringResource(if (isEdit) R.string.archive_completion_date_title else R.string.archive_book_add_completion),
+            body = {
+                BookDatePickerRow(dateText, !submitting) { dateText = it }
+                if (!submitError.isNullOrBlank()) {
+                    Text(submitError.orEmpty(), fontSize = 12.5.sp, color = colors.destructive)
+                }
+            },
         ) {
-            BookDatePickerRow(dateText, !submitting) { dateText = it }
-            if (!submitError.isNullOrBlank()) {
-                Text(submitError.orEmpty(), fontSize = 12.5.sp, color = colors.destructive, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-            }
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_save),
-                enabled = !submitting && runCatching { LocalDate.parse(dateText.trim()) }.isSuccess,
-                emphasized = true,
-                onClick = {
-                    val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull() ?: return@BookdockDialogAction
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = dismiss,
+                trailingText = stringResource(R.string.action_save),
+                onTrailingClick = {
+                    val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull() ?: return@BookdockDialogActionRow
                     val ms = date.atStartOfDay(zone).toInstant().toEpochMilli()
                     submitting = true
                     submitError = null
@@ -261,9 +262,10 @@ internal fun BookArchiveDataSection(
                         }
                     }
                 },
+                leadingEnabled = !submitting,
+                trailingEmphasized = true,
+                trailingEnabled = !submitting && runCatching { LocalDate.parse(dateText.trim()) }.isSuccess,
             )
-            BookdockMenuDivider()
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), enabled = !submitting, onClick = dismiss)
         }
     }
 
@@ -276,11 +278,11 @@ internal fun BookArchiveDataSection(
             title = stringResource(R.string.archive_delete_session_confirm),
             message = err,
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                enabled = !busy,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { deletingSession = null },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     busy = true
                     scope.launch {
                         val result = onDeleteSession(session.id)
@@ -288,9 +290,10 @@ internal fun BookArchiveDataSection(
                         if (result.isSuccess) deletingSession = null else err = result.exceptionOrNull()?.message ?: fallback
                     }
                 },
+                leadingEnabled = !busy,
+                trailingDestructive = true,
+                trailingEnabled = !busy,
             )
-            BookdockMenuDivider()
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), enabled = !busy, onClick = { deletingSession = null })
         }
     }
 
@@ -303,11 +306,11 @@ internal fun BookArchiveDataSection(
             title = stringResource(R.string.archive_delete_completion_confirm),
             message = err,
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                enabled = !busy,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { deletingCompletion = null },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     busy = true
                     scope.launch {
                         val result = onDeleteCompletion(completion.id)
@@ -315,9 +318,10 @@ internal fun BookArchiveDataSection(
                         if (result.isSuccess) deletingCompletion = null else err = result.exceptionOrNull()?.message ?: fallback
                     }
                 },
+                leadingEnabled = !busy,
+                trailingDestructive = true,
+                trailingEnabled = !busy,
             )
-            BookdockMenuDivider()
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), enabled = !busy, onClick = { deletingCompletion = null })
         }
     }
 

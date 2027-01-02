@@ -23,11 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -50,7 +46,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.bookdock.android.R
 import app.bookdock.android.data.server.PublicationMediaRequest
+import app.bookdock.android.ui.components.BookdockIconButton
+import app.bookdock.android.ui.components.BookdockPrimaryButton
 import app.bookdock.android.ui.components.BookdockShapeTokens
+import app.bookdock.android.ui.components.BookdockSpinner
 
 /**
  * Fullscreen native player for oversized remote EPUB audio/video entries.
@@ -175,16 +174,12 @@ fun ReaderVideoPlayer(
                             fontWeight = FontWeight.Medium,
                         )
                         Spacer(modifier = Modifier.height(4.dp))
-                        Button(
+                        BookdockPrimaryButton(
                             onClick = {
                                 failed = false
                                 waiting = true
                                 reloadNonce++
                             },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF0A84FF),
-                                contentColor = Color.White,
-                            ),
                         ) {
                             Text(text = stringResource(R.string.action_retry))
                         }
@@ -198,10 +193,10 @@ fun ReaderVideoPlayer(
                             .background(Color(0xCC1C1C1E))
                             .padding(horizontal = 20.dp, vertical = 16.dp),
                     ) {
-                        CircularProgressIndicator(
+                        BookdockSpinner(
                             color = Color.White,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(26.dp),
+                            strokeWidth = 2.2.dp,
+                            size = 26.dp,
                         )
                         Text(
                             text = stringResource(R.string.reader_media_loading),
@@ -213,8 +208,12 @@ fun ReaderVideoPlayer(
             }
         }
 
-        IconButton(
+        BookdockIconButton(
+            icon = Icons.Rounded.Close,
+            contentDescription = stringResource(R.string.action_close),
             onClick = onDismiss,
+            tint = Color.White,
+            iconSize = 20.dp,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
@@ -222,13 +221,6 @@ fun ReaderVideoPlayer(
                 .size(44.dp)
                 .clip(CircleShape)
                 .background(Color(0xCC2C2C2E)),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = stringResource(R.string.action_close),
-                tint = Color.White,
-                modifier = Modifier.size(20.dp),
-            )
-        }
+        )
     }
 }

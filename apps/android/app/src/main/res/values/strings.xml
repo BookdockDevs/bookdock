@@ -277,6 +277,8 @@
     <string name="reader_indent_none">No Indent</string>
     <string name="reader_justify">Justify Text</string>
     <string name="reader_vertical_padding">Vertical Padding</string>
+    <string name="reader_page_width">Page Width</string>
+    <string name="reader_page_width_auto">Auto</string>
     <string name="reader_chapter_title">Chapter Title</string>
     <string name="reader_chapter_title_align">Alignment</string>
     <string name="reader_align_start">Left</string>

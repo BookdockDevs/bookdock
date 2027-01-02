@@ -94,7 +94,7 @@ import app.bookdock.android.ui.components.BookdockContextMenuController
 import app.bookdock.android.ui.components.BookdockContextMenuOverlay
 import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockDragHandle
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
@@ -1164,23 +1164,20 @@ internal fun ReaderNotesSheet(
             title = stringResource(R.string.notes_batch_delete_title_fmt, targets.size),
             message = mutationError ?: if (hasServerIdeas) stringResource(R.string.notes_batch_delete_ideas_message) else null,
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                enabled = !mutationBusy && targets.isNotEmpty(),
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirmBatchDelete = false },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     onBatchDelete(targets) {
                         confirmBatchDelete = false
                         selecting = false
                         selectedIds = emptySet()
                     }
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                enabled = !mutationBusy,
-                onClick = { confirmBatchDelete = false },
+                leadingEnabled = !mutationBusy,
+                trailingDestructive = true,
+                trailingEnabled = !mutationBusy && targets.isNotEmpty(),
             )
         }
     }

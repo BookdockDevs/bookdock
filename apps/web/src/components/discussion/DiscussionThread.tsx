@@ -483,7 +483,7 @@ export default function DiscussionThread({
                   setIsFocused(false)
                   setReplyTo(null)
                   setEditing(null)
-                  if (!editing) setDraft('')
+                  if (editing) setDraft('')
                 }
               }}
               disabled={isActionPending}

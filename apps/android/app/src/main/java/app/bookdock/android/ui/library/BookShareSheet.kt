@@ -53,7 +53,7 @@ import app.bookdock.android.model.BookShareContext
 import app.bookdock.android.model.BookShareDuration
 import app.bookdock.android.model.BookShareLink
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
@@ -513,18 +513,15 @@ fun BookShareSheet(
             title = stringResource(R.string.share_link_regenerate),
             message = stringResource(R.string.share_link_regenerate_confirm),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.share_link_regenerate_action),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirmation = null },
+                trailingText = stringResource(R.string.share_link_regenerate_action),
+                onTrailingClick = {
                     confirmation = null
                     generate(replace = true)
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { confirmation = null },
+                trailingDestructive = true,
             )
         }
 
@@ -533,18 +530,15 @@ fun BookShareSheet(
             title = stringResource(R.string.share_link_revoke),
             message = stringResource(R.string.share_link_revoke_confirm),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.share_link_revoke_action),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirmation = null },
+                trailingText = stringResource(R.string.share_link_revoke_action),
+                onTrailingClick = {
                     confirmation = null
                     revoke()
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { confirmation = null },
+                trailingDestructive = true,
             )
         }
 

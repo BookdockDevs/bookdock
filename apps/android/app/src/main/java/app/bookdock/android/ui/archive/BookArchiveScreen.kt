@@ -69,7 +69,7 @@ import app.bookdock.android.model.ReadingSession
 import app.bookdock.android.model.formatArchiveDuration
 import app.bookdock.android.model.formatStandaloneNotesExport
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockDialogTextField
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
@@ -133,6 +133,7 @@ internal fun BookArchiveScreen(
     onDeleteMarks: (List<ReaderMark>) -> Unit,
     onBatchDeleteMarks: (List<ReaderMark>, () -> Unit) -> Unit,
     onSaveEditedMark: (ReaderMark) -> Unit,
+    onLoadIdeaSharing: (suspend (String, String?) -> app.bookdock.android.model.ReaderIdeaSharing?)? = null,
     onDeleteReview: (ArchiveReviewItem) -> Unit,
     onOpenBookAtCfi: (String) -> Unit,
     onOpenIdeaDetail: ((ReaderMark) -> Unit)? = null,
@@ -490,15 +491,15 @@ internal fun BookArchiveScreen(
             title = stringResource(titleRes),
             message = err ?: stringResource(msgRes),
         ) {
-            BookdockDialogAction(
-                text = stringResource(when (scopeValue) {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { pendingClearScope = null },
+                trailingText = stringResource(when (scopeValue) {
                     "time" -> R.string.archive_delete_time
                     "notes" -> R.string.archive_delete_notes
                     else -> R.string.archive_delete_all
                 }),
-                destructive = true,
-                enabled = !busy,
-                onClick = {
+                onTrailingClick = {
                     busy = true
                     err = null
                     scope.launch {
@@ -513,9 +514,10 @@ internal fun BookArchiveScreen(
                         )
                     }
                 },
+                leadingEnabled = !busy,
+                trailingDestructive = true,
+                trailingEnabled = !busy,
             )
-            BookdockMenuDivider()
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), enabled = !busy, onClick = { pendingClearScope = null })
         }
     }
 
@@ -524,46 +526,79 @@ internal fun BookArchiveScreen(
             onDismissRequest = { pendingDeleteMarks = null },
             title = stringResource(R.string.archive_delete_notes_confirm_fmt, targets.size),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { pendingDeleteMarks = null },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     pendingDeleteMarks = null
                     onDeleteMarks(targets)
                 },
+                trailingDestructive = true,
             )
-            BookdockMenuDivider()
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), onClick = { pendingDeleteMarks = null })
         }
     }
 
     editingMark?.let { mark ->
         val isBookmark = mark.type == ReaderMarkType.BOOKMARK
-        var textValue by remember(mark.id) {
-            mutableStateOf(if (isBookmark) mark.bookmarkText.title.orEmpty() else mark.note.orEmpty())
-        }
-        BookdockDialog(
-            onDismissRequest = { editingMark = null },
-            title = stringResource(if (isBookmark) R.string.archive_rename_bookmark_title else R.string.archive_edit_note_title),
-        ) {
-            BookdockDialogTextField(
-                value = textValue,
-                onValueChange = { textValue = it },
-                placeholder = stringResource(if (isBookmark) R.string.annotation_bookmark else R.string.archive_edit_note_title),
-                autoFocus = true,
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_save),
-                emphasized = true,
-                onClick = {
-                    val updated = if (isBookmark) mark.copy(text = textValue.trim()) else mark.copy(note = textValue.trim())
-                    editingMark = null
-                    onSaveEditedMark(updated)
+        if (isBookmark) {
+            var textValue by remember(mark.id) { mutableStateOf(mark.bookmarkText.title.orEmpty()) }
+            BookdockDialog(
+                onDismissRequest = { editingMark = null },
+                title = stringResource(R.string.archive_rename_bookmark_title),
+                body = {
+                    BookdockDialogTextField(
+                        value = textValue,
+                        onValueChange = { textValue = it },
+                        placeholder = stringResource(R.string.annotation_bookmark),
+                        autoFocus = true,
+                        modifier = Modifier.padding(horizontal = 0.dp),
+                    )
                 },
+            ) {
+                app.bookdock.android.ui.components.BookdockDialogActionRow(
+                    leadingText = stringResource(R.string.action_cancel),
+                    onLeadingClick = { editingMark = null },
+                    trailingText = stringResource(R.string.action_save),
+                    onTrailingClick = {
+                        val updated = mark.copy(text = textValue.trim())
+                        editingMark = null
+                        onSaveEditedMark(updated)
+                    },
+                )
+            }
+        } else {
+            var sharing by remember(mark.id) { mutableStateOf<app.bookdock.android.model.ReaderIdeaSharing?>(null) }
+            LaunchedEffect(mark.id, target.bookId, target.isDevice, notesRevisionId) {
+                if (!target.isDevice && onLoadIdeaSharing != null) {
+                    sharing = onLoadIdeaSharing(target.bookId, notesRevisionId.ifBlank { null })
+                }
+            }
+            app.bookdock.android.ui.reader.ReaderNoteEditorSheet(
+                imageStore = imageStore,
+                initialImages = mark.images.orEmpty(),
+                initialText = mark.note.orEmpty(),
+                initialVisibility = mark.visibility,
+                sharing = sharing,
+                saving = notesBusy,
+                error = notesMutationError,
+                title = stringResource(R.string.archive_edit_note_title),
+                excerpt = mark.text,
+                onSave = { savedText, visibility, draft ->
+                    scope.launch {
+                        draft.persist {
+                            val updated = mark.copy(
+                                note = savedText,
+                                visibility = visibility ?: mark.visibility,
+                                images = draft.images,
+                            )
+                            editingMark = null
+                            onSaveEditedMark(updated)
+                        }
+                    }
+                },
+                onDismiss = { editingMark = null },
             )
-            BookdockMenuDivider()
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), onClick = { editingMark = null })
         }
     }
 
@@ -572,16 +607,16 @@ internal fun BookArchiveScreen(
             onDismissRequest = { deletingReview = null },
             title = stringResource(R.string.archive_delete_review_confirm),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { deletingReview = null },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     deletingReview = null
                     onDeleteReview(review)
                 },
+                trailingDestructive = true,
             )
-            BookdockMenuDivider()
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), onClick = { deletingReview = null })
         }
     }
 }

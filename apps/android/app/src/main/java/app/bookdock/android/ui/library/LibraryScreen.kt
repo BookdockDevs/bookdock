@@ -59,6 +59,7 @@ import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items as lazyItems
@@ -75,7 +76,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
@@ -85,10 +86,13 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
@@ -97,10 +101,12 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Sell
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -179,15 +185,18 @@ import app.bookdock.android.ui.components.bookdockFrostStyle
 import app.bookdock.android.ui.components.BookdockCloseButton
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGlassSurface
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuDivider
+import app.bookdock.android.ui.components.BookdockMenuGroupDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockMenuSection
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.BookdockPrimaryButton
+import app.bookdock.android.ui.components.BookdockSegmentedControl
 import app.bookdock.android.ui.components.BookdockCollapsingTopBar
 import app.bookdock.android.ui.components.BookdockSheet
 import app.bookdock.android.ui.MIN_REFRESH_INDICATOR_MS
@@ -590,9 +599,12 @@ fun LibraryScreen(
             title = stringResource(R.string.upload_corresponding),
             message = title,
         ) {
-            BookdockDialogAction(stringResource(R.string.upload_anyway), { onAnswerUpload(true) })
-            BookdockMenuDivider()
-            BookdockDialogAction(stringResource(R.string.action_cancel), { onAnswerUpload(false) })
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { onAnswerUpload(false) },
+                trailingText = stringResource(R.string.upload_anyway),
+                onTrailingClick = { onAnswerUpload(true) },
+            )
         }
     }
 
@@ -768,6 +780,7 @@ fun LibraryScreen(
                         val navBottomPadding = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
                         LazyColumn(
                             state = listState,
+                            horizontalAlignment = Alignment.CenterHorizontally,
                             contentPadding = PaddingValues(
                                 start = if (isEditorial) 16.dp else 4.dp,
                                 end = if (isEditorial) 16.dp else 4.dp,
@@ -782,6 +795,7 @@ fun LibraryScreen(
                                 key = { it.stableId },
                             ) { item ->
                                 val activeUpload = (item as? LibraryBookItem.Device)?.let { state.activeUploadFor(it.book.id) }
+                                Column(modifier = Modifier.fillMaxWidth().widthIn(max = 780.dp)) {
                                 BookListRow(
                                     item = item,
                                     coverIdentity = item.coverIdentity(state.connectedAccount?.scopeKey),
@@ -834,14 +848,16 @@ fun LibraryScreen(
                                         },
                                     )
                                 }
+                                }
                             }
                         }
                     }
                     else -> {
+                        val isRegularWidth = app.bookdock.android.ui.components.isBookdockRegularWidth()
                         val columns = when (state.gridColumns) {
                             GridColumnsMode.AUTO -> GridCells.Adaptive(minSize = 132.dp)
-                            GridColumnsMode.TWO -> GridCells.Fixed(2)
-                            GridColumnsMode.THREE -> GridCells.Fixed(3)
+                            GridColumnsMode.TWO -> if (isRegularWidth) GridCells.Adaptive(minSize = 152.dp) else GridCells.Fixed(2)
+                            GridColumnsMode.THREE -> if (isRegularWidth) GridCells.Adaptive(minSize = 116.dp) else GridCells.Fixed(3)
                         }
                         val hSpacing = if (state.gridColumns == GridColumnsMode.THREE) 12.dp else 16.dp
                         val isThreeFour = state.coverDisplayMode == CoverDisplayMode.CROP_3X4
@@ -1462,6 +1478,7 @@ fun LibraryScreen(
                                 BookdockMenuDivider()
                                 BookdockMenuSection(stringResource(R.string.filter_read_status_label))
                                 ReaderReadStatus.entries.forEach { status ->
+                    BookdockMenuDivider()
                                     BookdockMenuItem(
                                         text = stringResource(readStatusLabelRes(status)),
                                         onClick = {
@@ -1551,19 +1568,16 @@ fun LibraryScreen(
                     title = stringResource(R.string.batch_purge_title_fmt, selectedBooks.size),
                     message = stringResource(R.string.batch_purge_message),
                 ) {
-                    BookdockDialogAction(
-                        text = stringResource(R.string.trash_delete_permanently),
-                        destructive = true,
-                        onClick = {
+                    BookdockDialogActionRow(
+                        leadingText = stringResource(R.string.action_cancel),
+                        onLeadingClick = { confirmingBatchPurge = false },
+                        trailingText = stringResource(R.string.trash_delete_permanently),
+                        onTrailingClick = {
                             confirmingBatchPurge = false
                             batchMutating = true
                             coroutineScope.launch { finishBatch(onBatchPurge(selectedBooks)) }
                         },
-                    )
-                    BookdockMenuDivider()
-                    BookdockDialogAction(
-                        text = stringResource(R.string.action_cancel),
-                        onClick = { confirmingBatchPurge = false },
+                        trailingDestructive = true,
                     )
                 }
             }
@@ -1646,15 +1660,12 @@ fun LibraryScreen(
             title = stringResource(R.string.upload_book_duplicate_title_fmt, duplicatePrompt.title),
             message = stringResource(R.string.upload_book_duplicate_message),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.upload_book_duplicate_delete),
-                destructive = true,
-                onClick = { onConfirmPurgeDuplicate(duplicatePrompt.deviceBookId) },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = onDismissDuplicate,
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = onDismissDuplicate,
+                trailingText = stringResource(R.string.upload_book_duplicate_delete),
+                onTrailingClick = { onConfirmPurgeDuplicate(duplicatePrompt.deviceBookId) },
+                trailingDestructive = true,
             )
         }
     }
@@ -1704,18 +1715,15 @@ fun LibraryScreen(
             title = stringResource(R.string.trash_purge_title_fmt, purgeTarget.title),
             message = stringResource(R.string.trash_purge_message),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.trash_delete_permanently),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirmingPurgeBook = null },
+                trailingText = stringResource(R.string.trash_delete_permanently),
+                onTrailingClick = {
                     confirmingPurgeBook = null
                     onPurgeBookFromTrash(purgeTarget)
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { confirmingPurgeBook = null },
+                trailingDestructive = true,
             )
         }
     }
@@ -1726,18 +1734,15 @@ fun LibraryScreen(
             title = stringResource(R.string.empty_trash_title),
             message = stringResource(R.string.empty_trash_message, visibleBooks.size),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.trash_delete_permanently),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirmingEmptyTrash = false },
+                trailingText = stringResource(R.string.trash_delete_permanently),
+                onTrailingClick = {
                     confirmingEmptyTrash = false
                     onEmptyTrash()
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { confirmingEmptyTrash = false },
+                trailingDestructive = true,
             )
         }
     }
@@ -1888,92 +1893,122 @@ private fun LibraryFilterDropdown(
     BookdockPopupMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        modifier = Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
+        offset = androidx.compose.ui.unit.DpOffset(x = 42.dp, y = 4.dp),
+        minWidth = 236.dp,
+        maxWidth = 264.dp,
     ) {
         AnimatedContent(
             targetState = submenu,
             transitionSpec = {
                 val forward = targetState != FilterSubmenu.ROOT
-                val enter = slideInHorizontally(tween(180)) { if (forward) it / 4 else -it / 4 } + fadeIn(tween(160))
-                val exit = slideOutHorizontally(tween(160)) { if (forward) -it / 5 else it / 5 } + fadeOut(tween(120))
-                (enter togetherWith exit).using(SizeTransform(clip = true))
+                val enter = slideInHorizontally(tween(180)) { if (forward) it / 5 else -it / 5 } + fadeIn(tween(150))
+                val exit = slideOutHorizontally(tween(150)) { if (forward) -it / 6 else it / 6 } + fadeOut(tween(110))
+                (enter togetherWith exit).using(
+                    SizeTransform(clip = true) { _, _ ->
+                        spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        )
+                    },
+                )
             },
             label = "libraryFilterSubmenu",
         ) { activeMenu ->
             Column {
                 when (activeMenu) {
             FilterSubmenu.ROOT -> {
+                val activeSortLabel = when (sortField) {
+                    BookSortField.LAST_READ -> stringResource(R.string.sort_last_read)
+                    BookSortField.TITLE -> stringResource(R.string.sort_title)
+                    BookSortField.AUTHOR -> stringResource(R.string.sort_author)
+                    BookSortField.CREATED_AT -> stringResource(R.string.sort_created_at)
+                    BookSortField.PROGRESS -> stringResource(R.string.sort_reading_progress)
+                    BookSortField.SIZE -> stringResource(R.string.sort_file_size)
+                }
+                val activeSourceLabel = when (sourceFilter) {
+                    LibrarySourceFilter.ALL -> stringResource(R.string.source_all)
+                    LibrarySourceFilter.DEVICE -> stringResource(R.string.source_device)
+                    LibrarySourceFilter.SERVER -> stringResource(R.string.source_server)
+                    LibrarySourceFilter.DOWNLOADED -> stringResource(R.string.source_downloaded)
+                }
+                val activeFormatLabel = formatFilter?.uppercase() ?: stringResource(R.string.filter_format_all)
+                val activeStatusLabel = readStatusFilter?.let {
+                    stringResource(readStatusLabelRes(ReaderReadStatus.fromRaw(it)))
+                } ?: stringResource(R.string.filter_read_status_all)
+
                 if (canSelectBooks) {
                     BookdockMenuItem(
                         text = stringResource(R.string.select_books),
+                        trailingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = colors.ink,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
                         onClick = {
                             onStartSelecting()
                             onDismiss()
                         },
                     )
-                    BookdockMenuDivider()
+                    BookdockMenuGroupDivider()
                 }
-                BookdockMenuSection(stringResource(R.string.view_mode_label))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    listOf(
-                        LibraryViewMode.GRID to stringResource(R.string.view_mode_grid),
-                        LibraryViewMode.LIST to stringResource(R.string.view_mode_list),
-                        LibraryViewMode.GALLERY to stringResource(R.string.view_mode_gallery),
-                    ).forEach { (mode, label) ->
-                        val active = viewMode == mode
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(32.dp)
-                                .clip(CircleShape)
-                                .background(if (active) colors.ink else colors.surfaceMuted)
-                                .clickable(role = Role.Button) {
-                                    onSetViewMode(mode)
-                                    onDismiss()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 12.5.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (active) colors.canvas else colors.ink,
-                            )
-                        }
-                    }
+                val viewModes = listOf(
+                    LibraryViewMode.GRID to stringResource(R.string.view_mode_grid),
+                    LibraryViewMode.LIST to stringResource(R.string.view_mode_list),
+                    LibraryViewMode.GALLERY to stringResource(R.string.view_mode_gallery),
+                )
+                Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    BookdockSegmentedControl(
+                        options = viewModes.map { it.second },
+                        selectedIndex = viewModes.indexOfFirst { it.first == viewMode }.coerceAtLeast(0),
+                        onSelect = { idx ->
+                            onSetViewMode(viewModes[idx].first)
+                            onDismiss()
+                        },
+                    )
                 }
-                BookdockMenuDivider()
+                BookdockMenuGroupDivider()
                 FilterSubmenuTrigger(
                     title = stringResource(R.string.display_options),
+                    icon = Icons.Outlined.Tune,
                     onClick = { submenu = FilterSubmenu.DISPLAY },
                 )
+                BookdockMenuDivider()
                 FilterSubmenuTrigger(
                     title = stringResource(R.string.sort_by),
+                    subtitle = activeSortLabel,
+                    icon = Icons.Outlined.SwapVert,
                     onClick = { submenu = FilterSubmenu.SORT },
                 )
                 if (showSourceFilter) {
+                    BookdockMenuDivider()
                     FilterSubmenuTrigger(
                         title = stringResource(R.string.source_filter),
+                        subtitle = activeSourceLabel,
+                        icon = Icons.Outlined.Storage,
                         onClick = { submenu = FilterSubmenu.SOURCE },
                     )
                 }
+                BookdockMenuDivider()
                 FilterSubmenuTrigger(
                     title = stringResource(R.string.filter_format_label),
+                    subtitle = activeFormatLabel,
+                    icon = Icons.Outlined.Description,
                     onClick = { submenu = FilterSubmenu.FORMAT },
                 )
                 if (showReadStatusFilter) {
+                    BookdockMenuDivider()
                     FilterSubmenuTrigger(
                         title = stringResource(R.string.filter_read_status_label),
+                        subtitle = activeStatusLabel,
+                        icon = Icons.Outlined.BookmarkBorder,
                         onClick = { submenu = FilterSubmenu.READ_STATUS },
                     )
                 }
                 if (showHiddenOption) {
-                    BookdockMenuDivider()
+                    BookdockMenuGroupDivider()
                     BookdockMenuItem(
                         text = stringResource(R.string.show_hidden_books),
                         trailingIcon = {
@@ -1981,7 +2016,7 @@ private fun LibraryFilterDropdown(
                                 imageVector = if (showsHiddenBooks) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
                                 contentDescription = null,
                                 tint = colors.ink,
-                                modifier = Modifier.size(17.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         },
                         selected = showsHiddenBooks,
@@ -1992,10 +2027,18 @@ private fun LibraryFilterDropdown(
                     )
                 }
                 if (hasActiveFilters) {
-                    BookdockMenuDivider()
+                    BookdockMenuGroupDivider()
                     BookdockMenuItem(
                         text = stringResource(R.string.reset_filters),
                         destructive = true,
+                        trailingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.RestartAlt,
+                                contentDescription = null,
+                                tint = colors.destructive,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
                         onClick = {
                             onResetFilters()
                             onDismiss()
@@ -2010,7 +2053,9 @@ private fun LibraryFilterDropdown(
                     onBack = { submenu = FilterSubmenu.ROOT },
                 )
                 BookdockMenuDivider()
-                for (field in BookSortField.entries.filter { !sharedLibrary || it.availableInSharedLibrary }) {
+                val sortFields = BookSortField.entries.filter { !sharedLibrary || it.availableInSharedLibrary }
+                sortFields.forEachIndexed { idx, field ->
+                    if (idx > 0) BookdockMenuDivider()
                     val label = when (field) {
                         BookSortField.LAST_READ -> stringResource(R.string.sort_last_read)
                         BookSortField.TITLE -> stringResource(R.string.sort_title)
@@ -2051,7 +2096,8 @@ private fun LibraryFilterDropdown(
                     onBack = { submenu = FilterSubmenu.ROOT },
                 )
                 BookdockMenuDivider()
-                for (option in LibrarySourceFilter.entries) {
+                LibrarySourceFilter.entries.forEachIndexed { idx, option ->
+                    if (idx > 0) BookdockMenuDivider()
                     val label = when (option) {
                         LibrarySourceFilter.ALL -> stringResource(R.string.source_all)
                         LibrarySourceFilter.DEVICE -> stringResource(R.string.source_device)
@@ -2079,7 +2125,8 @@ private fun LibraryFilterDropdown(
                     null to stringResource(R.string.filter_format_all),
                     "epub" to "EPUB",
                     "txt" to "TXT",
-                ).forEach { (value, label) ->
+                ).forEachIndexed { idx, (value, label) ->
+                    if (idx > 0) BookdockMenuDivider()
                     BookdockMenuItem(
                         text = label,
                         selected = formatFilter.equals(value, ignoreCase = true) || (value == null && formatFilter == null),
@@ -2199,28 +2246,46 @@ private fun LibraryFilterDropdown(
 @Composable
 private fun FilterSubmenuTrigger(
     title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit,
+    subtitle: String? = null,
 ) {
     val colors = BookdockTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 42.dp)
+            .heightIn(min = if (subtitle != null) 48.dp else 43.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            text = title,
-            fontSize = 14.5.sp,
-            color = colors.ink,
-        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = "$subtitle ›",
+                    fontSize = 12.sp,
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         Icon(
-            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            imageVector = icon,
             contentDescription = null,
-            tint = colors.inkTertiary,
-            modifier = Modifier.size(16.dp),
+            tint = colors.ink,
+            modifier = Modifier.size(18.dp),
         )
     }
 }
@@ -2236,19 +2301,19 @@ private fun FilterSubmenuHeader(
             .fillMaxWidth()
             .heightIn(min = 38.dp)
             .clickable(role = Role.Button, onClick = onBack)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Icon(
-            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
             contentDescription = stringResource(R.string.action_back),
             tint = colors.inkSecondary,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(18.dp),
         )
         Text(
             text = title,
-            fontSize = 13.5.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             color = colors.inkSecondary,
         )
@@ -2512,18 +2577,15 @@ internal fun BookUploadConfirmation(uploadTarget: LibraryBookItem.Device, onUplo
         title = stringResource(R.string.upload_book_confirm_title_fmt, uploadTarget.title),
         message = stringResource(R.string.upload_book_confirm_message),
     ) {
-        BookdockDialogAction(
-            text = stringResource(R.string.upload_book_confirm_action),
-            emphasized = true,
-            onClick = {
+        BookdockDialogActionRow(
+            leadingText = stringResource(R.string.action_cancel),
+            onLeadingClick = { dismiss() },
+            trailingText = stringResource(R.string.upload_book_confirm_action),
+            onTrailingClick = {
                 dismiss()
                 onUploadDeviceBook(uploadTarget.book.id)
             },
-        )
-        BookdockMenuDivider()
-        BookdockDialogAction(
-            text = stringResource(R.string.action_cancel),
-            onClick = { dismiss() },
+            trailingEmphasized = true,
         )
     }
 }

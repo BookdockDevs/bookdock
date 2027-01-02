@@ -95,6 +95,11 @@ struct LibraryGalleryView: View {
         return books[activeIndex]
     }
 
+    private var galleryPrefetchKey: String {
+        let serverScope = model.server?.account?.id ?? "local"
+        return "\(serverScope):\(activeBook?.id ?? ""):\(books.count)"
+    }
+
     private func accentColor(for book: LibraryBookItem) -> Color {
         if let uiColor = accentColors[book.id] {
             return CoverDominantColorExtractor.ambientColor(from: uiColor, colorScheme: colorScheme)
@@ -193,6 +198,22 @@ struct LibraryGalleryView: View {
         .onChange(of: scrolledBookID) { oldID, newID in
             guard !isScrubbing, oldID != newID, newID != nil else { return }
             haptics.selectionChanged()
+        }
+        .task(id: galleryPrefetchKey) {
+            guard let server = model.server, !books.isEmpty else { return }
+            let center = activeIndex
+            let offsets = [0, 1, -1, 2, -2]
+            for offset in offsets {
+                guard !Task.isCancelled else { return }
+                let idx = center + offset
+                guard books.indices.contains(idx) else { continue }
+                await CoverImageCache.shared.prefetch(
+                    book: books[idx],
+                    server: server,
+                    tier: .large,
+                    priority: offset == 0 ? .foreground : .background
+                )
+            }
         }
         .sheet(item: $drawerArchiveEntry) { entry in
             NavigationStack {
@@ -1254,7 +1275,7 @@ private struct GalleryBookDrawer: View {
     }
 
     private var progressLabel: String {
-        "\(book.progressPercent ?? 0)%"
+        book.progressDisplayText ?? "0%"
     }
 
     private var relativeLastRead: String? {

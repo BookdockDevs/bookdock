@@ -35,8 +35,6 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -74,7 +72,7 @@ import app.bookdock.android.model.ReaderImageRef
 import app.bookdock.android.model.ReaderThemeLibraryHelper
 import app.bookdock.android.model.ReaderThemeResourceScope
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
@@ -455,7 +453,7 @@ internal fun BookdockColorPickerDialog(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Slider(
+                    app.bookdock.android.ui.components.BookdockSlider(
                         value = hue,
                         onValueChange = { next ->
                             hue = next
@@ -464,11 +462,9 @@ internal fun BookdockColorPickerDialog(
                             )
                         },
                         valueRange = 0f..360f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = Color.Transparent,
-                            inactiveTrackColor = Color.Transparent,
-                        ),
+                        activeTrackColor = Color.Transparent,
+                        inactiveTrackColor = Color.Transparent,
+                        thumbColor = Color.White,
                     )
                 }
 
@@ -505,10 +501,11 @@ internal fun BookdockColorPickerDialog(
             }
         },
     ) {
-        BookdockDialogAction(
-            text = stringResource(R.string.action_save),
-            emphasized = true,
-            onClick = {
+        BookdockDialogActionRow(
+            leadingText = stringResource(R.string.action_cancel),
+            onLeadingClick = onDismiss,
+            trailingText = stringResource(R.string.action_save),
+            onTrailingClick = {
                 val out = if (ReaderThemeLibraryHelper.isValidHexColor(hexInput)) {
                     hexInput.uppercase()
                 } else {
@@ -516,11 +513,7 @@ internal fun BookdockColorPickerDialog(
                 }
                 onConfirm(out)
             },
-        )
-        BookdockMenuDivider()
-        BookdockDialogAction(
-            text = stringResource(R.string.action_cancel),
-            onClick = onDismiss,
+            trailingEmphasized = true,
         )
     }
 }

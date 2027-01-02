@@ -115,11 +115,11 @@ export default function RecentlyReadCards({ books }: RecentlyReadCardsProps) {
                     <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-stone-200/80 dark:bg-stone-700/60">
                       <div
                         className="h-full rounded-full bg-stone-600 transition-all dark:bg-stone-300"
-                        style={{ width: `${Math.min(100, Math.max(2, displayProgress))}%` }}
+                        style={{ width: `${Math.min(100, Math.max(2, book.progress ?? 0))}%` }}
                       />
                     </div>
                     <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums text-stone-400 dark:text-stone-400">
-                      {displayProgress}%
+                      {displayProgress}
                     </span>
                   </div>
                 )}

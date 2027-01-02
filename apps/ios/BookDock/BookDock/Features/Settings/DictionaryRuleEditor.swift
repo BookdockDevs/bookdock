@@ -58,15 +58,21 @@ struct DictionaryRuleEditor: View {
                     }
                 }
 
-                Section {
-                    TextField(bookDockText("显示名称"), text: $name)
-                    if editable {
+                if editable {
+                    Section {
                         Picker(bookDockText("类型"), selection: $external) {
                             Text(bookDockText("在线提取")).tag(false)
                             Text(bookDockText("外链")).tag(true)
                         }
                         .pickerStyle(.segmented)
-                    } else if let item {
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    }
+                }
+
+                Section {
+                    TextField(bookDockText("显示名称"), text: $name)
+                    if !editable, let item {
                         if let domain = item.domain {
                             LabeledContent(bookDockText("来源"), value: domain)
                         } else if !item.fileNames.isEmpty {

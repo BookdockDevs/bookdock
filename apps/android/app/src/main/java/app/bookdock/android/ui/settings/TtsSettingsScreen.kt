@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.UnfoldMore
@@ -286,20 +287,43 @@ fun TtsSettingsScreen(
                             color = colors.inkSecondary,
                         )
                     }
-                    if (canReorder || editMode) {
+                    if (editMode) {
                         ResourceOrderEditButton(
-                            isEditing = editMode,
+                            isEditing = true,
                             enabled = !busy,
-                            onToggle = { editMode = !editMode },
+                            onToggle = { editMode = false },
                         )
-                    }
-                    if (!editMode) {
+                    } else {
                         BookdockIconButton(
                             icon = Icons.Outlined.Add,
                             contentDescription = stringResource(R.string.speech_add_service),
                             enabled = !busy,
                             onClick = { showProviderPicker = true },
                         )
+                        if (canReorder) {
+                            var ttsMoreMenu by remember { mutableStateOf(false) }
+                            Box {
+                                BookdockIconButton(
+                                    icon = androidx.compose.material.icons.Icons.Outlined.MoreHoriz,
+                                    contentDescription = stringResource(R.string.more_actions),
+                                    enabled = !busy,
+                                    onClick = { ttsMoreMenu = true },
+                                )
+                                BookdockPopupMenu(
+                                    expanded = ttsMoreMenu,
+                                    onDismissRequest = { ttsMoreMenu = false },
+                                ) {
+                                    BookdockMenuItem(
+                                        text = stringResource(R.string.resource_edit),
+                                        leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            ttsMoreMenu = false
+                                            editMode = true
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1083,42 +1107,48 @@ private fun TtsServiceEditorSheet(
                         }
                     }
 
-                    BookdockInsetDivider(startIndent = 14.dp)
-                    OutlinedTextField(
+                    BookdockInsetDivider(startIndent = 16.dp)
+                    app.bookdock.android.ui.components.BookdockTextField(
                         value = name,
                         onValueChange = { name = it },
-                        label = { Text(stringResource(R.string.speech_name)) },
+                        label = stringResource(R.string.speech_name),
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                        bordered = false,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
                     )
+                    BookdockInsetDivider(startIndent = 16.dp)
                     if (isAzure) {
-                        OutlinedTextField(
+                        app.bookdock.android.ui.components.BookdockTextField(
                             value = azureRegion,
                             onValueChange = { azureRegion = it },
-                            label = { Text("Region") },
-                            placeholder = { Text("global") },
+                            label = "Region",
+                            placeholder = "global",
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            bordered = false,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
                         )
                     } else {
-                        OutlinedTextField(
+                        app.bookdock.android.ui.components.BookdockTextField(
                             value = baseUrl,
                             onValueChange = { baseUrl = it },
-                            label = { Text(stringResource(R.string.speech_api_base)) },
-                            placeholder = { Text(selectedPreset.defaultBaseUrl ?: "https://...") },
+                            label = stringResource(R.string.speech_api_base),
+                            placeholder = selectedPreset.defaultBaseUrl ?: "https://...",
                             singleLine = true,
+                            bordered = false,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
                         )
                     }
                     if (needsModel) {
-                        OutlinedTextField(
+                        BookdockInsetDivider(startIndent = 16.dp)
+                        app.bookdock.android.ui.components.BookdockTextField(
                             value = model,
                             onValueChange = { model = it },
-                            label = { Text(stringResource(R.string.speech_model)) },
-                            placeholder = { Text(selectedPreset.defaultModel ?: stringResource(R.string.speech_required)) },
+                            label = stringResource(R.string.speech_model),
+                            placeholder = selectedPreset.defaultModel ?: stringResource(R.string.speech_required),
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            bordered = false,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
                         )
                     }
                 }
@@ -1127,41 +1157,47 @@ private fun TtsServiceEditorSheet(
                 Text(stringResource(R.string.speech_credentials), fontSize = 12.5.sp, color = colors.inkSecondary, modifier = Modifier.padding(start = 6.dp))
                 BookdockGroupedCard {
                     if (isAliyun) {
-                        OutlinedTextField(
+                        app.bookdock.android.ui.components.BookdockTextField(
                             value = aliyunAppKey,
                             onValueChange = { aliyunAppKey = it },
-                            label = { Text("App Key") },
-                            placeholder = { Text(secretHint) },
+                            label = "App Key",
+                            placeholder = secretHint,
                             singleLine = true,
+                            bordered = false,
                             visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
                         )
-                        OutlinedTextField(
+                        BookdockInsetDivider(startIndent = 16.dp)
+                        app.bookdock.android.ui.components.BookdockTextField(
                             value = aliyunAccessKeyId,
                             onValueChange = { aliyunAccessKeyId = it },
-                            label = { Text("Access Key ID") },
-                            placeholder = { Text(secretHint) },
+                            label = "Access Key ID",
+                            placeholder = secretHint,
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            bordered = false,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
                         )
-                        OutlinedTextField(
+                        BookdockInsetDivider(startIndent = 16.dp)
+                        app.bookdock.android.ui.components.BookdockTextField(
                             value = aliyunAccessKeySecret,
                             onValueChange = { aliyunAccessKeySecret = it },
-                            label = { Text("Access Key Secret") },
-                            placeholder = { Text(secretHint) },
+                            label = "Access Key Secret",
+                            placeholder = secretHint,
                             singleLine = true,
+                            bordered = false,
                             visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
                         )
                     } else {
-                        OutlinedTextField(
+                        app.bookdock.android.ui.components.BookdockTextField(
                             value = apiKey,
                             onValueChange = { apiKey = it },
-                            label = { Text("API Key") },
-                            placeholder = { Text(secretHint) },
+                            label = "API Key",
+                            placeholder = secretHint,
                             singleLine = true,
+                            bordered = false,
                             visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
                         )
                     }
                 }
@@ -1169,33 +1205,39 @@ private fun TtsServiceEditorSheet(
                 // Voice params
                 Text(stringResource(R.string.speech_voice_params), fontSize = 12.5.sp, color = colors.inkSecondary, modifier = Modifier.padding(start = 6.dp))
                 BookdockGroupedCard {
-                    OutlinedTextField(
+                    app.bookdock.android.ui.components.BookdockTextField(
                         value = defaultVoice,
                         onValueChange = { defaultVoice = it },
-                        label = { Text(stringResource(R.string.speech_default_voice_field)) },
-                        placeholder = { Text(selectedPreset.defaultVoicePlaceholder) },
+                        label = stringResource(R.string.speech_default_voice_field),
+                        placeholder = selectedPreset.defaultVoicePlaceholder,
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                        bordered = false,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
                     )
                     if (providerId == "openai") {
-                        OutlinedTextField(
+                        BookdockInsetDivider(startIndent = 16.dp)
+                        app.bookdock.android.ui.components.BookdockTextField(
                             value = openAiInstructions,
                             onValueChange = { openAiInstructions = it },
-                            label = { Text(stringResource(R.string.speech_openai_instructions)) },
-                            placeholder = { Text(stringResource(R.string.speech_openai_instructions_hint)) },
+                            label = stringResource(R.string.speech_openai_instructions),
+                            placeholder = stringResource(R.string.speech_openai_instructions_hint),
+                            singleLine = false,
                             minLines = 2,
                             maxLines = 5,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            bordered = false,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
                         )
                     }
                     if (providerId == "volcengine") {
-                        OutlinedTextField(
+                        BookdockInsetDivider(startIndent = 16.dp)
+                        app.bookdock.android.ui.components.BookdockTextField(
                             value = volcResourceId,
                             onValueChange = { volcResourceId = it },
-                            label = { Text("Resource ID") },
-                            placeholder = { Text("seed-tts-2.0") },
+                            label = "Resource ID",
+                            placeholder = "seed-tts-2.0",
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            bordered = false,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
                         )
                     }
                 }

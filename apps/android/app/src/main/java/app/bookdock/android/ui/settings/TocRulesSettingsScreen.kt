@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.IosShare
@@ -89,7 +90,7 @@ import app.bookdock.android.data.server.ServerException
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
@@ -570,22 +571,17 @@ fun TocRulesSettingsScreen(
                             color = colors.inkSecondary,
                         )
                     }
-                    if (items.isNotEmpty() || isEditing) {
+                    if (isEditing) {
                         ResourceOrderEditButton(
-                            isEditing = isEditing,
+                            isEditing = true,
                             enabled = !busy,
                             onToggle = {
-                                if (isEditing) {
-                                    finishOrdering()
-                                    selection = emptySet()
-                                    isEditing = false
-                                } else {
-                                    isEditing = true
-                                }
+                                finishOrdering()
+                                selection = emptySet()
+                                isEditing = false
                             },
                         )
-                    }
-                    if (!isEditing) {
+                    } else {
                         BookdockIconButton(
                             icon = Icons.Outlined.Add,
                             contentDescription = stringResource(R.string.toc_rule_new),
@@ -603,6 +599,17 @@ fun TocRulesSettingsScreen(
                                 expanded = menuExpanded,
                                 onDismissRequest = { menuExpanded = false },
                             ) {
+                                if (items.isNotEmpty()) {
+                                    BookdockMenuItem(
+                                        text = stringResource(R.string.resource_edit),
+                                        leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            isEditing = true
+                                        },
+                                    )
+                                    BookdockMenuDivider()
+                                }
                                 BookdockMenuItem(
                                     text = stringResource(R.string.toc_rule_import),
                                     leadingIcon = { Icon(Icons.Outlined.Download, null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
@@ -969,19 +976,16 @@ fun TocRulesSettingsScreen(
             title = stringResource(R.string.toc_rule_delete_title),
             message = target.name,
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { pendingDelete = null },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     val id = target.id
                     pendingDelete = null
                     deleteRules(setOf(id))
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { pendingDelete = null },
+                trailingDestructive = true,
             )
         }
     }
@@ -1225,7 +1229,8 @@ fun TocRuleEditorSheet(
                             onValueChange = { name = it },
                             placeholder = stringResource(R.string.toc_rule_name),
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                            bordered = false,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
                 }
@@ -1267,10 +1272,11 @@ fun TocRuleEditorSheet(
                                         }
                                     },
                                     placeholder = stringResource(R.string.toc_rule_regex),
-                                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.5.sp),
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.5.sp, lineHeight = 20.sp),
+                                    bordered = false,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                                 )
-                                BookdockInsetDivider(startIndent = 12.dp)
+                                BookdockInsetDivider(startIndent = 16.dp)
                                 BookdockTextField(
                                     value = draft.replacement,
                                     onValueChange = { next ->
@@ -1280,9 +1286,10 @@ fun TocRuleEditorSheet(
                                     },
                                     placeholder = stringResource(R.string.toc_rule_replacement_template),
                                     singleLine = true,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                    bordered = false,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                                 )
-                                BookdockInsetDivider(startIndent = 12.dp)
+                                BookdockInsetDivider(startIndent = 16.dp)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()

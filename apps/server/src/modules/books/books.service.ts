@@ -43,6 +43,7 @@ import { readingCompatibleRevisions } from '../../lib/reading-coverage'
 import { cleanContentBlobKeys } from '../../lib/content-file-lifecycle'
 import { capturePrivateArchiveSnapshots, deleteOwnedIdeasInTx, deleteOwnedReviewsInTx } from '../../lib/personal-book-archive'
 import { deleteProgressFile, readProgressFile, writeProgressFile } from '../../lib/progress-file'
+import { effectiveBookProgressSql, resolveBookProgress } from '../progress/progress-display'
 import { type CoverSize, blobKey, coverThumbnailKey, coverVariantKey, coverVariantKeys, detectImageExtension, generateCoverThumbnail, generateCoverVariant } from '../../lib/cover'
 import { log } from '../../lib/logger'
 import { bookMetadataSchema, LibrarySearchError, normalizeAuthors, normalizeCategoryPath, normalizeTagNames, type AppendContentCandidate, type BookSaveReq, type AppendContentPreviewRes, type BatchOrganizeReq, type BatchSelectionItem, type BookFormat, type BookMetadata, type BookMembershipReq, type CoverPaletteId, type Chapter, type HiddenReason, type LibraryVersionKind, type PrivateBatchShelfReq, type PrivateBatchUpdateReq, type PublishedLinkInfo, type SearchScope, type TocPreviewChapter, type TocPreviewRes, type TocRulePattern, type TrashSettings } from '@bookdock/shared'
@@ -165,7 +166,7 @@ export async function listBooks(userId: string, page: number, pageSize: number, 
   const effTitle = sql<string>`coalesce(${libraryBookVersions.title}, ${libraryBooks.title})`
   const effAuthor = sql<string>`coalesce(${libraryBookVersions.author}, ${libraryBooks.author})`
   const effReadStatus = sql<string>`coalesce(${bookStates.readStatus}, 'reading')`
-  const effProgress = sql<number>`coalesce(${bookStates.percent}, 0)`
+  const effProgress = effectiveBookProgressSql()
   const conditions = [
     eq(libraryBookVersions.libraryId, library.id),
     eq(libraryBooks.userId, userId),
@@ -1295,6 +1296,7 @@ async function resolveLibraryRead(userId: string | null, bookId: string) {
   const state = userId === null ? undefined : db.select({
     readStatus: bookStates.readStatus,
     percent: bookStates.percent,
+    progressData: bookStates.progressData,
     cfi: bookStates.cfi,
     chapter: bookStates.chapter,
     readFraction: bookStates.readFraction,
@@ -1328,7 +1330,7 @@ async function resolveLibraryRead(userId: string | null, bookId: string) {
     updatedAt: work.updatedAt,
     contentUpdatedAt: revision.createdAt,
     readStatus: state?.readStatus ?? 'reading',
-    progress: state?.percent ?? 0,
+    progress: resolveBookProgress(state),
     pinnedAt: link.pinnedAt ?? null,
     lastReadAt: state?.lastReadAt ?? null,
     deletedAt: null,
@@ -1411,6 +1413,7 @@ export async function resolvePrivateBook(userId: string | null, bookId: string, 
   const state = db.select({
     readStatus: bookStates.readStatus,
     percent: bookStates.percent,
+    progressData: bookStates.progressData,
     cfi: bookStates.cfi,
     chapter: bookStates.chapter,
     readFraction: bookStates.readFraction,
@@ -1469,7 +1472,7 @@ export async function resolvePrivateBook(userId: string | null, bookId: string, 
     // because it is the resolved revision's own timestamp.
     contentUpdatedAt: revision.createdAt,
     readStatus: state?.readStatus ?? 'reading',
-    progress: state?.percent ?? 0,
+    progress: resolveBookProgress(state),
     pinnedAt: lbv.pinnedAt ?? null,
     lastReadAt: state?.lastReadAt ?? null,
     deletedAt: lb.deletedAt ?? null,
@@ -2784,12 +2787,23 @@ export async function updateBook(userId: string, bookId: string, data: { readSta
     const state = db.select({
       readStatus: bookStates.readStatus,
       percent: bookStates.percent,
+      progressData: bookStates.progressData,
     }).from(bookStates)
       .where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, bookId))).get()
     if (state) {
       db.update(bookStates).set({
         ...(data.readStatus !== undefined ? { readStatus: data.readStatus as typeof state.readStatus } : {}),
-        ...(data.progress !== undefined ? { percent: data.progress } : {}),
+        ...(data.progress !== undefined ? {
+          percent: data.progress,
+          ...(state.progressData ? {
+            progressData: {
+              ...state.progressData,
+              percent: data.progress,
+              fraction: Math.min(1, Math.max(0, data.progress / 100)),
+              updatedAt: now,
+            },
+          } : {}),
+        } : {}),
         updatedAt: now,
       }).where(and(eq(bookStates.userId, userId), eq(bookStates.bookVersionId, bookId))).run()
     } else {

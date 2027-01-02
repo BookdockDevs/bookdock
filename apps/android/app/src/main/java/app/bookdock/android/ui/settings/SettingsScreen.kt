@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -56,7 +57,7 @@ import app.bookdock.android.model.BookImportDestination
 import app.bookdock.android.model.ThemeMode
 import app.bookdock.android.ui.AppUiState
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockInsetDivider
 import app.bookdock.android.ui.components.BookdockMenuDivider
@@ -122,10 +123,13 @@ fun SettingsScreen(
     val contentUnderBar = rememberContentUnderTopBar(settingsScrollState)
     val headerScrollConnection = rememberCollapsingHeaderScrollConnection(headerCollapse, maxTitleHeightPx)
     val topBarHazeState = rememberHazeState()
-    val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusTopPadding = app.bookdock.android.ui.stableStatusTopPadding()
     val headerHeight = statusTopPadding + 48.dp + with(density) { (maxTitleHeightPx - headerCollapse.value).toDp() }
 
-    Box(modifier = modifier.fillMaxSize().background(colors.groupedCanvas)) {
+    Box(
+        modifier = modifier.fillMaxSize().background(colors.groupedCanvas),
+        contentAlignment = Alignment.TopCenter,
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -133,7 +137,13 @@ fun SettingsScreen(
             .nestedScroll(headerScrollConnection)
             .verticalScroll(settingsScrollState)
             .padding(top = headerHeight + 12.dp * (1f - collapseFraction))
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = app.bookdock.android.ui.components.BookdockSpacing.pageHorizontal),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 720.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // Section 1: Account
@@ -718,6 +728,7 @@ fun SettingsScreen(
                 .height(20.dp + 54.dp),
         )
     }
+    }
         BookdockCollapsingTopBar(
             title = stringResource(R.string.tab_settings),
             collapseFraction = collapseFraction,
@@ -767,18 +778,15 @@ fun SettingsScreen(
             title = stringResource(R.string.sync_clear_failed_title),
             message = stringResource(R.string.sync_clear_failed_message),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.sync_clear_failed),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { showClearFailedConfirm = false },
+                trailingText = stringResource(R.string.sync_clear_failed),
+                onTrailingClick = {
                     showClearFailedConfirm = false
                     onDiscardFailedSyncOps()
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { showClearFailedConfirm = false },
+                trailingDestructive = true,
             )
         }
     }
@@ -789,18 +797,15 @@ fun SettingsScreen(
             title = stringResource(R.string.sign_out_confirm_title),
             message = stringResource(R.string.sign_out_confirm_message),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.sign_out),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { showSignOutConfirm = false },
+                trailingText = stringResource(R.string.sign_out),
+                onTrailingClick = {
                     showSignOutConfirm = false
                     onSignOut()
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { showSignOutConfirm = false },
+                trailingDestructive = true,
             )
         }
     }

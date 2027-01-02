@@ -50,7 +50,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Add
@@ -122,12 +122,14 @@ import app.bookdock.android.model.ServerBook
 import app.bookdock.android.ui.ActiveUpload
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPopupMenu
 import app.bookdock.android.ui.components.UploadDetailBanner
 import app.bookdock.android.ui.components.bookdockFrostStyle
+import app.bookdock.android.ui.components.consumeChromePointers
 import app.bookdock.android.ui.theme.BookdockTheme
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
@@ -269,6 +271,7 @@ fun BookDetailScreen(
     )
 
     var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(item, CoverTier.LARGE)) }
+    var coverLoadFinished by remember(coverIdentity) { mutableStateOf(coverBytes != null || !item.hasConfirmedCover) }
     var coverAccent by remember(coverIdentity) { mutableStateOf(coverAccentCache[coverIdentity]) }
     var menuExpanded by remember { mutableStateOf(false) }
     var versionMenuExpanded by remember { mutableStateOf(false) }
@@ -301,6 +304,7 @@ fun BookDetailScreen(
         if (bytes != null) warmCoverAccent(coverIdentity, bytes)
         coverAccent = coverAccentCache[coverIdentity]
         coverBytes = bytes
+        coverLoadFinished = true
     }
 
     BackHandler(enabled = true) { onBack() }
@@ -522,6 +526,7 @@ fun BookDetailScreen(
                         showPinnedBadge = false,
                         showHiddenBadge = false,
                         heroShadowColor = heroShadowColor,
+                        showQuietPlaceholder = item.hasConfirmedCover && !coverLoadFinished,
                         modifier = Modifier
                             .width(184.dp)
                             .then(
@@ -665,8 +670,8 @@ fun BookDetailScreen(
                                 tint = primaryBtnFg,
                                 modifier = Modifier.size(17.dp),
                             )
-                            if (item.progressPercent >= 0.5) {
-                                val pct = item.progressPercent.coerceAtMost(100.0).roundToInt()
+                            val progressLabel = item.progressDisplayText
+                            if (progressLabel != null) {
                                 Text(
                                     text = stringResource(R.string.continue_reading),
                                     fontSize = 15.sp,
@@ -684,7 +689,7 @@ fun BookDetailScreen(
                                     color = primaryBtnFg.copy(alpha = 0.55f),
                                 )
                                 Text(
-                                    text = "$pct%",
+                                    text = progressLabel,
                                     style = TextStyle(
                                         fontSize = 15.sp,
                                         lineHeight = 20.sp,
@@ -693,6 +698,15 @@ fun BookDetailScreen(
                                         color = primaryBtnFg,
                                         fontFeatureSettings = "tnum",
                                     ),
+                                )
+                            } else if (item.hasStartedReading) {
+                                Text(
+                                    text = stringResource(R.string.continue_reading),
+                                    fontSize = 15.sp,
+                                    lineHeight = 20.sp,
+                                    letterSpacing = 0.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primaryBtnFg,
                                 )
                             } else {
                                 Text(
@@ -1253,6 +1267,7 @@ fun BookDetailScreen(
                         Modifier
                     },
                 )
+                .consumeChromePointers()
                 .padding(top = app.bookdock.android.ui.stableStatusTopPadding())
                 .onGloballyPositioned { coords ->
                     viewportTop = coords.positionInRoot().y + coords.size.height
@@ -1265,7 +1280,7 @@ fun BookDetailScreen(
                     .padding(horizontal = 8.dp),
             ) {
                 BookdockIconButton(
-                    icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                    icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                     contentDescription = stringResource(R.string.action_back),
                     onClick = onBack,
                     modifier = Modifier.align(Alignment.CenterStart),
@@ -1652,18 +1667,15 @@ fun BookDetailScreen(
             title = stringResource(R.string.shared_hide_last_version_title_fmt, label),
             message = stringResource(R.string.shared_hide_last_version_message),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.shared_version_unlist),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirmingLastVersion = false },
+                trailingText = stringResource(R.string.shared_version_unlist),
+                onTrailingClick = {
                     confirmingLastVersion = false
                     onChangeSharedVisibility(false)
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { confirmingLastVersion = false },
+                trailingDestructive = true,
             )
         }
     }
@@ -1680,18 +1692,15 @@ fun BookDetailScreen(
             title = stringResource(R.string.shared_delete_version_title_fmt, label),
             message = stringResource(messageRes),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.shared_delete_version),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirmingDeleteVersion = false },
+                trailingText = stringResource(R.string.shared_delete_version),
+                onTrailingClick = {
                     confirmingDeleteVersion = false
                     onDeleteSharedVersion()
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { confirmingDeleteVersion = false },
+                trailingDestructive = true,
             )
         }
     }
@@ -1702,18 +1711,15 @@ fun BookDetailScreen(
             title = stringResource(R.string.shared_delete_work_title_fmt, item.title),
             message = stringResource(R.string.shared_delete_work_message),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.shared_delete_work),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirmingDeleteWork = false },
+                trailingText = stringResource(R.string.shared_delete_work),
+                onTrailingClick = {
                     confirmingDeleteWork = false
                     onDeleteSharedWork()
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { confirmingDeleteWork = false },
+                trailingDestructive = true,
             )
         }
     }
@@ -1724,18 +1730,15 @@ fun BookDetailScreen(
             title = stringResource(R.string.upload_book_confirm_title_fmt, item.title),
             message = stringResource(R.string.upload_book_confirm_message),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.upload_book_confirm_action),
-                emphasized = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { confirmingMigrate = false },
+                trailingText = stringResource(R.string.upload_book_confirm_action),
+                onTrailingClick = {
                     confirmingMigrate = false
                     onUploadToServer()
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { confirmingMigrate = false },
+                trailingEmphasized = true,
             )
         }
     }
@@ -1746,15 +1749,12 @@ fun BookDetailScreen(
             title = stringResource(R.string.upload_book_duplicate_title_fmt, duplicateUploadTitle),
             message = stringResource(R.string.upload_book_duplicate_message),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.upload_book_duplicate_delete),
-                destructive = true,
-                onClick = onConfirmPurgeDuplicate,
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = onDismissDuplicate,
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = onDismissDuplicate,
+                trailingText = stringResource(R.string.upload_book_duplicate_delete),
+                onTrailingClick = onConfirmPurgeDuplicate,
+                trailingDestructive = true,
             )
         }
     }

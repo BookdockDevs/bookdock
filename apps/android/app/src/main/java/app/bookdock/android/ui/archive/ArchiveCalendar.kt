@@ -179,11 +179,18 @@ private fun MonthGrid(
 internal fun ArchiveDateDialog(initial: LocalDate, week: Boolean, onDismiss: () -> Unit, onConfirm: (LocalDate) -> Unit) {
     var selected by remember { mutableStateOf(initial) }
     var month by remember { mutableStateOf(YearMonth.from(initial)) }
-    BookdockDialog(onDismissRequest = onDismiss, title = stringResource(if (week) R.string.archive_period_select_week else R.string.archive_time_date)) {
-        Box(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+    BookdockDialog(
+        onDismissRequest = onDismiss,
+        title = stringResource(if (week) R.string.archive_period_select_week else R.string.archive_time_date),
+        body = {
             MonthGrid(month, selected.toString(), week = week, changeMonth = { month = it }) { selected = LocalDate.parse(it) }
-        }
-        BookdockDialogAction(text = stringResource(if (week) R.string.archive_confirm_period else R.string.action_done), emphasized = true, onClick = { onConfirm(selected) })
-        BookdockDialogAction(text = stringResource(R.string.action_cancel), onClick = onDismiss)
+        },
+    ) {
+        app.bookdock.android.ui.components.BookdockDialogActionRow(
+            leadingText = stringResource(R.string.action_cancel),
+            onLeadingClick = onDismiss,
+            trailingText = stringResource(if (week) R.string.archive_confirm_period else R.string.action_done),
+            onTrailingClick = { onConfirm(selected) },
+        )
     }
 }

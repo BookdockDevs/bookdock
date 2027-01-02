@@ -20,17 +20,17 @@ function NotificationIdeaBody({ notification, onClose }: { notification: Interac
   // no book, and the modal below needs the real version for navigation and
   // cache updates. Same query key as the modal's internal load, so no refetch.
   const discussion = useIdeaDiscussion(notification.targetId, '')
-  if (discussion.isPending || !discussion.data) {
+  if (discussion.isError) {
     return (
-      <Modal title={_('notificationCenter.ideaTitle')} onClose={onClose} closeLabel={_('library.close')} size="idea" centered hideHeader contentClassName="!flex-none !overflow-hidden !p-0">
-        <div className="p-4"><div role="status" className="h-48 animate-pulse rounded-xl bg-stone-500/10" /></div>
+      <Modal title={_('notificationCenter.ideaTitle')} onClose={onClose} closeLabel={_('library.close')} size="idea" centered>
+        <QueryErrorState isRetrying={discussion.isFetching} onRetry={() => void discussion.refetch()} />
       </Modal>
     )
   }
-  if (discussion.isError) {
+  if (discussion.isPending || !discussion.data) {
     return (
-      <Modal title={_('notificationCenter.ideaTitle')} onClose={onClose} closeLabel={_('library.close')} size="idea" centered hideHeader contentClassName="!flex-none !overflow-hidden !p-0">
-        <div className="p-4"><QueryErrorState isRetrying={discussion.isFetching} onRetry={() => void discussion.refetch()} /></div>
+      <Modal title={_('notificationCenter.ideaTitle')} onClose={onClose} closeLabel={_('library.close')} size="idea" centered>
+        <div role="status" className="h-48 animate-pulse rounded-xl bg-stone-500/10" />
       </Modal>
     )
   }
@@ -50,17 +50,17 @@ function NotificationIdeaBody({ notification, onClose }: { notification: Interac
 function NotificationReviewBody({ notification, onClose }: { notification: InteractionNotification; onClose: () => void }) {
   const _ = useTranslation()
   const review = useReviewDiscussion(notification.targetId)
-  if (review.isPending || !review.data) {
-    return (
-      <Modal title={_('notificationCenter.reviewTitle')} onClose={onClose} closeLabel={_('library.close')} size="xl">
-        <div role="status" className="h-24 animate-pulse rounded-xl bg-stone-500/10" />
-      </Modal>
-    )
-  }
   if (review.isError) {
     return (
       <Modal title={_('notificationCenter.reviewTitle')} onClose={onClose} closeLabel={_('library.close')} size="xl">
         <QueryErrorState isRetrying={review.isFetching} onRetry={() => void review.refetch()} />
+      </Modal>
+    )
+  }
+  if (review.isPending || !review.data) {
+    return (
+      <Modal title={_('notificationCenter.reviewTitle')} onClose={onClose} closeLabel={_('library.close')} size="xl">
+        <div role="status" className="h-24 animate-pulse rounded-xl bg-stone-500/10" />
       </Modal>
     )
   }
@@ -101,24 +101,22 @@ export default function NotificationDetailModal({ notificationId, entry, onClose
     }
   }, [openedId, unreadTarget, markRead])
   if (!source) {
-    // Deep link to an id outside the loaded list: nothing to render until
-    // target resolves. Headerless states, no generic copy.
-    if (target.isPending) {
-      return (
-        <Modal title="" onClose={onClose} closeLabel={_('library.close')} hideHeader>
-          <div role="status" className="h-24 animate-pulse rounded-xl bg-stone-500/10" />
-        </Modal>
-      )
-    }
     if (target.isError) {
       return (
-        <Modal title="" onClose={onClose} closeLabel={_('library.close')} hideHeader>
+        <Modal title={_('notificationCenter.title')} onClose={onClose} closeLabel={_('library.close')}>
           <QueryErrorState isRetrying={target.isFetching} onRetry={() => void target.refetch()} />
         </Modal>
       )
     }
+    if (target.isPending) {
+      return (
+        <Modal title={_('notificationCenter.title')} onClose={onClose} closeLabel={_('library.close')}>
+          <div role="status" className="h-24 animate-pulse rounded-xl bg-stone-500/10" />
+        </Modal>
+      )
+    }
     return (
-      <Modal title="" onClose={onClose} closeLabel={_('library.close')} hideHeader>
+      <Modal title={_('notificationCenter.title')} onClose={onClose} closeLabel={_('library.close')}>
         <p role="status" className="py-6 text-sm text-stone-500 dark:text-stone-400">{_('notificationCenter.unavailable')}</p>
       </Modal>
     )

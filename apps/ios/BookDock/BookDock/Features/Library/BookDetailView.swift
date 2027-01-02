@@ -1050,12 +1050,14 @@ struct BookDetailView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "book.fill")
                         .font(.subheadline.weight(.semibold))
-                    if let percent = book.progressPercent {
+                    if let progressText = book.progressDisplayText {
                         Text(bookDockText("继续阅读"))
                         Text("·")
                             .opacity(0.55)
-                        Text("\(percent)%")
+                        Text(progressText)
                             .monospacedDigit()
+                    } else if book.hasStartedReading {
+                        Text(bookDockText("继续阅读"))
                     } else {
                         Text(bookDockText("开始阅读"))
                     }

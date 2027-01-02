@@ -33,7 +33,6 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -73,6 +72,7 @@ import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPrimaryButton
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.components.BookdockSheet
+import app.bookdock.android.ui.components.BookdockTextField
 import app.bookdock.android.ui.components.BookdockSwitch
 import app.bookdock.android.ui.components.ContextMenuAnchorBounds
 import app.bookdock.android.ui.components.LocalBookdockContextMenu
@@ -758,18 +758,19 @@ private fun ReaderAiModeEditorSheet(
                     modifier = Modifier.padding(start = 10.dp),
                 )
             }
-            OutlinedTextField(
+            BookdockTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text(stringResource(R.string.speech_name)) },
-                placeholder = { Text(stringResource(R.string.ai_mode_name_hint)) },
+                label = stringResource(R.string.speech_name),
+                placeholder = stringResource(R.string.ai_mode_name_hint),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
+            BookdockTextField(
                 value = prompt,
                 onValueChange = { prompt = it },
-                label = { Text(stringResource(R.string.ai_mode_prompt_label)) },
+                label = stringResource(R.string.ai_mode_prompt_label),
+                singleLine = false,
                 minLines = 5,
                 maxLines = 10,
                 modifier = Modifier.fillMaxWidth(),

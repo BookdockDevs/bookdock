@@ -18,7 +18,9 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
-internal class OpeningReplacementRules {
+internal class OpeningReplacementRules(
+    private val onLateRefresh: ((String) -> Unit)? = null,
+) {
     private val cached = CompletableDeferred<String>()
     private var refreshed: String? = null
     private var frozen: String? = null
@@ -27,9 +29,13 @@ internal class OpeningReplacementRules {
         cached.complete(rules)
     }
 
-    @Synchronized
     fun publishRefresh(rules: String) {
-        refreshed = rules
+        val lateDiff = synchronized(this) {
+            refreshed = rules
+            val active = frozen
+            active != null && active != rules
+        }
+        if (lateDiff) onLateRefresh?.invoke(rules)
     }
 
     suspend fun freeze(): String {
@@ -41,6 +47,33 @@ internal class OpeningReplacementRules {
 }
 
 internal class ReadingReplacementStore(private val filesDir: File) {
+    fun cachedEffectiveRules(
+        content: ReadingContent,
+        account: ServerAccount?,
+        rulesStore: ReadingRulesStore? = null,
+        orderSync: app.bookdock.android.data.ReadingOrderSync? = null,
+        prefetchedRulesJson: String? = null,
+        loadGlobalCatalog: ((ServerAccount) -> JSONArray?)? = null,
+    ): String {
+        val globalCatalog: (ServerAccount) -> JSONArray? =
+            loadGlobalCatalog ?: { rulesStore?.loadCatalogJson(RuleResource.REPLACEMENTS, it) }
+        val cache = account?.let { cacheFile(it, content) }
+        val prefetched = prefetchedRulesJson?.let { readJson { JSONArray(it) } }
+        val cached = prefetched ?: when {
+            content is ReadingContent.Device && account != null ->
+                globalCatalog(account)
+                    ?: cache?.let { readJson { JSONArray(it.readText()) } }
+            content is ReadingContent.Server ->
+                cache?.let { readJson { JSONArray(it.readText()) } }
+                    ?: account?.let(globalCatalog)
+            else -> cache?.let { readJson { JSONArray(it.readText()) } }
+        }
+        val device = if (content is ReadingContent.Device) {
+            readJson { JSONObject(File(filesDir, "reading-rules.json").readText()) }
+        } else null
+        return effectiveRules(content, cached, device, account, rulesStore, orderSync).toString()
+    }
+
     suspend fun open(
         content: ReadingContent,
         server: BookDockServer?,
@@ -49,13 +82,20 @@ internal class ReadingReplacementStore(private val filesDir: File) {
         opening: OpeningReplacementRules,
         rulesStore: ReadingRulesStore? = null,
         orderSync: app.bookdock.android.data.ReadingOrderSync? = null,
+        prefetchedRulesJson: String? = null,
     ) = withContext(Dispatchers.IO) {
         val bookId = (content as? ReadingContent.Server)?.bookId
         val cache = account?.let { cacheFile(it, content) }
-        val cached = when {
+        val prefetched = if (content is ReadingContent.Server) {
+            prefetchedRulesJson?.let { readJson { JSONArray(it) } }
+        } else null
+        val cached = prefetched ?: when {
             content is ReadingContent.Device && account != null && rulesStore != null ->
                 rulesStore.loadCatalogJson(RuleResource.REPLACEMENTS, account)
                     ?: cache?.let { readJson { JSONArray(it.readText()) } }
+            content is ReadingContent.Server ->
+                cache?.let { readJson { JSONArray(it.readText()) } }
+                    ?: account?.let { rulesStore?.loadCatalogJson(RuleResource.REPLACEMENTS, it) }
             else -> cache?.let { readJson { JSONArray(it.readText()) } }
         }
         val device = if (content is ReadingContent.Device) {
@@ -65,6 +105,11 @@ internal class ReadingReplacementStore(private val filesDir: File) {
         fun snapshot(rules: JSONArray?): String =
             effectiveRules(content, rules, device, account, rulesStore, orderSync).toString()
 
+        if (prefetched != null && cache != null) {
+            writeCache(cache, prefetched)
+            opening.publishCached(snapshot(prefetched))
+            return@withContext
+        }
         opening.publishCached(snapshot(cached))
         if (server == null || account == null || cache == null || offline) return@withContext
         try {

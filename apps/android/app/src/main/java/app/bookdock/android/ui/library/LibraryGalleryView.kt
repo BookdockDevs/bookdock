@@ -198,6 +198,16 @@ fun LibraryGalleryView(
     }
     val activeBook = books[activeIndex]
     val drawerDragOffset = drawerDragAnim.value
+
+    LaunchedEffect(activeIndex, books.size, accountScopeKey) {
+        val offsets = listOf(1, -1, 2, -2)
+        for (offset in offsets) {
+            val target = books.getOrNull(activeIndex + offset) ?: continue
+            if (peekCover(target, CoverTier.LARGE) == null) {
+                loadCover(target, CoverTier.LARGE)
+            }
+        }
+    }
     val horizontalDragOffset = horizontalDragAnim.value
     val drawerVisible = drawerExpanded || drawerDragOffset < -1f || drawerAxis != GalleryDrawerDragAxis.NONE
 
@@ -719,12 +729,14 @@ private fun GalleryStageCover(
     val anchorKey = "gallery:${book.stableId}"
     val isLifted = contextMenu?.activeRequest?.anchorKey == anchorKey
     var coverBytes by remember(coverIdentity) { mutableStateOf(peekCover(book, CoverTier.LARGE)) }
+    var coverLoadFinished by remember(coverIdentity) { mutableStateOf(coverBytes != null || !book.hasConfirmedCover) }
     var coverBounds by remember { mutableStateOf<Rect?>(null) }
 
     LaunchedEffect(coverIdentity) {
         if (coverBytes == null) {
             coverBytes = loadCover(book, CoverTier.LARGE)
         }
+        coverLoadFinished = true
         val bytes = coverBytes ?: return@LaunchedEffect
         val color = withContext(Dispatchers.Default) { extractDominantColor(bytes) }
         if (color != null) onDominantExtracted(color)
@@ -858,6 +870,7 @@ private fun GalleryStageCover(
             centerContent = true,
             isDownloading = isDownloading,
             coverIdentity = coverIdentity,
+            showQuietPlaceholder = book.hasConfirmedCover && !coverLoadFinished,
             modifier = Modifier
                 .widthIn(max = maxWidth)
                 .heightIn(max = maxHeight),
@@ -1218,7 +1231,7 @@ private fun GalleryDrawerCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "${pct.roundToInt()}%",
+                    text = book.progressDisplayText ?: "0%",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = colors.ink.copy(alpha = 0.85f),

@@ -32,11 +32,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
@@ -60,6 +61,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -91,7 +94,7 @@ import app.bookdock.android.model.ReviewDiscussion
 import app.bookdock.android.model.ServerBook
 import app.bookdock.android.ui.library.BookCoverView
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
@@ -178,6 +181,7 @@ internal fun DiscussionDetailScreen(
     var input by remember(target) { mutableStateOf("") }
     var replyTarget by remember(target) { mutableStateOf<Pair<String, String>?>(null) }
     var editingComment by remember(target) { mutableStateOf<JSONObject?>(null) }
+    val composerFocusRequester = remember { FocusRequester() }
     var deletingComment by remember(target) { mutableStateOf<String?>(null) }
     var confirmingDeleteSubject by remember(target) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -369,7 +373,7 @@ internal fun DiscussionDetailScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                     contentDescription = stringResource(R.string.action_back),
                     tint = colors.ink,
                     modifier = Modifier.size(22.dp),
@@ -830,45 +834,72 @@ internal fun DiscussionDetailScreen(
                                                             fontSize = 11.5.sp,
                                                             fontWeight = FontWeight.Medium,
                                                             color = colors.inkSecondary,
-                                                            modifier = Modifier.clickable {
-                                                                editingComment = null
-                                                                replyTarget = commentId to (author?.name ?: "")
-                                                            },
+                                                            modifier = Modifier
+                                                                .clip(CircleShape)
+                                                                .clickable {
+                                                                    editingComment = null
+                                                                    replyTarget = commentId to (author?.name ?: "")
+                                                                    runCatching { composerFocusRequester.requestFocus() }
+                                                                }
+                                                                .padding(horizontal = 4.dp, vertical = 4.dp),
                                                         )
                                                         Spacer(modifier = Modifier.weight(1f))
-                                                        Icon(
-                                                            imageVector = Icons.Outlined.ContentCopy,
-                                                            contentDescription = stringResource(R.string.action_copy),
-                                                            tint = colors.inkTertiary,
+                                                        Box(
                                                             modifier = Modifier
-                                                                .size(14.dp)
-                                                                .clickable {
+                                                                .size(28.dp)
+                                                                .clip(CircleShape)
+                                                                .clickable(role = Role.Button) {
                                                                     val cm = context.getSystemService(ClipboardManager::class.java)
                                                                     cm?.setPrimaryClip(ClipData.newPlainText("comment", body))
                                                                     onShowToast(copiedMsg)
                                                                 },
-                                                        )
-                                                        if (access.edit) {
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
                                                             Icon(
-                                                                imageVector = Icons.Outlined.Edit,
-                                                                contentDescription = stringResource(R.string.resource_edit),
+                                                                imageVector = Icons.Outlined.ContentCopy,
+                                                                contentDescription = stringResource(R.string.action_copy),
                                                                 tint = colors.inkTertiary,
-                                                                modifier = Modifier.size(14.dp).clickable {
-                                                                    replyTarget = null
-                                                                    editingComment = comment
-                                                                    input = body
-                                                                },
+                                                                modifier = Modifier.size(14.dp),
                                                             )
                                                         }
+                                                        if (access.edit) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(28.dp)
+                                                                    .clip(CircleShape)
+                                                                    .clickable(role = Role.Button) {
+                                                                        replyTarget = null
+                                                                        editingComment = comment
+                                                                        input = body
+                                                                        runCatching { composerFocusRequester.requestFocus() }
+                                                                    },
+                                                                contentAlignment = Alignment.Center,
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Outlined.Edit,
+                                                                    contentDescription = stringResource(R.string.resource_edit),
+                                                                    tint = colors.inkTertiary,
+                                                                    modifier = Modifier.size(14.dp),
+                                                                )
+                                                            }
+                                                        }
                                                         if (access.delete) {
-                                                            Icon(
-                                                                imageVector = Icons.Outlined.Delete,
-                                                                contentDescription = stringResource(R.string.action_delete),
-                                                                tint = colors.destructive,
-                                                                modifier = Modifier.size(14.dp).clickable {
-                                                                    deletingComment = commentId
-                                                                },
-                                                            )
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(28.dp)
+                                                                    .clip(CircleShape)
+                                                                    .clickable(role = Role.Button) {
+                                                                        deletingComment = commentId
+                                                                    },
+                                                                contentAlignment = Alignment.Center,
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Outlined.Delete,
+                                                                    contentDescription = stringResource(R.string.action_delete),
+                                                                    tint = colors.destructive,
+                                                                    modifier = Modifier.size(14.dp),
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -958,26 +989,34 @@ internal fun DiscussionDetailScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = stringResource(R.string.action_cancel),
-                                    tint = colors.inkTertiary,
-                                    modifier = Modifier.size(16.dp).clickable {
-                                        replyTarget = null
-                                        editingComment = null
-                                        input = ""
-                                    },
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button) {
+                                            if (editingComment != null) input = ""
+                                            replyTarget = null
+                                            editingComment = null
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = stringResource(R.string.action_cancel),
+                                        tint = colors.inkTertiary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalAlignment = Alignment.Bottom,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(CircleShape)
+                                    .clip(app.bookdock.android.ui.components.ContinuousRoundedCornerShape(20.dp))
                                     .background(colors.surfaceMuted)
                                     .padding(horizontal = 14.dp, vertical = 9.dp),
                             ) {
@@ -991,9 +1030,12 @@ internal fun DiscussionDetailScreen(
                                 BasicTextField(
                                     value = input,
                                     onValueChange = { input = it },
-                                    textStyle = TextStyle(fontSize = 14.sp, color = colors.ink),
+                                    maxLines = 4,
+                                    textStyle = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, color = colors.ink),
                                     cursorBrush = SolidColor(colors.ink),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(composerFocusRequester),
                                 )
                             }
                             val canSend = input.isNotBlank() && !busy
@@ -1026,8 +1068,8 @@ internal fun DiscussionDetailScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.Send,
-                                    contentDescription = stringResource(R.string.action_send),
+                                    imageVector = if (editingComment != null) Icons.Outlined.Check else Icons.AutoMirrored.Outlined.Send,
+                                    contentDescription = stringResource(if (editingComment != null) R.string.action_save else R.string.action_send),
                                     tint = if (canSend) colors.surface else colors.inkTertiary,
                                     modifier = Modifier.size(17.dp),
                                 )
@@ -1044,10 +1086,11 @@ internal fun DiscussionDetailScreen(
             onDismissRequest = { deletingComment = null },
             title = stringResource(R.string.idea_delete_comment_title),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { deletingComment = null },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     deletingComment = null
                     busy = true
                     scope.launch {
@@ -1057,11 +1100,7 @@ internal fun DiscussionDetailScreen(
                         else res.exceptionOrNull()?.message?.let(onShowToast)
                     }
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { deletingComment = null },
+                trailingDestructive = true,
             )
         }
     }
@@ -1077,10 +1116,11 @@ internal fun DiscussionDetailScreen(
                 onDismissRequest = { confirmingDeleteSubject = false },
                 title = stringResource(R.string.review_delete_title),
             ) {
-                BookdockDialogAction(
-                    text = stringResource(R.string.action_delete),
-                    destructive = true,
-                    onClick = {
+                BookdockDialogActionRow(
+                    leadingText = stringResource(R.string.action_cancel),
+                    onLeadingClick = { confirmingDeleteSubject = false },
+                    trailingText = stringResource(R.string.action_delete),
+                    onTrailingClick = {
                         confirmingDeleteSubject = false
                         busy = true
                         scope.launch {
@@ -1090,11 +1130,7 @@ internal fun DiscussionDetailScreen(
                             else res.exceptionOrNull()?.message?.let(onShowToast)
                         }
                     },
-                )
-                BookdockMenuDivider()
-                BookdockDialogAction(
-                    text = stringResource(R.string.action_cancel),
-                    onClick = { confirmingDeleteSubject = false },
+                    trailingDestructive = true,
                 )
             }
         } else if (ideaToDelete != null && onDeleteIdea != null) {
@@ -1102,18 +1138,15 @@ internal fun DiscussionDetailScreen(
                 onDismissRequest = { confirmingDeleteSubject = false },
                 title = stringResource(R.string.archive_delete_notes_confirm_fmt, 1),
             ) {
-                BookdockDialogAction(
-                    text = stringResource(R.string.action_delete),
-                    destructive = true,
-                    onClick = {
+                BookdockDialogActionRow(
+                    leadingText = stringResource(R.string.action_cancel),
+                    onLeadingClick = { confirmingDeleteSubject = false },
+                    trailingText = stringResource(R.string.action_delete),
+                    onTrailingClick = {
                         confirmingDeleteSubject = false
                         onDeleteIdea(ideaToDelete)
                     },
-                )
-                BookdockMenuDivider()
-                BookdockDialogAction(
-                    text = stringResource(R.string.action_cancel),
-                    onClick = { confirmingDeleteSubject = false },
+                    trailingDestructive = true,
                 )
             }
         }
@@ -1539,6 +1572,9 @@ private fun BookSourceCard(
 ) {
     val colors = BookdockTheme.colors
     val coverIdentity = data.bookItem.coverIdentity(accountScopeKey)
+    var coverLoadFinished by remember(coverIdentity, data.hasConcreteTitle) {
+        mutableStateOf(!data.hasConcreteTitle || !data.bookItem.hasConfirmedCover)
+    }
     var coverBytes by remember(coverIdentity) {
         mutableStateOf(
             if (data.hasConcreteTitle && peekCover != null) peekCover(data.bookItem, CoverTier.SMALL) else null,
@@ -1548,6 +1584,7 @@ private fun BookSourceCard(
         if (data.hasConcreteTitle && coverBytes == null && loadCover != null) {
             coverBytes = runCatching { loadCover(data.bookItem, CoverTier.SMALL) }.getOrNull()
         }
+        coverLoadFinished = true
     }
     Row(
         modifier = Modifier
@@ -1571,6 +1608,7 @@ private fun BookSourceCard(
                 compact = true,
                 tier = CoverTier.SMALL,
                 coverIdentity = coverIdentity,
+                showQuietPlaceholder = data.bookItem.hasConfirmedCover && !coverLoadFinished,
                 modifier = Modifier
                     .width(28.dp)
                     .height(38.dp)

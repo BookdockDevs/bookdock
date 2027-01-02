@@ -28,7 +28,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoStories
@@ -50,7 +50,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.collectAsState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
@@ -102,7 +101,7 @@ import app.bookdock.android.ui.components.BookdockCloseButton
 import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDetentSheet
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
@@ -411,19 +410,16 @@ internal fun ReaderAppearanceContent(
                 )
             },
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.reader_save_preset),
-                emphasized = true,
-                enabled = name.isNotBlank(),
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { presetName = null },
+                trailingText = stringResource(R.string.reader_save_preset),
+                onTrailingClick = {
                     onCreatePreset?.invoke(name)
                     presetName = null
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { presetName = null },
+                trailingEmphasized = true,
+                trailingEnabled = name.isNotBlank(),
             )
         }
     }
@@ -525,13 +521,14 @@ internal fun ReaderAppearanceContent(
                         stacked = stackControls,
                         firstWeight = 1.55f,
                         first = { modifier ->
+                            val maxFontSize = if (app.bookdock.android.ui.components.isBookdockRegularWidth()) 48 else 40
                             FontSizeStepper(
                                 label = stringResource(R.string.reader_font_size),
                                 valueText = config.fontSize.toString(),
                                 canDecrease = config.fontSize > 12,
-                                canIncrease = config.fontSize < 44,
+                                canIncrease = config.fontSize < maxFontSize,
                                 onDecrease = { onUpdateConfig { it.copy(fontSize = (it.fontSize - 1).coerceAtLeast(12)) } },
-                                onIncrease = { onUpdateConfig { it.copy(fontSize = (it.fontSize + 1).coerceAtMost(44)) } },
+                                onIncrease = { onUpdateConfig { it.copy(fontSize = (it.fontSize + 1).coerceAtMost(maxFontSize)) } },
                                 modifier = modifier,
                             )
                         },
@@ -1020,39 +1017,14 @@ private fun BrightnessControl(
                 tint = colors.inkSecondary,
                 modifier = Modifier.size(16.dp),
             )
-            Slider(
+            app.bookdock.android.ui.components.BookdockSlider(
                 value = level,
                 onValueChange = onBrightnessChange,
                 valueRange = 0.05f..1.0f,
+                inactiveTrackColor = colors.hairline,
                 modifier = Modifier
                     .weight(1f)
                     .semantics { contentDescription = label },
-                thumb = {
-                    Box(
-                        Modifier
-                            .size(18.dp)
-                            .bookdockShadow(CircleShape, BookdockShadowPreset.Subtle)
-                            .background(Color(0xFFFFFFFF), CircleShape)
-                            .border(0.5.dp, Color.Black.copy(alpha = 0.14f), CircleShape),
-                    )
-                },
-                track = {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(3.5.dp)
-                            .clip(CircleShape)
-                            .background(colors.hairline),
-                    ) {
-                        Box(
-                            Modifier
-                                .align(Alignment.CenterStart)
-                                .fillMaxWidth(trackFraction)
-                                .fillMaxHeight()
-                                .background(colors.ink, CircleShape),
-                        )
-                    }
-                },
             )
             Icon(
                 painter = painterResource(R.drawable.ic_lucide_sun),
@@ -1495,7 +1467,7 @@ private fun ReaderPresetManager(
                 .padding(horizontal = 6.dp),
         ) {
             BookdockIconButton(
-                icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                 contentDescription = stringResource(R.string.action_back),
                 iconSize = 19.dp,
                 onClick = onBack,
@@ -1601,18 +1573,15 @@ private fun ReaderPresetManager(
             onDismissRequest = { deleting = null },
             title = stringResource(R.string.reader_delete_preset, presets[id].orEmpty()),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { deleting = null },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     deleting = null
                     onDelete(id)
                 },
-            )
-            BookdockMenuDivider()
-            BookdockDialogAction(
-                text = stringResource(R.string.action_cancel),
-                onClick = { deleting = null },
+                trailingDestructive = true,
             )
         }
     }

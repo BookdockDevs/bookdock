@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.UnfoldMore
@@ -90,7 +91,7 @@ import app.bookdock.android.model.ReaderSelectionEvent
 import app.bookdock.android.model.ServerAccount
 import app.bookdock.android.ui.components.BookdockContextMenuRequest
 import app.bookdock.android.ui.components.BookdockDialog
-import app.bookdock.android.ui.components.BookdockDialogAction
+import app.bookdock.android.ui.components.BookdockDialogActionRow
 import app.bookdock.android.ui.components.BookdockGroupedCard
 import app.bookdock.android.ui.components.BookdockIconButton
 import app.bookdock.android.ui.components.BookdockInsetDivider
@@ -621,22 +622,17 @@ fun ReplacementsSettingsScreen(
                     if (busy) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp).padding(end = 4.dp), strokeWidth = 2.dp, color = colors.inkSecondary)
                     }
-                    if (items.isNotEmpty() || isEditing) {
+                    if (isEditing) {
                         ResourceOrderEditButton(
-                            isEditing = isEditing,
+                            isEditing = true,
                             enabled = !busy,
                             onToggle = {
-                                if (isEditing) {
-                                    finishOrdering()
-                                    selection = emptySet()
-                                    isEditing = false
-                                } else {
-                                    isEditing = true
-                                }
+                                finishOrdering()
+                                selection = emptySet()
+                                isEditing = false
                             },
                         )
-                    }
-                    if (!isEditing) {
+                    } else {
                         BookdockIconButton(
                             icon = Icons.Outlined.Add,
                             contentDescription = stringResource(R.string.replacement_new),
@@ -651,6 +647,17 @@ fun ReplacementsSettingsScreen(
                                 onClick = { menuExpanded = true },
                             )
                             BookdockPopupMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                                if (items.isNotEmpty()) {
+                                    BookdockMenuItem(
+                                        text = stringResource(R.string.resource_edit),
+                                        leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            isEditing = true
+                                        },
+                                    )
+                                    BookdockMenuDivider()
+                                }
                                 BookdockMenuItem(
                                     text = stringResource(R.string.toc_rule_import),
                                     leadingIcon = { Icon(Icons.Outlined.Download, null, tint = colors.ink, modifier = Modifier.size(18.dp)) },
@@ -1004,17 +1011,17 @@ fun ReplacementsSettingsScreen(
             title = stringResource(R.string.replacement_delete_title),
             message = target.rule.name?.takeIf(String::isNotBlank) ?: target.rule.pattern.orEmpty(),
         ) {
-            BookdockDialogAction(
-                text = stringResource(R.string.action_delete),
-                destructive = true,
-                onClick = {
+            BookdockDialogActionRow(
+                leadingText = stringResource(R.string.action_cancel),
+                onLeadingClick = { pendingDelete = null },
+                trailingText = stringResource(R.string.action_delete),
+                onTrailingClick = {
                     val id = target.id
                     pendingDelete = null
                     deleteRules(setOf(id))
                 },
+                trailingDestructive = true,
             )
-            BookdockMenuDivider()
-            BookdockDialogAction(text = stringResource(R.string.action_cancel), onClick = { pendingDelete = null })
         }
     }
 
@@ -1292,10 +1299,11 @@ fun ReplacementRuleEditorSheet(
                                 placeholder = stringResource(R.string.replacement_name_optional),
                                 singleLine = true,
                                 enabled = !saving,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                bordered = false,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                             )
                             if (scope == ReplacementRuleScope.GLOBAL) {
-                                BookdockInsetDivider(startIndent = 12.dp)
+                                BookdockInsetDivider(startIndent = 16.dp)
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(end = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1306,7 +1314,8 @@ fun ReplacementRuleEditorSheet(
                                         placeholder = stringResource(R.string.replacement_group_optional),
                                         singleLine = true,
                                         enabled = !saving,
-                                        modifier = Modifier.weight(1f).padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                        bordered = false,
+                                        modifier = Modifier.weight(1f).padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
                                     )
                                     if (existingGroups.isNotEmpty()) {
                                         Box {
@@ -1339,51 +1348,34 @@ fun ReplacementRuleEditorSheet(
 
                 BookdockGroupedCard {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.replacement_pattern),
-                                fontSize = 12.sp,
-                                color = colors.inkSecondary,
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                            )
-                            BookdockTextField(
-                                value = pattern,
-                                onValueChange = { pattern = it },
-                                placeholder = stringResource(
-                                    if (!isPoint && isRegex) R.string.replacement_pattern_regex else R.string.replacement_pattern,
-                                ),
-                                textStyle = TextStyle(
-                                    fontFamily = if (!isPoint && isRegex) FontFamily.Monospace else FontFamily.Default,
-                                    fontSize = 14.5.sp,
-                                ),
-                                singleLine = false,
-                                enabled = !saving,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        BookdockInsetDivider(startIndent = 12.dp)
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.replacement_replace_label),
-                                fontSize = 12.sp,
-                                color = colors.inkSecondary,
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                            )
-                            BookdockTextField(
-                                value = replacement,
-                                onValueChange = { replacement = it },
-                                placeholder = stringResource(R.string.replacement_replace_with),
-                                singleLine = false,
-                                enabled = !saving,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                        BookdockTextField(
+                            value = pattern,
+                            onValueChange = { pattern = it },
+                            label = stringResource(R.string.replacement_pattern),
+                            placeholder = stringResource(
+                                if (!isPoint && isRegex) R.string.replacement_pattern_regex else R.string.replacement_pattern,
+                            ),
+                            textStyle = TextStyle(
+                                fontFamily = if (!isPoint && isRegex) FontFamily.Monospace else FontFamily.Default,
+                                fontSize = 14.5.sp,
+                                lineHeight = 21.sp,
+                            ),
+                            singleLine = false,
+                            enabled = !saving,
+                            bordered = false,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        )
+                        BookdockInsetDivider(startIndent = 16.dp)
+                        BookdockTextField(
+                            value = replacement,
+                            onValueChange = { replacement = it },
+                            label = stringResource(R.string.replacement_replace_label),
+                            placeholder = stringResource(R.string.replacement_replace_with),
+                            singleLine = false,
+                            enabled = !saving,
+                            bordered = false,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        )
                         if (!isPoint) {
                             BookdockInsetDivider(startIndent = 12.dp)
                             Row(

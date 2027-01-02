@@ -103,7 +103,7 @@ export default function RecentlyReadCovers({ books }: RecentlyReadCoversProps) {
                 <div className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 h-1 overflow-hidden ${BOOK_COVER_RADIUS_BOTTOM} bg-black/30 backdrop-blur-[1px]`}>
                   <div
                     className="h-full bg-white/95 shadow-[0_0_4px_rgba(255,255,255,0.7)] transition-all"
-                    style={{ width: `${Math.min(100, Math.max(2, displayProgress))}%` }}
+                    style={{ width: `${Math.min(100, Math.max(2, book.progress ?? 0))}%` }}
                   />
                 </div>
               ) : undefined}
@@ -116,7 +116,7 @@ export default function RecentlyReadCovers({ books }: RecentlyReadCoversProps) {
             </h3>
             <p className="mt-0.5 flex items-center truncate text-[11px] tabular-nums text-stone-400 dark:text-stone-400">
               {displayProgress != null && (
-                <span>{displayProgress}%</span>
+                <span>{displayProgress}</span>
               )}
               {displayProgress != null && book.lastReadAt != null && (
                 <span className="mx-1 text-stone-300 dark:text-stone-600">·</span>

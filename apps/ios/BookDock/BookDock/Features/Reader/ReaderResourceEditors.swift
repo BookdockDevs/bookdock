@@ -36,7 +36,7 @@ struct ReaderImagePicker: View {
                     ReaderWallpaper(id: wallpaper.id, data: wallpaper.data, load: imageData, maxPixelSize: 120)
                         .frame(width: 40, height: 40)
                         .background(Color(.secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .accessibilityHidden(true)
                     Text(wallpaper.name).lineLimit(1).foregroundStyle(.primary)
                     Spacer(minLength: 8)
@@ -503,7 +503,7 @@ struct ReaderPaletteEditorSheet: View {
                             }
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
@@ -856,7 +856,7 @@ struct ReaderCssEditorSheet: View {
                         ForEach(assets) { image in
                             HStack {
                                 ReaderWallpaper(id: image.id, data: image.data, load: imageData)
-                                    .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 Text(image.name).lineLimit(2)
                                 Spacer()
                                 Button(bookDockText("插入")) {

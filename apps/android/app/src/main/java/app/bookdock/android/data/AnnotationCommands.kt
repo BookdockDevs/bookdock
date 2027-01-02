@@ -39,10 +39,30 @@ class AnnotationCommands(
     }
 
     suspend fun delete(markId: String): Unit = withContext(Dispatchers.IO) {
+        deleteWithUndo(markId)
+    }
+
+    suspend fun deleteWithUndo(markId: String): String? = withContext(Dispatchers.IO) {
         when (content) {
-            is ReadingContent.Device -> DeviceReadingRecords(deviceVault, content.bookId).deleteWithUndo(markId)
-            is ReadingContent.Server -> remoteStore.deleteAnnotation(content.account, content.bookId, content.revisionId, markId)
+            is ReadingContent.Device -> {
+                val receiptId = java.util.UUID.randomUUID().toString()
+                DeviceReadingRecords(deviceVault, content.bookId).deleteWithUndo(markId, receiptId)
+                receiptId
+            }
+            is ReadingContent.Server -> {
+                remoteStore.deleteAnnotation(content.account, content.bookId, content.revisionId, markId)
+            }
             ReadingContent.BundledSample -> error("Sample book annotations are unsupported")
+        }
+    }
+
+    suspend fun undoDelete(receiptId: String): Unit = withContext(Dispatchers.IO) {
+        when (content) {
+            is ReadingContent.Device -> DeviceReadingRecords(deviceVault, content.bookId).undoDelete(receiptId)
+            is ReadingContent.Server -> {
+                remoteStore.undoAnnotationDeletion(content.account, content.bookId, content.revisionId, receiptId)
+            }
+            ReadingContent.BundledSample -> Unit
         }
     }
 

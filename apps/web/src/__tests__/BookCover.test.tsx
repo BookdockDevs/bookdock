@@ -75,6 +75,33 @@ describe('BookCover', () => {
     expect(screen.getByRole('img')).toHaveClass('text-transparent')
   })
 
+  it('hides placeholder typography while a confirmed cover is loading and restores it on error', () => {
+    render(<BookCover book={{ ...baseBook, title: 'Confirmed Cover', coverKey: 'covers/confirmed-1.jpg' }} />)
+    expect(screen.queryByText('Confirmed Cover')).not.toBeInTheDocument()
+    fireEvent.error(screen.getByRole('img'))
+    expect(screen.getByText('Confirmed Cover')).toBeVisible()
+  })
+
+  it('bridges a large cover from an already-loaded medium cover until large finishes loading', () => {
+    const book = { ...baseBook, id: 'book-bridge', title: 'Bridge Book', coverKey: 'covers/bridge-1.jpg' }
+    const { unmount } = render(<BookCover book={book} />)
+    fireEvent.load(screen.getByRole('img'))
+    unmount()
+
+    const { container } = render(<BookCover book={book} coverTier="large" coverFit="full" frameless />)
+    const visibleImg = screen.getByRole('img')
+    expect(visibleImg).toHaveAttribute('src', '/api/v1/books/book-bridge/cover?v=covers%2Fbridge-1.jpg')
+    expect(visibleImg).toHaveClass('opacity-100')
+    expect(screen.queryByText('Bridge Book')).not.toBeInTheDocument()
+
+    const preloader = container.querySelector('img[aria-hidden="true"]')
+    expect(preloader).toHaveAttribute('src', '/api/v1/books/book-bridge/cover?v=covers%2Fbridge-1.jpg&size=large')
+    fireEvent.load(preloader!)
+
+    expect(screen.getByRole('img')).toHaveAttribute('src', '/api/v1/books/book-bridge/cover?v=covers%2Fbridge-1.jpg&size=large')
+    expect(container.querySelector('img[aria-hidden="true"]')).toBeNull()
+  })
+
   it('renders an explicitly supplied cover source', () => {
     render(<BookCover book={baseBook} coverSrc="blob:cover-preview" />)
     expect(screen.getByRole('img')).toHaveAttribute('src', 'blob:cover-preview')

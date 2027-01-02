@@ -2150,6 +2150,8 @@ private struct ReaderChapterTitleSettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
             }
 
             Section {
@@ -2601,7 +2603,7 @@ private struct ReaderThemeTileSample: View {
         .frame(maxWidth: .infinity)
         .frame(height: Self.height)
         .background { item.paper(imageData) }
-        .clipShape(RoundedRectangle(cornerRadius: 15))
+        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 15, style: .continuous)
                 .strokeBorder(
@@ -2818,7 +2820,7 @@ private struct ReaderThemeSettingsView: View {
                         .foregroundStyle(sample.foreground)
                         .frame(width: 36, height: 36)
                         .background { sample.paper(imageData) }
-                        .clipShape(RoundedRectangle(cornerRadius: kind == "themes" ? 8 : 18))
+                        .clipShape(RoundedRectangle(cornerRadius: kind == "themes" ? 8 : 18, style: .continuous))
                         .accessibilityHidden(true)
                 }
                 if kind == "highlights" { ReaderRuleSample(style: ruleStyle(item.id)) }

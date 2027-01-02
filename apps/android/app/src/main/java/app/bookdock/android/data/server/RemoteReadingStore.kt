@@ -128,6 +128,7 @@ sealed interface OpenedServerPublication {
     val progress: ReadingProgress?
     val offlineMode: Boolean
     val needsBackgroundRevalidate: Boolean
+    val replacementsJson: String?
 
     data class LocalFile(
         override val book: ServerBook,
@@ -137,6 +138,7 @@ sealed interface OpenedServerPublication {
         val file: File,
         override val needsBackgroundRevalidate: Boolean = false,
         val temporary: Boolean = false,
+        override val replacementsJson: String? = null,
     ) : OpenedServerPublication
 
     data class ManifestStream(
@@ -146,6 +148,7 @@ sealed interface OpenedServerPublication {
         override val offlineMode: Boolean,
         val manifestJson: String,
         override val needsBackgroundRevalidate: Boolean = false,
+        override val replacementsJson: String? = null,
     ) : OpenedServerPublication
 }
 
@@ -743,6 +746,7 @@ class RemoteReadingStore internal constructor(
                                 progress = mergedProgress,
                                 offlineMode = false,
                                 file = dlFile,
+                                replacementsJson = openResp.replacementsJson,
                             )
                         }
                         val cachedManifest = readCachedManifest(account, resolvedBook.id, rev)
@@ -753,6 +757,7 @@ class RemoteReadingStore internal constructor(
                                 progress = mergedProgress,
                                 offlineMode = false,
                                 manifestJson = cachedManifest,
+                                replacementsJson = openResp.replacementsJson,
                             )
                         }
                     }
@@ -789,12 +794,13 @@ class RemoteReadingStore internal constructor(
                                 progress = mergedProgress,
                                 offlineMode = false,
                                 manifestJson = manifestJson,
+                                replacementsJson = openResp.replacementsJson,
                             )
                         }
                     }
                 }
                 // Fallback to full file stream if mode == "file" or cached copy missing.
-                return@withContext openViaDownloadFallback(server, account, resolvedBook, rev, mergedProgress, state)
+                return@withContext openViaDownloadFallback(server, account, resolvedBook, rev, mergedProgress, state, openResp.replacementsJson)
             } else {
                 // Legacy server without /reader/open: detail + progress + manifest/file.
                 val detail = server.bookDetail(book.id)
@@ -1561,6 +1567,7 @@ class RemoteReadingStore internal constructor(
         revisionId: String,
         progress: ReadingProgress?,
         state: ServerBookReadingState,
+        replacementsJson: String? = null,
     ): OpenedServerPublication {
         val dlFile = matchingDownloadFile(account, state, revisionId)
         if (dlFile != null) {
@@ -1570,6 +1577,7 @@ class RemoteReadingStore internal constructor(
                 progress = progress,
                 offlineMode = false,
                 file = dlFile,
+                replacementsJson = replacementsJson,
             )
         }
         val file = temporaryReadingFiles.download { destination ->
@@ -1582,6 +1590,7 @@ class RemoteReadingStore internal constructor(
             offlineMode = false,
             file = file,
             temporary = true,
+            replacementsJson = replacementsJson,
         )
     }
 
