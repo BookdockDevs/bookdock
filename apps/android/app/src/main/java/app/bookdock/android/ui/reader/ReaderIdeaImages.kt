@@ -30,8 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import app.bookdock.android.R
 import app.bookdock.android.data.server.BookDockServer
 import app.bookdock.android.model.ReaderContentImage
@@ -255,13 +253,13 @@ internal fun IdeaStrip(store: IdeaImages, images: List<ReaderContentImage>?, siz
                     }
                 }
             }
-            if (full) Dialog({ full = false }, DialogProperties(usePlatformDefaultWidth = false)) {
-                Box(Modifier.fillMaxSize().background(Color.Black).clickable { full = false }) {
-                    AsyncImage(model, stringResource(R.string.idea_image_view), Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                    IconButton({ full = false }, Modifier.align(Alignment.TopEnd).statusBarsPadding()) {
-                        Icon(Icons.Outlined.Close, stringResource(R.string.action_close), tint = Color.White)
-                    }
-                }
+            if (full) {
+                app.bookdock.android.ui.components.BookdockImageViewerDialog(
+                    imageBytes = model as? ByteArray,
+                    imageModel = if (model is ByteArray) null else model,
+                    contentDescription = stringResource(R.string.idea_image_view),
+                    onDismiss = { full = false },
+                )
             }
         } }
     }

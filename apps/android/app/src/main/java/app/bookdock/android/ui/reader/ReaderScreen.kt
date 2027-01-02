@@ -299,6 +299,7 @@ fun ReaderScreen(
     onDeleteReaderDataSession: suspend (String) -> Result<Unit> = { Result.success(Unit) },
     onUpdateReaderDataCompletion: suspend (app.bookdock.android.model.ReadingCompletion, Long) -> Result<Unit> = { _, _ -> Result.success(Unit) },
     onDeleteReaderDataCompletion: suspend (String) -> Result<Unit> = { Result.success(Unit) },
+    onOpenAuthor: ((app.bookdock.android.model.InteractionAuthor) -> Unit)? = null,
     endOfBookHost: ReaderEndOfBookHost,
 ) {
     val context = LocalContext.current
@@ -856,6 +857,11 @@ fun ReaderScreen(
     var canGoForward by remember(mountKey) { mutableStateOf(false) }
     var footnoteOpen by remember(mountKey) { mutableStateOf(false) }
     var activeMediaRequest by remember(mountKey) { mutableStateOf<app.bookdock.android.data.server.PublicationMediaRequest?>(null) }
+    var viewingImage by remember(mountKey) { mutableStateOf<app.bookdock.android.reader.ReaderPublicationImage?>(null) }
+    var imageContextMenuTarget by remember(mountKey) { mutableStateOf<app.bookdock.android.reader.ReaderPublicationImage?>(null) }
+    var pendingSaveImage by remember(mountKey) { mutableStateOf<app.bookdock.android.reader.ReaderPublicationImage?>(null) }
+    val readerImageSavedText = stringResource(R.string.reader_image_saved)
+    val readerImageSaveFailedText = stringResource(R.string.reader_image_save_failed)
 
     fun beginAutoReading() {
         if (!ready || atBookEnd) return
@@ -942,6 +948,24 @@ fun ReaderScreen(
     var showDataSheet by remember(session.generation) { mutableStateOf(false) }
     var contentsTab by remember(session.generation) { mutableStateOf(ReaderContentsTab.CONTENTS) }
     val coroutineScope = rememberCoroutineScope()
+    val imageSaveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/*"),
+    ) { uri ->
+        val target = pendingSaveImage
+        pendingSaveImage = null
+        if (uri != null && target != null) {
+            coroutineScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(target.bytes)
+                        } != null
+                    }.getOrDefault(false)
+                }
+                toastMessage = if (ok) readerImageSavedText else readerImageSaveFailedText
+            }
+        }
+    }
     val annotationCommands = remember(session.content, deviceVault, remoteStore) {
         AnnotationCommands(session.content, deviceVault = deviceVault, remoteStore = remoteStore)
     }
@@ -1338,7 +1362,8 @@ fun ReaderScreen(
     }
 
     fun timerPanelOpen() = showContentsSheet || showAppearanceSheet || showNotesSheet || showDataSheet || showAiSheet || showAutoReadingSheet || speechSession?.sheetOpen == true ||
-        selectionReplacementTarget != null || dictionaryTarget != null || translationTarget != null || searchNavigatorVisible || manualTimer != null || pendingManualTime != null
+        selectionReplacementTarget != null || dictionaryTarget != null || translationTarget != null || searchNavigatorVisible || manualTimer != null || pendingManualTime != null ||
+        viewingImage != null || imageContextMenuTarget != null
     fun timerBodyVisible() = ready && session.openError == null && localFailure == null &&
         !speechState.isSpeaking && !timerPanelOpen() && noteDraft == null
 
@@ -1560,6 +1585,8 @@ fun ReaderScreen(
             showContentsSheet -> showContentsSheet = false
             showAppearanceSheet -> showAppearanceSheet = false
             showAutoReadingSheet -> showAutoReadingSheet = false
+            viewingImage != null -> viewingImage = null
+            imageContextMenuTarget != null -> imageContextMenuTarget = null
             selectionReplacementTarget != null -> selectionReplacementTarget = null
             dictionaryTarget != null -> {
                 dictionaryTarget = null
@@ -1891,6 +1918,15 @@ fun ReaderScreen(
                             } else {
                                 toastMessage = mediaPlayFailedText
                             }
+                        }
+                        is ReaderBridgeEvent.OpenImage -> {
+                            webViewRef?.pauseAutoReading()
+                            chromeVisible = false
+                            viewingImage = event.image
+                        }
+                        is ReaderBridgeEvent.ImageContextMenu -> {
+                            webViewRef?.pauseAutoReading()
+                            imageContextMenuTarget = event.image
                         }
                         is ReaderBridgeEvent.SelectionChanged -> {
                             if (event.selection != null) {
@@ -3058,6 +3094,87 @@ fun ReaderScreen(
             onDismiss = { activeMediaRequest = null },
         )
     }
+    viewingImage?.let { image ->
+        val fileName = app.bookdock.android.ui.components.ReaderImageExportUtils.formatImageFileName(
+            bookTitle = session.title,
+            alt = image.alt,
+            title = image.title,
+            sectionIndex = image.sectionIndex,
+            mimeType = image.mimeType,
+        )
+        app.bookdock.android.ui.components.BookdockImageViewerDialog(
+            imageBytes = image.bytes,
+            mimeType = image.mimeType,
+            caption = image.caption,
+            suggestedFileName = fileName,
+            onShowToast = { msg -> toastMessage = msg },
+            onDismiss = { viewingImage = null },
+        )
+    }
+    imageContextMenuTarget?.let { target ->
+        val fileName = app.bookdock.android.ui.components.ReaderImageExportUtils.formatImageFileName(
+            bookTitle = session.title,
+            alt = target.alt,
+            title = target.title,
+            sectionIndex = target.sectionIndex,
+            mimeType = target.mimeType,
+        )
+        app.bookdock.android.ui.components.BookdockDialog(
+            onDismissRequest = { imageContextMenuTarget = null },
+            title = target.caption ?: stringResource(R.string.reader_image_title),
+        ) {
+            app.bookdock.android.ui.components.BookdockDialogAction(
+                text = stringResource(R.string.reader_image_view),
+                emphasized = true,
+                onClick = {
+                    imageContextMenuTarget = null
+                    chromeVisible = false
+                    viewingImage = target
+                },
+            )
+            androidx.compose.material3.HorizontalDivider(thickness = 0.5.dp, color = BookdockTheme.colors.hairline)
+            app.bookdock.android.ui.components.BookdockDialogAction(
+                text = stringResource(R.string.reader_image_save),
+                onClick = {
+                    imageContextMenuTarget = null
+                    pendingSaveImage = target
+                    imageSaveLauncher.launch(fileName)
+                },
+            )
+            androidx.compose.material3.HorizontalDivider(thickness = 0.5.dp, color = BookdockTheme.colors.hairline)
+            app.bookdock.android.ui.components.BookdockDialogAction(
+                text = stringResource(R.string.reader_image_share),
+                onClick = {
+                    imageContextMenuTarget = null
+                    coroutineScope.launch {
+                        val file = withContext(Dispatchers.IO) {
+                            runCatching {
+                                app.bookdock.android.ui.components.ReaderImageExportUtils.writeTempShareFile(
+                                    context,
+                                    target.bytes,
+                                    fileName,
+                                )
+                            }.getOrNull()
+                        }
+                        if (file != null) {
+                            app.bookdock.android.ui.components.ReaderImageExportUtils.shareImageFile(
+                                context,
+                                file,
+                                target.mimeType,
+                            )
+                        } else {
+                            toastMessage = readerImageSaveFailedText
+                        }
+                    }
+                },
+            )
+            androidx.compose.material3.HorizontalDivider(thickness = 0.5.dp, color = BookdockTheme.colors.hairline)
+            app.bookdock.android.ui.components.BookdockDialogAction(
+                text = stringResource(R.string.action_cancel),
+                onClick = { imageContextMenuTarget = null },
+            )
+        }
+    }
     if (showContentsSheet) {
         ReaderContentsSheet(
             title = session.title,
@@ -3394,6 +3511,18 @@ fun ReaderScreen(
             onJumpUnavailable = {
                 editorError = jumpUnavailableText
             },
+            onOpenIdeaDetail = { mark ->
+                showNotesSheet = false
+                val cfi = mark.navigation(session.content.revisionId)
+                viewingIdeaDetail = ReaderIdeaPopoverItem(
+                    id = mark.id,
+                    mark = mark,
+                    cfi = cfi.orEmpty(),
+                    rect = null,
+                    remote = sharedIdeas.firstOrNull { it.mark.id == mark.id },
+                    fromNotesList = true,
+                )
+            },
             onEditMark = { mark ->
                 if (mark.type == ReaderMarkType.BOOKMARK) {
                     editorError = null
@@ -3498,12 +3627,29 @@ fun ReaderScreen(
     }
 
     viewingIdeaDetail?.let { item ->
+        val jumpCfi = if (item.fromNotesList) {
+            item.cfi.takeIf { it.isNotBlank() } ?: item.mark.navigation(session.content.revisionId)
+        } else null
         ReaderIdeaDetailSheet(
             item = item,
             imageStore = imageStore,
             content = remoteContent,
             offline = session.offlineMode,
             onShare = startShare,
+            onJumpToSource = if (jumpCfi != null) {
+                {
+                    viewingIdeaDetail = null
+                    searchNavigatorVisible = false
+                    chromeVisible = false
+                    webViewRef?.goToChapter(jumpCfi)
+                }
+            } else null,
+            onOpenAuthor = onOpenAuthor?.let { open ->
+                { author ->
+                    viewingIdeaDetail = null
+                    open(author)
+                }
+            },
             onRefresh = { refreshIdeas++ },
             onUnavailable = {
                 sharedIdeas = sharedIdeas.filterNot { it.mark.id == item.id }

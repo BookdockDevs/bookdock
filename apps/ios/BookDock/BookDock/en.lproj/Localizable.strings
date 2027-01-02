@@ -1973,3 +1973,10 @@
 "可以尝试清除当前筛选条件" = "Try clearing the current filters";
 "输入关键词并搜索" = "Enter a keyword to search";
 "尝试简化书名或切换刮削源" = "Try a shorter title or switch metadata sources";
+"查看大图" = "View Image";
+"复制图片" = "Copy Image";
+"已复制图片" = "Image copied";
+"已保存到相册" = "Saved to Photos";
+"保存图片失败" = "Failed to save image";
+"查看书籍" = "View Book";
+"原位置不可用" = "Location unavailable";

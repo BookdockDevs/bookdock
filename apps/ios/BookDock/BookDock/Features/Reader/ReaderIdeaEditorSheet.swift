@@ -103,32 +103,6 @@ private struct IdentifiableUIImage: Identifiable {
     let image: UIImage
 }
 
-struct ContentImageLightboxView: View {
-    let image: UIImage
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.black.ignoresSafeArea()
-
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title)
-                    .foregroundStyle(.white.opacity(0.9), Color.white.opacity(0.2))
-                    .padding(20)
-            }
-            .accessibilityLabel(bookDockText("关闭"))
-        }
-    }
-}
-
 enum ReaderIdeaImageStager {
     static func stagePhotoItem(_ item: PhotosPickerItem, commands: AnnotationCommands) async throws -> ReaderContentImage? {
         guard let rawData = try await item.loadTransferable(type: Data.self) else { return nil }

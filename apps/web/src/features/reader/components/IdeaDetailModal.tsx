@@ -1,22 +1,29 @@
+import { useState } from 'react'
+
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 
-import type { IdeaEntry } from './IdeaOverlay'
+import type { AnnotationUpdateReq } from '@bookdock/shared'
 
+import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import Modal from '@/components/ui/Modal'
 import QueryErrorState from '@/components/ui/QueryErrorState'
-import { useTranslation } from '@/hooks/useTranslation'
-import { getUserErrorNotification } from '@/lib/error-message'
-import { notify } from '@/lib/notifications'
 import { buildAnnotationCopyText } from '@/features/reader/lib/annotation-text'
-import { catalogBookTarget } from '@/features/reading-data/catalog-navigation'
 import type { ReaderReturn } from '@/features/reader/reader-return'
+import { useReaderState } from '@/features/reader/state/reader-state'
+import { catalogBookTarget } from '@/features/reading-data/catalog-navigation'
+import { useTranslation } from '@/hooks/useTranslation'
+import { getUserErrorMessage, getUserErrorNotification } from '@/lib/error-message'
+import { notify } from '@/lib/notifications'
 
-import { useIdeaAction, useIdeaDiscussion } from '../hooks/useIdeas'
-import { useAnnotations } from '../hooks/useAnnotations'
 import { useLocalReader } from '../../reading-data/reader-source-context'
+import { useAnnotations, useDeleteAnnotation, useUpdateAnnotation } from '../hooks/useAnnotations'
+import { useIdeaAction, useIdeaComposer, useIdeaDiscussion } from '../hooks/useIdeas'
+import AnnotationInlineEditor from './AnnotationInlineEditor'
 import IdeaDetailCard from './IdeaDetailCard'
 import IdeaDiscussionPanel from './IdeaDiscussionPanel'
+import type { IdeaEntry } from './IdeaOverlay'
+import ShareCardDialog from './share/ShareCardDialog'
 
 /**
  * The reader's idea detail card (author + note + quote + like/comment counts +
@@ -43,8 +50,16 @@ export default function IdeaDetailModal({ ideaId, bookVersionId, title, onClose,
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const local = useLocalReader()
+  const [editing, setEditing] = useState(false)
+  const [editError, setEditError] = useState<string | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const shareTarget = useReaderState((s) => s.shareTarget)
+  const setShareTarget = useReaderState((s) => s.setShareTarget)
   const annotations = useAnnotations(bookVersionId, { enabled: !!local })
   const discussion = useIdeaDiscussion(ideaId, bookVersionId)
+  const composer = useIdeaComposer(bookVersionId, !local && !onEdit && editing)
+  const updateAnnotation = useUpdateAnnotation(bookVersionId)
+  const deleteAnnotation = useDeleteAnnotation(bookVersionId)
   const source = local ? annotations : discussion
   const likeAction = useIdeaAction(ideaId, bookVersionId)
   const modalVariant = theme === 'reader' ? 'reader' : 'default'
@@ -79,56 +94,138 @@ export default function IdeaDetailModal({ ideaId, bookVersionId, title, onClose,
   }
   const jumpHref = entry.locationAvailable ? `/books/${encodeURIComponent(bookVersionId)}?annotation=${encodeURIComponent(annotation.id)}` : null
   const jumpTarget = catalogBookTarget({ id: bookVersionId, ref: local?.ref, sourceUnavailable: false })
+  const effectiveOnShare = onShare ?? (entry.own ? (item: IdeaEntry) => {
+    setShareTarget({
+      text: item.annotation.text,
+      chapter: item.annotation.chapter,
+      note: item.annotation.note ?? undefined,
+      createdAt: item.annotation.createdAt,
+    })
+  } : undefined)
+  const effectiveOnEdit = onEdit ?? (!local && entry.own ? () => {
+    setEditError(null)
+    setEditing(true)
+  } : undefined)
+  const effectiveOnDelete = onDelete ?? (!local && (entry.own || entry.canDelete) ? () => {
+    setConfirmDelete(true)
+  } : undefined)
+
+  function handleSaveEdit(value: string, visibility?: 'private' | 'shared', files?: Pick<AnnotationUpdateReq, 'imageIds' | 'draftId'>) {
+    if (!annotation || updateAnnotation.isPending) return
+    setEditError(null)
+    updateAnnotation.mutate({
+      id: annotation.id,
+      body: { note: value, visibility, ...files },
+    }, {
+      onSuccess: () => {
+        setEditing(false)
+        void queryClient.invalidateQueries({ queryKey: ['archive'] })
+      },
+      onError: (error) => {
+        setEditError(getUserErrorMessage(error, _, 'annotation.editSaveFailed'))
+      },
+    })
+  }
+
+  function handleConfirmDelete() {
+    if (!annotation || deleteAnnotation.isPending) return
+    deleteAnnotation.mutate(annotation.id, {
+      onSuccess: () => {
+        setConfirmDelete(false)
+        void queryClient.invalidateQueries({ queryKey: ['archive'] })
+        notify.success({ key: 'annotation.ideaDeleted' })
+        onClose()
+      },
+      onError: (error) => notify.error(getUserErrorNotification(error, 'annotation.deleteFailed')),
+    })
+  }
+
   return (
-    <Modal title={title} onClose={onClose} closeLabel={_('library.close')} variant={modalVariant} size="xl" centered hideHeader contentClassName="!flex-none !overflow-hidden !p-0">
-      <div className="flex min-h-0 max-h-[calc(100dvh-2rem)] flex-col overflow-hidden">
-        <IdeaDetailCard
-          detail={entry}
-          liked={entry.liked}
-          privateNote={!!local}
-          theme={theme}
-          surface
-          onBack={onClose}
-          onJump={jumpHref ? () => {
-            onBeforeReaderNavigate?.()
-            if (local) {
-              void navigate({ to: jumpTarget.to, params: jumpTarget.params, search: { annotation: annotation.id } })
-            } else if (readerReturn) {
-              void navigate({ to: jumpTarget.to, params: jumpTarget.params, search: { annotation: annotation.id }, state: (previous) => ({ ...previous, readerReturn }) })
-            } else {
-              window.location.assign(jumpHref)
-            }
-          } : undefined}
-          onToggleLike={local ? undefined : () => likeAction.mutate({ type: 'like', liked: !entry.liked }, {
-            onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['archive'] }),
-            onError: (error) => notify.error(getUserErrorNotification(error, 'comment.actionFailed')),
-          })}
-          onCopy={() => {
-            const text = buildAnnotationCopyText(annotation, _('reader.bookmark'))
-            if (!text) return
-            void navigator.clipboard.writeText(text).then(
-              () => notify.success({ key: 'reader.copied' }),
-              () => notify.error({ key: 'reader.copyFailed' }),
-            )
-          }}
-          onShare={onShare}
-          onEdit={onEdit}
-          onDelete={onDelete}
-        >
-          {!local && idea && <IdeaDiscussionPanel
-            ideaId={annotation.id}
-            bookId={bookVersionId}
-            detailLayout
-            theme={theme}
-            initialCommentCount={idea.commentCount}
-            initialLikeCount={idea.likeCount}
-            initialTab={initialTab}
-            focusCommentId={focusCommentId}
-            createdAt={annotation.createdAt}
-            editedAt={annotation.editedAt}
-          />}
-        </IdeaDetailCard>
-      </div>
-    </Modal>
+    <>
+      <Modal title={title} onClose={onClose} closeLabel={_('library.close')} variant={modalVariant} size="xl" centered hideHeader contentClassName="!flex-none !overflow-hidden !p-0">
+        <div className="flex min-h-0 max-h-[calc(100dvh-2rem)] flex-col overflow-hidden">
+          {editing ? (
+            <div className="p-4">
+              <AnnotationInlineEditor
+                saving={updateAnnotation.isPending}
+                error={editError}
+                initial={annotation.note ?? ''}
+                placeholder={_('annotation.notePlaceholder')}
+                onSave={handleSaveEdit}
+                bookVersionId={!local ? bookVersionId : undefined}
+                targetId={annotation.id}
+                initialImages={annotation.images}
+                initialVisibility={annotation.visibility ?? 'private'}
+                visibilityEligible={composer.data?.data.eligible}
+                sourceReadable={composer.data?.data.sourceReadable}
+                onCancel={() => { setEditing(false); setEditError(null) }}
+                theme={theme}
+              />
+            </div>
+          ) : (
+            <IdeaDetailCard
+              detail={entry}
+              liked={entry.liked}
+              privateNote={!!local}
+              theme={theme}
+              surface
+              onBack={onClose}
+              onJump={jumpHref ? () => {
+                onBeforeReaderNavigate?.()
+                if (local) {
+                  void navigate({ to: jumpTarget.to, params: jumpTarget.params, search: { annotation: annotation.id } })
+                } else if (readerReturn) {
+                  void navigate({ to: jumpTarget.to, params: jumpTarget.params, search: { annotation: annotation.id }, state: (previous) => ({ ...previous, readerReturn }) })
+                } else {
+                  window.location.assign(jumpHref)
+                }
+              } : undefined}
+              onToggleLike={local ? undefined : () => likeAction.mutate({ type: 'like', liked: !entry.liked }, {
+                onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['archive'] }),
+                onError: (error) => notify.error(getUserErrorNotification(error, 'comment.actionFailed')),
+              })}
+              onCopy={() => {
+                const text = buildAnnotationCopyText(annotation, _('reader.bookmark'))
+                if (!text) return
+                void navigator.clipboard.writeText(text).then(
+                  () => notify.success({ key: 'reader.copied' }),
+                  () => notify.error({ key: 'reader.copyFailed' }),
+                )
+              }}
+              onShare={effectiveOnShare}
+              onEdit={effectiveOnEdit}
+              onDelete={effectiveOnDelete}
+            >
+              {!local && idea && <IdeaDiscussionPanel
+                ideaId={annotation.id}
+                bookId={bookVersionId}
+                detailLayout
+                theme={theme}
+                initialCommentCount={idea.commentCount}
+                initialLikeCount={idea.likeCount}
+                initialTab={initialTab}
+                focusCommentId={focusCommentId}
+                createdAt={annotation.createdAt}
+                editedAt={annotation.editedAt}
+              />}
+            </IdeaDetailCard>
+          )}
+        </div>
+      </Modal>
+      {confirmDelete && (
+        <ConfirmDialog
+          title={_('archive.deleteIdeaTitle')}
+          message={_('archive.deleteIdeaMessage')}
+          confirmLabel={_('reader.delete')}
+          confirmVariant="danger"
+          confirmDisabled={deleteAnnotation.isPending}
+          onClose={() => { if (!deleteAnnotation.isPending) setConfirmDelete(false) }}
+          onConfirm={handleConfirmDelete}
+        />
+      )}
+      {!onShare && shareTarget && (
+        <ShareCardDialog bookId={bookVersionId} fallbackTitle={title} />
+      )}
+    </>
   )
 }

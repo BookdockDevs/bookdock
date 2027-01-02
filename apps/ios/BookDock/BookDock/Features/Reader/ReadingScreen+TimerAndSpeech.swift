@@ -878,7 +878,7 @@ extension ReadingScreen {
 
     var automaticBodyVisible: Bool {
         automaticTimingEnabled && !speechPlaying && readerVisible && scenePhase == .active && controls.ready && failure == nil &&
-            panel == nil && mediaPlayback == nil && draft == nil && timerStart == nil && pendingTime == nil
+            panel == nil && mediaPlayback == nil && viewingImage == nil && draft == nil && timerStart == nil && pendingTime == nil
     }
 
     func close() {

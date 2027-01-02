@@ -135,14 +135,18 @@ data class ReaderMark(
     val importChapterIndex: Int? = null,
     val importLocator: String? = null,
     val clientId: String? = null,
+    val bookId: String? = null,
 ) {
     val bookmarkText: BookmarkText
         get() = BookmarkText.resolve(text = text, contextText = contextText, chapter = chapter)
 
+    val navigableCfi: String?
+        get() = listOfNotNull(cfiRange, cfiAnchor).firstOrNull { it.startsWith("epubcfi(") }
+
     fun navigation(inRevision: String): String? {
         if (locationAvailable == false) return null
         if (revisionId != null && revisionId != inRevision) return null
-        return listOfNotNull(cfiRange, cfiAnchor).firstOrNull { it.startsWith("epubcfi(") }
+        return navigableCfi
     }
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -168,6 +172,7 @@ data class ReaderMark(
         if (importChapterIndex != null) put("importChapterIndex", importChapterIndex)
         if (importLocator != null) put("importLocator", importLocator)
         if (clientId != null) put("clientId", clientId)
+        if (bookId != null) put("bookId", bookId)
     }
 
     companion object {
@@ -211,6 +216,7 @@ data class ReaderMark(
                 } else null,
                 importLocator = optStr("importLocator"),
                 clientId = optStr("clientId"),
+                bookId = optStr("bookId"),
             )
         }
     }

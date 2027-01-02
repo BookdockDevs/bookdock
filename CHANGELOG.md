@@ -6,6 +6,8 @@ All notable changes to Bookdock are documented here.
 
 ### Changed
 
+- On the Web, you can now edit, share or delete your own ideas directly from activity and notification details. Library managers can also delete ideas they moderate.
+- On iOS and Android, tap an illustration in a reflowable book to zoom, save or share it. Discussion details now link to the book and let you jump to the quoted passage when available.
 - Android and iOS now follow the Web reader’s manual timer behavior. Leaving the reader suspends timing for a configurable grace period, and closing the save dialog keeps the timer paused for later. The iOS Live Activity can still keep timing in the background.
 - Qidian metadata lookup now returns larger 600px covers and fills book tags from reader tags instead of editorial labels. Existing 300px cover URLs remain supported.
 - The Web book detail view and cover editor now load a higher-resolution cover, while lists and grids keep the smaller cached thumbnails.

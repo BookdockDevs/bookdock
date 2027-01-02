@@ -798,6 +798,7 @@ struct PublicationReader: UIViewRepresentable {
     var onNavigationFailure: (() -> Void)? = nil
     var onInlineMediaFailure: (() -> Void)? = nil
     var onPlayMedia: ((AVPlayerItem) -> Void)? = nil
+    var onOpenImage: ((ReaderPublicationImage) -> Void)? = nil
     var onEndOfBookAction: ((String) -> Void)? = nil
     var active = true
     var replacementRules: [ReaderReplacementRule]? = nil
@@ -1903,6 +1904,35 @@ struct PublicationReader: UIViewRepresentable {
                           let index = body["index"] as? Int, manifest.entries.indices.contains(index),
                           manifest.entries[index].isMedia else { throw PublicationError.invalid }
                     reader.onPlayMedia?(try server.publicationPlayerItem(manifest.entries[index], content: reader.publication.content))
+                case "open-image":
+                    guard ready, let base64 = body["dataBase64"] as? String, !base64.isEmpty else { break }
+                    let mimeType = body["mimeType"] as? String ?? "image/png"
+                    let alt = body["alt"] as? String ?? ""
+                    let title = body["title"] as? String ?? ""
+                    let sectionIndex = body["sectionIndex"] as? Int ?? 0
+                    let sourceRect: CGRect? = {
+                        guard let raw = body["rect"] as? [String: Any],
+                              let x = (raw["x"] as? NSNumber)?.doubleValue,
+                              let y = (raw["y"] as? NSNumber)?.doubleValue,
+                              let w = (raw["width"] as? NSNumber)?.doubleValue,
+                              let h = (raw["height"] as? NSNumber)?.doubleValue,
+                              w > 0, h > 0 else { return nil }
+                        return CGRect(x: x, y: y, width: w, height: h)
+                    }()
+                    Task { @MainActor [weak self] in
+                        let decoded = await Task.detached(priority: .userInitiated) {
+                            ReaderPublicationImage.decode(
+                                base64: base64,
+                                mimeType: mimeType,
+                                alt: alt,
+                                title: title,
+                                sectionIndex: sectionIndex,
+                                sourceRect: sourceRect
+                            )
+                        }.value
+                        guard let self, self.ready, let decoded else { return }
+                        self.reader.onOpenImage?(decoded)
+                    }
                 case "speech-interrupted":
                     if ready { reader.controls.speech.stop(clearReader: false) }
                 case "footnote-state":

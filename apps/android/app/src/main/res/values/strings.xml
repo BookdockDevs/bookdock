@@ -1987,4 +1987,13 @@
     <string name="widget_words_wan">%1$.1fk words</string>
     <string name="widget_words_exact">%1$d words</string>
     <string name="widget_book_unavailable">This book is no longer available.</string>
+    <string name="reader_image_title">Image</string>
+    <string name="reader_image_view">View Image</string>
+    <string name="reader_image_save">Save Image</string>
+    <string name="reader_image_saved">Image saved</string>
+    <string name="reader_image_save_failed">Failed to save image</string>
+    <string name="reader_image_share">Share Image</string>
+    <string name="discussion_view_book">View Book</string>
+    <string name="discussion_location_unavailable">Location unavailable</string>
+    <string name="discussion_jump_source">Original</string>
 </resources>

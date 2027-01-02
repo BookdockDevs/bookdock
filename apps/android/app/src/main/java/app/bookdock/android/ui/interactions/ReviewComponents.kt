@@ -59,8 +59,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import app.bookdock.android.R
 import app.bookdock.android.model.ReviewSummary
 import app.bookdock.android.ui.components.BookdockGroupedCard
@@ -685,37 +683,10 @@ fun MarkdownBlockView(
     }
 
     lightboxBytes?.let { bytes ->
-        Dialog(
-            onDismissRequest = { lightboxBytes = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.94f))
-                    .clickable { lightboxBytes = null },
-            ) {
-                AsyncImage(
-                    model = bytes,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().padding(16.dp),
-                )
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = stringResource(R.string.action_close),
-                    tint = Color.White,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(24.dp)
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .clickable { lightboxBytes = null }
-                        .padding(6.dp),
-                )
-            }
-        }
+        app.bookdock.android.ui.components.BookdockImageViewerDialog(
+            imageBytes = bytes,
+            onDismiss = { lightboxBytes = null },
+        )
     }
 }
 

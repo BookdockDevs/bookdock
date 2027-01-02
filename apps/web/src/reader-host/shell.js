@@ -1366,8 +1366,165 @@ function sendTapZone(x) {
   send('tap', { zone, scrolling: Boolean(view.renderer?.scrolled), curlVisit })
 }
 
+const MAX_READER_IMAGE_BYTES = 16 * 1024 * 1024
+const NATIVE_RASTER_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+let imageEventSeq = 0
+let lastExtractedImage = null
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer)
+  const chunkSize = 0x8000
+  let binary = ''
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
+  }
+  return btoa(binary)
+}
+
+async function rasterizeImageSourceToPng(src, isSvg = false) {
+  const img = new Image()
+  img.src = src
+  await img.decode()
+  let width = img.naturalWidth || 1200
+  let height = img.naturalHeight || 900
+  const maxDim = Math.max(width, height)
+  if (isSvg && maxDim < 1200) {
+    const factor = 1200 / Math.max(1, maxDim)
+    width = Math.round(width * factor)
+    height = Math.round(height * factor)
+  } else if (maxDim > 2400) {
+    const factor = 2400 / maxDim
+    width = Math.max(1, Math.round(width * factor))
+    height = Math.max(1, Math.round(height * factor))
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('Canvas context unavailable')
+  ctx.drawImage(img, 0, 0, width, height)
+  const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'))
+  if (!png) throw new Error('Failed to encode PNG image')
+  return png
+}
+
+async function rasterizeImageBlobToPng(blob) {
+  const objectUrl = URL.createObjectURL(blob)
+  try {
+    return await rasterizeImageSourceToPng(objectUrl, blob.type === 'image/svg+xml')
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
+
+function normalizeImageRect(detail) {
+  const rect = detail?.rect
+  if (!rect || typeof rect !== 'object') return null
+  const x = Number(rect.x)
+  const y = Number(rect.y)
+  const width = Number(rect.width)
+  const height = Number(rect.height)
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) return null
+  if (width <= 0 || height <= 0) return null
+  return { x, y, width, height }
+}
+
+async function extractReaderImagePayload(detail) {
+  const src = typeof detail?.src === 'string' ? detail.src : ''
+  if (!src) return null
+  const rect = normalizeImageRect(detail)
+  if (lastExtractedImage && lastExtractedImage.src === src) {
+    return {
+      ...lastExtractedImage.payload,
+      alt: typeof detail.alt === 'string' ? detail.alt : '',
+      title: typeof detail.title === 'string' ? detail.title : '',
+      sectionIndex: typeof detail.sectionIndex === 'number' ? detail.sectionIndex : 0,
+      kind: detail.kind === 'svg-image' ? 'svg-image' : 'image',
+      rect,
+    }
+  }
+  let blob = null
+  try {
+    const response = await fetch(src)
+    if (response.ok) blob = await response.blob()
+  } catch {
+    blob = null
+  }
+  if (!blob || !blob.size) {
+    blob = await rasterizeImageSourceToPng(src, detail.kind === 'svg-image')
+  }
+  if (!blob.size || blob.size > MAX_READER_IMAGE_BYTES) return null
+  let mimeType = (blob.type || '').split(';', 1)[0].trim().toLowerCase()
+  if (!NATIVE_RASTER_IMAGE_MIMES.has(mimeType)) {
+    blob = await rasterizeImageBlobToPng(blob)
+    mimeType = 'image/png'
+    if (!blob.size || blob.size > MAX_READER_IMAGE_BYTES) return null
+  }
+  const dataBase64 = arrayBufferToBase64(await blob.arrayBuffer())
+  const basePayload = { dataBase64, mimeType }
+  lastExtractedImage = { src, payload: basePayload }
+  return {
+    ...basePayload,
+    alt: typeof detail.alt === 'string' ? detail.alt : '',
+    title: typeof detail.title === 'string' ? detail.title : '',
+    sectionIndex: typeof detail.sectionIndex === 'number' ? detail.sectionIndex : 0,
+    kind: detail.kind === 'svg-image' ? 'svg-image' : 'image',
+    rect,
+  }
+}
+
+function isTinyDecorativeImage(detail) {
+  const w = Number(detail?.width) || 0
+  const h = Number(detail?.height) || 0
+  return w > 0 && h > 0 && w < 40 && h < 40
+}
+
+function shouldOpenImageOnTap(detail) {
+  if (isFixedLayout) return false
+  if (isTinyDecorativeImage(detail)) return false
+  if (!view.renderer?.scrolled) {
+    const viewportWidth = window.innerWidth || 1
+    const ratio = (Number.isFinite(detail?.x) ? detail.x : viewportWidth * 0.5) / viewportWidth
+    const inEdgeTurnZone = ratio < 0.28 || ratio > 0.72
+    const renderedWidth = Number(detail?.width) || 0
+    const spansEdge = detail?.sectionIndex === 0 || renderedWidth >= viewportWidth * 0.72
+    if (inEdgeTurnZone && spansEdge) return false
+  }
+  return true
+}
+
+async function emitNativeImageEvent(eventType, detail, extra = {}) {
+  const seq = ++imageEventSeq
+  try {
+    const payload = await extractReaderImagePayload(detail)
+    if (seq !== imageEventSeq) return
+    if (!payload) {
+      if (eventType === 'open-image') sendTapZone(detail?.x)
+      return
+    }
+    send(eventType, { ...payload, ...extra })
+  } catch (error) {
+    console.warn('[reader-host] image extraction failed', error)
+    if (eventType === 'open-image' && seq === imageEventSeq) sendTapZone(detail?.x)
+  }
+}
+
 view.addEventListener('click-view', ({ detail }) => sendTapZone(detail?.x))
-view.addEventListener('open-media', ({ detail }) => sendTapZone(detail?.x))
+view.addEventListener('open-media', ({ detail }) => {
+  if (!shouldOpenImageOnTap(detail)) {
+    sendTapZone(detail?.x)
+    return
+  }
+  void emitNativeImageEvent('open-image', detail)
+})
+view.addEventListener('open-media-menu', ({ detail }) => {
+  // iOS keeps WKWebView's native image long-press preview menu (with Live Text subject lift).
+  if (host.platform === 'ios' || isTinyDecorativeImage(detail)) return
+  void emitNativeImageEvent('image-context-menu', detail, {
+    x: Number.isFinite(detail?.x) ? detail.x : 0,
+    y: Number.isFinite(detail?.y) ? detail.y : 0,
+  })
+})
 
 async function navigate(target, operation, activity = 'jump') {
   if (curlPreview) await curlPreview.finished
@@ -2844,6 +3001,7 @@ window.addEventListener('pagehide', () => {
   closeFootnoteOverlay()
   footnoteHandler.disposeAll()
   appearanceController?.dispose()
+  lastExtractedImage = null
   view.close?.()
   activeBook?.destroy?.()
   void archive?.close?.()

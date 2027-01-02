@@ -146,6 +146,7 @@ internal fun ReaderNotesSheet(
     selectionRequested: Boolean = false,
     onSelectionStarted: () -> Unit = {},
     reviews: List<ArchiveReviewItem> = emptyList(),
+    onOpenReview: ((ArchiveReviewItem) -> Unit)? = null,
     onDeleteReview: ((ArchiveReviewItem) -> Unit)? = null,
     canMutate: Boolean = true,
     emptyTitle: String? = null,
@@ -608,6 +609,8 @@ internal fun ReaderNotesSheet(
             onClick = {
                 if (selecting) {
                     selectedIds = if (mark.id in selectedIds) selectedIds - mark.id else selectedIds + mark.id
+                } else if (mark.type == ReaderMarkType.NOTE && onOpenIdeaDetail != null) {
+                    onOpenIdeaDetail(mark)
                 } else {
                     if (cfi != null) {
                         onDismiss()
@@ -993,6 +996,9 @@ internal fun ReaderNotesSheet(
                             val reviewCard: @Composable (ArchiveReviewItem) -> Unit = { review ->
                                 ReviewNoteRow(
                                     review = review,
+                                    onClick = if (!selecting && onOpenReview != null) {
+                                        { onOpenReview(review) }
+                                    } else null,
                                     onDelete = if (review.canDelete && onDeleteReview != null && !selecting) {
                                         { onDeleteReview.invoke(review) }
                                     } else null,
@@ -1021,6 +1027,9 @@ internal fun ReaderNotesSheet(
                                     is NotesTimeRow.MarkRow -> renderNoteCard(row.mark)
                                     is NotesTimeRow.ReviewRow -> ReviewNoteRow(
                                         review = row.review,
+                                        onClick = if (!selecting && onOpenReview != null) {
+                                            { onOpenReview(row.review) }
+                                        } else null,
                                         onDelete = if (row.review.canDelete && onDeleteReview != null && !selecting) {
                                             { onDeleteReview.invoke(row.review) }
                                         } else null,
@@ -1045,6 +1054,9 @@ internal fun ReaderNotesSheet(
                             items(reviewsForDisplay, key = { "review:" + it.id }) { review ->
                                 ReviewNoteRow(
                                     review = review,
+                                    onClick = if (!selecting && onOpenReview != null) {
+                                        { onOpenReview(review) }
+                                    } else null,
                                     onDelete = if (review.canDelete && onDeleteReview != null && !selecting) {
                                         { onDeleteReview.invoke(review) }
                                     } else null,
@@ -1264,7 +1276,11 @@ private fun NoteCardRow(
                 .then(if (selecting && isSelected) Modifier.border(1.dp, colors.ink.copy(alpha = 0.35f), cardShape) else Modifier)
                 .combinedClickable(
                     role = Role.Button,
-                    onClickLabel = if (selecting) null else stringResource(R.string.notes_jump_to_text),
+                    onClickLabel = when {
+                        selecting -> null
+                        mark.type == ReaderMarkType.NOTE && onOpenIdeaDetail != null -> stringResource(R.string.idea_title)
+                        else -> stringResource(R.string.notes_jump_to_text)
+                    },
                     onLongClickLabel = if (selecting) null else stringResource(R.string.notes_item_actions),
                     onClick = onClick,
                     onLongClick = if (selecting) {
@@ -1432,6 +1448,7 @@ private fun NoteCardRow(
 @Composable
 private fun ReviewNoteRow(
     review: ArchiveReviewItem,
+    onClick: (() -> Unit)? = null,
     onDelete: (() -> Unit)?,
 ) {
     val colors = BookdockTheme.colors
@@ -1442,6 +1459,10 @@ private fun ReviewNoteRow(
             .fillMaxWidth()
             .clip(ContinuousRoundedCornerShape(14.dp))
             .background(colors.surface)
+            .then(
+                if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick)
+                else Modifier,
+            )
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {

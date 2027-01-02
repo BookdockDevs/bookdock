@@ -77,6 +77,15 @@ describe('iOS event translation', () => {
     expect(sent[6]).toEqual({ type: 'failed', reason: 'boom' })
   })
 
+  it('passes through open-image and drops Android-only image-context-menu', () => {
+    const { bridge, sent } = harness()
+    bridge.send('open-image', { dataBase64: 'AA==', mimeType: 'image/png', alt: 'Fig 1', title: '', sectionIndex: 1, kind: 'image' })
+    bridge.send('image-context-menu', { dataBase64: 'AA==', mimeType: 'image/png', alt: 'Fig 1', title: '', sectionIndex: 1, kind: 'image', x: 100, y: 200 })
+    expect(sent).toEqual([
+      { type: 'open-image', dataBase64: 'AA==', mimeType: 'image/png', alt: 'Fig 1', title: '', sectionIndex: 1, kind: 'image' },
+    ])
+  })
+
   it('drops Android-only events and intercepts result events', async () => {
     const { bridge, sent } = harness()
     for (const type of ['boot-timing', 'annotations-updating', 'navigated', 'sync-restored', 'external-link']) {

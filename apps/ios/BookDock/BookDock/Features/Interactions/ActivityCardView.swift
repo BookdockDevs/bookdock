@@ -144,7 +144,14 @@ struct ActivityCardView: View {
             NavigationLink {
                 AnyView(DiscussionDetailView(
                     target: .idea(id: target.ideaId, revisionID: target.revisionId),
-                    server: server
+                    model: model,
+                    server: server,
+                    bookContext: DiscussionBookContext(
+                        bookVersionID: target.bookVersionId,
+                        workTitle: content.workTitle,
+                        sharedLibraryID: item.libraryId
+                    ),
+                    showBookSourceRow: true
                 ))
             } label: {
                 VStack(alignment: .leading, spacing: 6) {
@@ -185,7 +192,15 @@ struct ActivityCardView: View {
             NavigationLink {
                 AnyView(DiscussionDetailView(
                     target: .review(id: target.reviewId),
-                    server: server
+                    model: model,
+                    server: server,
+                    bookContext: DiscussionBookContext(
+                        bookVersionID: target.bookVersionId,
+                        workTitle: content.workTitle,
+                        sharedLibraryID: item.libraryId,
+                        sharedLibraryBookID: target.libraryBookId
+                    ),
+                    showBookSourceRow: true
                 ))
             } label: {
                 VStack(alignment: .leading, spacing: 6) {

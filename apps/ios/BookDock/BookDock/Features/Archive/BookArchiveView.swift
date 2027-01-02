@@ -65,6 +65,8 @@ struct BookArchiveView: View {
     @State private var showRenameBookmarkAlert = false
     @State private var bookmarkNameDraft = ""
     @State private var deletingMark: ArchiveMarkItem?
+    @State private var viewingIdeaMarkID: String?
+    @State private var ideaDetailReloadToken = 0
     @State private var pendingClearScope: ArchiveScope?
     @State private var selectingNotes = false
     @State private var selectedNoteIDs: Set<String> = []
@@ -239,6 +241,48 @@ struct BookArchiveView: View {
 
     private var archiveSheets: some View {
         archiveScaffold
+            .navigationDestination(item: $viewingIdeaMarkID) { markID in
+                if let latestMark = effectiveDetail.marks.first(where: { $0.id == markID }) {
+                    let commands = effectiveContent.map { AnnotationCommands(content: $0, remote: model.remoteStore) }
+                    let jumpable: Bool = {
+                        guard !isPreview, libraryItem != nil, let content = archiveContent else { return false }
+                        if latestMark.navigation(in: content.revisionID) != nil { return true }
+                        return entry.isDevice && latestMark.chapterAnchor(in: resolvedChapters) != nil
+                    }()
+                    DiscussionDetailView(
+                        target: (!entry.isDevice && model.server != nil)
+                            ? .idea(id: latestMark.id, revisionID: archiveContent?.revisionID)
+                            : .localIdea(latestMark.asReaderMark),
+                        model: model,
+                        server: !entry.isDevice ? model.server : nil,
+                        annotationCommands: commands,
+                        reloadToken: ideaDetailReloadToken,
+                        canJumpToSource: jumpable,
+                        onJumpToSource: {
+                            if let book = libraryItem {
+                                model.openBook(book, archiveMark: latestMark)
+                            }
+                        },
+                        onEditIdea: effectiveContent != nil ? {
+                            editingMark = latestMark
+                        } : nil,
+                        onShareIdea: {
+                            shareDraft = ShareArchiveDraft(source: ReaderShareSource(
+                                title: entry.title,
+                                author: entry.author,
+                                chapter: latestMark.chapter,
+                                excerpt: latestMark.text,
+                                note: latestMark.note,
+                                identity: model.shareAuthorIdentity,
+                                createdAt: latestMark.createdAt
+                            ))
+                        },
+                        onDeleteIdea: effectiveContent != nil ? {
+                            deletingMark = latestMark
+                        } : nil
+                    )
+                }
+            }
             .sheet(isPresented: $showAddTimeSheet) {
                 if let content = effectiveContent {
                     ArchiveTimeFormSheet(model: model, content: content, editing: nil) {
@@ -674,6 +718,7 @@ struct BookArchiveView: View {
             emptyTitle: bookDockText("暂无笔记与书评"),
             revisionID: archiveContent?.revisionID,
             isRemote: !entry.isDevice,
+            model: model,
             server: model.server,
             annotationCommands: commands,
             canJumpMark: { mark in
@@ -700,6 +745,9 @@ struct BookArchiveView: View {
                     model.showToast(.info, bookDockText("当前版本无法定位到原文位置"))
                 }
             },
+            onOpenIdeaDetail: !isPreview ? { mark in
+                viewingIdeaMarkID = mark.id
+            } : nil,
             onEditMark: { mark in
                 if mark.type == .bookmark {
                     bookmarkNameDraft = mark.bookmarkText.title ?? ""
@@ -755,7 +803,7 @@ struct BookArchiveView: View {
                 }
         case .instanceReview(let review):
             NavigationLink {
-                DiscussionDetailView(target: .review(id: review.id), server: model.server)
+                DiscussionDetailView(target: .review(id: review.id), model: model, server: model.server)
             } label: {
                 BookReviewCardView(title: review.title, bodyText: review.body, format: review.bodyFormat, rating: review.rating)
             }
@@ -1003,6 +1051,7 @@ struct BookArchiveView: View {
                                 }
                             }
                         ))
+                        .tint(nil as Color?)
                     }
                     .onMove { model.appPreferences.bookSummaryCardOrder.move(fromOffsets: $0, toOffset: $1) }
                 }
@@ -1089,6 +1138,13 @@ struct BookArchiveView: View {
 
     private func reloadAfterMutation() async {
         await loadDetail(force: true)
+        if let currentID = viewingIdeaMarkID {
+            if effectiveDetail.marks.contains(where: { $0.id == currentID }) {
+                ideaDetailReloadToken &+= 1
+            } else {
+                viewingIdeaMarkID = nil
+            }
+        }
         await model.refreshArchive()
     }
 

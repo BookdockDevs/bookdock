@@ -564,6 +564,7 @@ struct ReaderDefinitionEditor: View {
     @ViewBuilder private var highlight: some View {
         Section {
             Toggle(bookDockText("正则表达式"), isOn: $draft.rule.isRegex)
+                .tint(nil as Color?)
                 .onChange(of: draft.rule.isRegex) { if !draft.rule.isRegex { draft.rule.groups = nil } }
             TextField(bookDockText("匹配内容"), text: $draft.rule.pattern, axis: .vertical)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()

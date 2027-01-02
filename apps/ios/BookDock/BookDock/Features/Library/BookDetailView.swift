@@ -484,6 +484,7 @@ struct BookDetailView: View {
                     let scope = reviewScope
                     BookReviewSectionView(
                         book: book,
+                        model: model,
                         server: model.server,
                         hideWhenEmpty: true,
                         composeRequestID: reviewComposeRequestID,

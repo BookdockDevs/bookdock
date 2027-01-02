@@ -771,6 +771,13 @@ extension BookDockServer {
         return receipt.undo
     }
 
+    @discardableResult
+    func deleteRemoteAnnotation(_ markID: String) async throws -> CatalogUndo? {
+        guard account != nil else { throw ServerError.status(401) }
+        let receipt: CatalogReceipt<ServiceJSON> = try await catalogMutation("DELETE", ["annotations", markID], [:])
+        return receipt.undo
+    }
+
     func batchDeleteAnnotations(_ ids: [String]) async throws -> CatalogReceipt<CatalogBatchResult> {
         try await catalogMutation("POST", ["annotations", "batch-delete"], ["ids": ids])
     }

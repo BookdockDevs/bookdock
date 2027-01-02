@@ -16,6 +16,7 @@ data class ReaderIdea(
     val mark: ReaderMark, val author: String, val own: Boolean, val liked: Boolean,
     val likes: Int, val comments: Int, val located: Boolean, val avatar: String?,
     val authorId: String? = null,
+    val canDelete: Boolean = own,
 ) {
     fun visibleAt(revision: String) = !own && mark.visibility == ReaderVisibility.SHARED &&
         located && mark.navigation(revision) != null
@@ -25,13 +26,15 @@ data class ReaderIdea(
             val author = data.getJSONObject("author")
             val authorId = author.getString("id")
             val own = data.getBoolean("own")
+            val canDelete = data.optBoolean("canDelete", own)
             val mark = requireNotNull(ReaderMark.fromJson(data.getJSONObject("annotation"))).copy(clientId = null)
             require(mark.type == ReaderMarkType.NOTE && own == (authorId == user))
             require(own || mark.visibility == ReaderVisibility.SHARED)
             return ReaderIdea(mark, author.getString("name"), own, data.getBoolean("liked"),
                 data.getInt("likeCount"), data.getInt("commentCount"), data.getBoolean("locationAvailable"),
                 author.optString("avatarKey").takeUnless { author.isNull("avatarKey") },
-                authorId = authorId)
+                authorId = authorId,
+                canDelete = canDelete)
         }
     }
 }

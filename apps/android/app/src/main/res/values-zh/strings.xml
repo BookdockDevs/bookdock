@@ -1980,4 +1980,13 @@
     <string name="widget_words_wan">%1$.1f万字</string>
     <string name="widget_words_exact">%1$d字</string>
     <string name="widget_book_unavailable">该书籍当前不可用。</string>
+    <string name="reader_image_title">图片</string>
+    <string name="reader_image_view">查看大图</string>
+    <string name="reader_image_save">保存图片</string>
+    <string name="reader_image_saved">图片已保存</string>
+    <string name="reader_image_save_failed">保存图片失败</string>
+    <string name="reader_image_share">分享图片</string>
+    <string name="discussion_view_book">查看书籍</string>
+    <string name="discussion_location_unavailable">原位置不可用</string>
+    <string name="discussion_jump_source">原文</string>
 </resources>

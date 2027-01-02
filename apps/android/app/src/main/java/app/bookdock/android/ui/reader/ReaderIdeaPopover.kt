@@ -94,6 +94,7 @@ data class ReaderIdeaPopoverItem(
     val cfi: String,
     val rect: ReaderRect?,
     val remote: app.bookdock.android.data.server.ReaderIdea? = null,
+    val fromNotesList: Boolean = false,
 ) {
     val own get() = remote?.own != false
     val summary get() = remote?.takeIf { it.likes + it.comments > 0 }?.let { "${it.likes} 赞 · ${it.comments} 评论" }

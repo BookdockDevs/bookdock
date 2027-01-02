@@ -60,6 +60,7 @@ const DROPPED_EVENTS = new Set([
   'external-link',
   'reopen-for-appearance',
   'sync-restored',
+  'image-context-menu',
 ])
 
 const PASSTHROUGH_EVENTS = new Set([
@@ -76,6 +77,7 @@ const PASSTHROUGH_EVENTS = new Set([
   'auto-reading-state',
   'inline-media-failed',
   'open-publication-media',
+  'open-image',
   'speech-interrupted',
   'cancel-publication-search',
   'search',

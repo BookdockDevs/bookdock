@@ -1712,7 +1712,7 @@ private struct ReaderFontSettingsView: View {
         let progress = downloadProgress[option.id] ?? 0
         let customFontName = FontPreviewRegistry.customFontName(for: option)
 
-        return Button {
+        let button = Button {
             selectFont(option)
         } label: {
             HStack(spacing: 6) {
@@ -1772,7 +1772,57 @@ private struct ReaderFontSettingsView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .contextMenu { fontMenu(option) }
+
+        return ReaderContextMenuCard(
+            items: fontMenuItems(option),
+            cornerRadius: 10,
+            content: button
+                .accessibilityActions { fontMenu(option) }
+                .tint(.primary)
+        )
+    }
+
+    private func fontMenuItems(_ option: ReaderFontOption) -> [ReaderContextMenuItem] {
+        var items: [ReaderContextMenuItem] = [
+            ReaderContextMenuItem(
+                title: bookDockText("编辑"),
+                systemImage: "pencil",
+                isDisabled: savingFontPreferences.contains(fontPreferenceKey(option.id))
+            ) {
+                proposedName = option.displayName(orderScope, revision)
+                availability = option.isInstance ? "instance" : "user"
+                renaming = option
+            }
+        ]
+        if snapshot.fontFamily == option.id && snapshot.unavailableFontIDs.contains(option.id) {
+            items.append(ReaderContextMenuItem(title: bookDockText("重试"), systemImage: "arrow.clockwise") {
+                onRetryFont()
+            })
+        }
+        if let builtin = option.builtin, builtin.isDownloaded {
+            items.append(ReaderContextMenuItem(title: bookDockText("移除下载"), systemImage: "trash", isDestructive: true) {
+                runAction {
+                    try builtin.removeDownload()
+                    if snapshot.fontFamily == option.id { onUpdateFields(["fontFamily": "sans-serif"]) }
+                }
+            })
+        }
+        if option.isDevice && canManageServerResources && canUploadServerResources {
+            items.append(ReaderContextMenuItem(title: bookDockText("上传到服务器"), systemImage: "icloud.and.arrow.up") {
+                runAction { try await onUploadDeviceFont(option.id) }
+            })
+        }
+        if option.isServer {
+            items.append(ReaderContextMenuItem(title: bookDockText("导出"), systemImage: "square.and.arrow.up") {
+                exportFonts([option])
+            })
+        }
+        if option.isDevice || option.canDelete {
+            items.append(ReaderContextMenuItem(title: bookDockText("删除"), systemImage: "trash", isDestructive: true) {
+                pendingDelete = option
+            })
+        }
+        return items
     }
 
     @ViewBuilder private func fontMenu(_ option: ReaderFontOption) -> some View {
@@ -1825,9 +1875,12 @@ private struct ReaderFontSettingsView: View {
     private func primaryFontRow(_ option: ReaderFontOption) -> some View {
         let hidden = option.hidden(orderScope, revision)
         let saving = savingFontPreferences.contains(fontPreferenceKey(option.id))
+        let customFontName = FontPreviewRegistry.customFontName(for: option)
         return HStack {
             Text(option.displayName(orderScope, revision))
+                .font(customFontName.map { .custom($0, size: 16) } ?? .body)
                 .foregroundStyle(.primary)
+                .lineLimit(1)
             if option.isInstance { Text(bookDockText("实例共享")).font(.caption).foregroundStyle(.secondary) }
             Spacer()
             if saving { ProgressView().controlSize(.small) }
@@ -2363,13 +2416,23 @@ enum ReaderThemeGalleryLayout {
 }
 
 // Attach the interaction to the card so UIKit lifts its view instead of the List cell.
-private struct ReaderThemeGalleryCard<Content: View>: UIViewControllerRepresentable {
-    let menu: ReaderThemeMenu
+private struct ReaderContextMenuItem {
+    let title: String
+    let systemImage: String
+    var isDestructive = false
+    var isDisabled = false
+    let action: () -> Void
+}
+
+/// Hosts a card inside a `List` row with a per-card `UIContextMenuInteraction` so long-pressing
+/// lifts only the card instead of the enclosing `UICollectionViewCell`.
+private struct ReaderContextMenuCard<Content: View>: UIViewControllerRepresentable {
+    let items: [ReaderContextMenuItem]
     let cornerRadius: CGFloat
     let content: Content
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(menu: menu, cornerRadius: cornerRadius)
+        Coordinator(items: items, cornerRadius: cornerRadius)
     }
 
     func makeUIViewController(context: Context) -> UIHostingController<Content> {
@@ -2382,7 +2445,7 @@ private struct ReaderThemeGalleryCard<Content: View>: UIViewControllerRepresenta
 
     func updateUIViewController(_ controller: UIHostingController<Content>, context: Context) {
         controller.rootView = content
-        context.coordinator.menu = menu
+        context.coordinator.items = items
     }
 
     func sizeThatFits(
@@ -2396,11 +2459,11 @@ private struct ReaderThemeGalleryCard<Content: View>: UIViewControllerRepresenta
     }
 
     final class Coordinator: NSObject, UIContextMenuInteractionDelegate {
-        var menu: ReaderThemeMenu
+        var items: [ReaderContextMenuItem]
         let cornerRadius: CGFloat
 
-        init(menu: ReaderThemeMenu, cornerRadius: CGFloat) {
-            self.menu = menu
+        init(items: [ReaderContextMenuItem], cornerRadius: CGFloat) {
+            self.items = items
             self.cornerRadius = cornerRadius
         }
 
@@ -2412,17 +2475,18 @@ private struct ReaderThemeGalleryCard<Content: View>: UIViewControllerRepresenta
             _ interaction: UIContextMenuInteraction,
             configurationForMenuAtLocation location: CGPoint
         ) -> UIContextMenuConfiguration? {
-            let menu = menu
-            let operations = menu.operations
-            guard !operations.isEmpty else { return nil }
+            let items = items
+            guard !items.isEmpty else { return nil }
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-                UIMenu(children: operations.map { operation in
-                    let label = operation.label
+                UIMenu(children: items.map { item in
+                    var attributes: UIMenuElement.Attributes = []
+                    if item.isDestructive { attributes.insert(.destructive) }
+                    if item.isDisabled { attributes.insert(.disabled) }
                     return UIAction(
-                        title: label.title,
-                        image: UIImage(systemName: label.icon),
-                        attributes: operation == .delete ? .destructive : []
-                    ) { _ in menu.action(operation) }
+                        title: item.title,
+                        image: UIImage(systemName: item.systemImage),
+                        attributes: attributes
+                    ) { _ in item.action() }
                 })
             }
         }
@@ -2450,6 +2514,27 @@ private struct ReaderThemeGalleryCard<Content: View>: UIViewControllerRepresenta
             parameters.visiblePath = UIBezierPath(roundedRect: view.bounds, cornerRadius: cornerRadius)
             return UITargetedPreview(view: view, parameters: parameters)
         }
+    }
+}
+
+private struct ReaderThemeGalleryCard<Content: View>: View {
+    let menu: ReaderThemeMenu
+    let cornerRadius: CGFloat
+    let content: Content
+
+    var body: some View {
+        ReaderContextMenuCard(
+            items: menu.operations.map { operation in
+                let label = operation.label
+                return ReaderContextMenuItem(
+                    title: label.title,
+                    systemImage: label.icon,
+                    isDestructive: operation == .delete
+                ) { menu.action(operation) }
+            },
+            cornerRadius: cornerRadius,
+            content: content
+        )
     }
 }
 

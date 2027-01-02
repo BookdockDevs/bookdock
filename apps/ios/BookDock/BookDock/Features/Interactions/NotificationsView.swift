@@ -154,13 +154,15 @@ struct NotificationsView: View {
                 target: dest.domain == "idea"
                     ? .idea(id: dest.targetID, revisionID: nil)
                     : .review(id: dest.targetID),
+                model: model,
                 server: model.server,
+                showBookSourceRow: true,
                 focusCommentID: dest.focusCommentID,
                 initialTab: dest.initialTab
             )
         }
         .navigationDestination(item: $selectedAuthor) { author in
-            AnyView(ProfileView(server: model.server, userID: author.id, initialAuthor: author))
+            AnyView(ProfileView(model: model, server: model.server, userID: author.id, initialAuthor: author))
         }
         .alert(bookDockText("无法打开"), isPresented: $unavailableAlert) {
             Button(bookDockText("好"), role: .cancel) {}

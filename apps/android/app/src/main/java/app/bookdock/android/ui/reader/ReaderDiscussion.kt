@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.bookdock.android.R
 import app.bookdock.android.data.server.*
+import app.bookdock.android.model.InteractionAuthor
 import app.bookdock.android.model.ReaderMark
 import app.bookdock.android.model.ReaderVisibility
 import app.bookdock.android.model.ReadingContent
@@ -78,18 +80,41 @@ internal fun ShareIcon(onClick: () -> Unit) {
 }
 
 @Composable
-internal fun IdeaAuthor(store: IdeaImages, idea: ReaderIdea) {
-    IdeaAvatarRow(store, idea.author, idea.avatar, avatarSize = 28)
+internal fun IdeaAuthor(
+    store: IdeaImages,
+    idea: ReaderIdea,
+    onOpenAuthor: ((InteractionAuthor) -> Unit)? = null,
+) {
+    val clickable = onOpenAuthor != null && !idea.authorId.isNullOrBlank()
+    IdeaAvatarRow(
+        store = store,
+        name = idea.author,
+        avatarKey = idea.avatar,
+        avatarSize = 28,
+        onClick = if (clickable) {
+            { onOpenAuthor?.invoke(InteractionAuthor(idea.authorId!!, idea.author, idea.avatar)) }
+        } else null,
+    )
 }
 
 @Composable
-private fun IdeaAvatarRow(store: IdeaImages, name: String, avatarKey: String?, avatarSize: Int = 24) {
+private fun IdeaAvatarRow(
+    store: IdeaImages,
+    name: String,
+    avatarKey: String?,
+    avatarSize: Int = 24,
+    onClick: (() -> Unit)? = null,
+) {
     val colors = BookdockTheme.colors
     var avatar by remember(avatarKey) { mutableStateOf<ByteArray?>(null) }
     LaunchedEffect(avatarKey) {
         if (!avatarKey.isNullOrBlank()) avatar = runCatching { store.server()?.fetchAvatarBytes(avatarKey, null) }.getOrNull()
     }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+        modifier = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Box(
             modifier = Modifier
                 .size(avatarSize.dp)
@@ -109,6 +134,8 @@ private fun IdeaAvatarRow(store: IdeaImages, name: String, avatarKey: String?, a
 internal fun ReaderIdeaDetailSheet(
     item: ReaderIdeaPopoverItem, imageStore: IdeaImages, content: ReadingContent.Server?, offline: Boolean,
     onEdit: (ReaderMark) -> Unit, onShare: (ReaderMark) -> Unit, onDelete: (ReaderMark) -> Unit,
+    onJumpToSource: (() -> Unit)? = null,
+    onOpenAuthor: ((InteractionAuthor) -> Unit)? = null,
     onRefresh: () -> Unit, onUnavailable: () -> Unit, onDismiss: () -> Unit,
 ) {
     val colors = BookdockTheme.colors
@@ -301,7 +328,7 @@ internal fun ReaderIdeaDetailSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        IdeaAuthor(imageStore, subject)
+                                        IdeaAuthor(imageStore, subject, onOpenAuthor = onOpenAuthor)
                                         if (subject.own) {
                                             Text(
                                                 text = stringResource(R.string.idea_me_badge),
@@ -318,14 +345,6 @@ internal fun ReaderIdeaDetailSheet(
                                             Icon(Icons.Outlined.Lock, stringResource(R.string.idea_visibility_private), Modifier.size(13.dp), tint = colors.inkSecondary)
                                         }
                                     }
-                                } else if (content == null && !mark.chapter.isNullOrBlank()) {
-                                    Text(mark.chapter, color = colors.inkSecondary, fontSize = 12.sp)
-                                }
-                                if (mark.text.isNotBlank()) {
-                                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Box(Modifier.width(2.dp).fillMaxHeight().clip(CircleShape).background(colors.inkTertiary.copy(alpha = 0.55f)))
-                                        Text(mark.text, color = colors.inkSecondary, fontSize = 14.sp, lineHeight = 21.sp)
-                                    }
                                 }
                                 if (!mark.note.isNullOrBlank()) {
                                     SelectionContainer {
@@ -333,6 +352,69 @@ internal fun ReaderIdeaDetailSheet(
                                     }
                                 }
                                 IdeaStrip(imageStore, mark.images, 68)
+                                if (mark.text.isNotBlank()) {
+                                    val cleanChapter = mark.chapter?.trim()?.takeIf { it.isNotEmpty() }
+                                    val jumpLabel = stringResource(R.string.notes_jump_to_text)
+                                    val shortSourceLabel = stringResource(R.string.discussion_jump_source)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(BookdockShapeTokens.control)
+                                            .background(colors.ink.copy(alpha = 0.04f))
+                                            .then(
+                                                if (onJumpToSource != null) {
+                                                    Modifier.clickable(
+                                                        role = Role.Button,
+                                                        onClickLabel = jumpLabel,
+                                                        onClick = onJumpToSource,
+                                                    )
+                                                } else Modifier,
+                                            )
+                                            .padding(horizontal = 13.dp, vertical = 11.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(mark.text.trim(), color = colors.inkSecondary, fontSize = 13.5.sp, lineHeight = 20.sp)
+                                        if (cleanChapter != null || onJumpToSource != null) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                if (cleanChapter != null) {
+                                                    Text(
+                                                        text = cleanChapter,
+                                                        color = colors.inkTertiary,
+                                                        fontSize = 11.5.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                } else {
+                                                    Spacer(Modifier.weight(1f))
+                                                }
+                                                if (onJumpToSource != null) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = shortSourceLabel,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = colors.inkSecondary,
+                                                        )
+                                                        Icon(
+                                                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                                            contentDescription = null,
+                                                            tint = colors.inkTertiary,
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -423,8 +505,16 @@ internal fun ReaderIdeaDetailSheet(
                                 BookdockGroupedCard {
                                     discussion.likers.forEachIndexed { index, liker ->
                                         if (index > 0) BookdockInsetDivider(startIndent = 48.dp)
-                                        Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                            IdeaAvatarRow(imageStore, liker.name, liker.avatarKey, avatarSize = 26)
+                                        Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                            IdeaAvatarRow(
+                                                store = imageStore,
+                                                name = liker.name,
+                                                avatarKey = liker.avatarKey,
+                                                avatarSize = 26,
+                                                onClick = if (onOpenAuthor != null && liker.id.isNotBlank()) {
+                                                    { onOpenAuthor(InteractionAuthor(liker.id, liker.name, liker.avatarKey)) }
+                                                } else null,
+                                            )
                                         }
                                     }
                                 }
@@ -465,7 +555,15 @@ internal fun ReaderIdeaDetailSheet(
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        IdeaAvatarRow(imageStore, authorName, authorAvatar, avatarSize = 22)
+                                        IdeaAvatarRow(
+                                            store = imageStore,
+                                            name = authorName,
+                                            avatarKey = authorAvatar,
+                                            avatarSize = 22,
+                                            onClick = if (onOpenAuthor != null && authorId.isNotBlank()) {
+                                                { onOpenAuthor(InteractionAuthor(authorId, authorName, authorAvatar)) }
+                                            } else null,
+                                        )
                                         if (isHostAuthor) {
                                             Text(
                                                 text = stringResource(R.string.idea_author_badge),

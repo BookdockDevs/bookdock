@@ -5,9 +5,7 @@ import app.bookdock.android.ui.components.SkeletonLayout
 import app.bookdock.android.ui.loadFailureMessage
 import android.content.ClipData
 import android.content.ClipboardManager
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,18 +22,21 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
@@ -57,6 +58,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -75,12 +77,19 @@ import app.bookdock.android.R
 import app.bookdock.android.data.server.IdeaAction
 import app.bookdock.android.data.server.IdeaDiscussion
 import app.bookdock.android.data.server.IdeaLiker
+import app.bookdock.android.model.CoverDisplayMode
+import app.bookdock.android.model.CoverLoad
+import app.bookdock.android.model.CoverPeek
+import app.bookdock.android.model.CoverTier
 import app.bookdock.android.model.InstanceReview
 import app.bookdock.android.model.InteractionAuthor
+import app.bookdock.android.model.LibraryBookItem
 import app.bookdock.android.model.ReaderMark
 import app.bookdock.android.model.ReaderVisibility
 import app.bookdock.android.model.ReviewBodyFormat
 import app.bookdock.android.model.ReviewDiscussion
+import app.bookdock.android.model.ServerBook
+import app.bookdock.android.ui.library.BookCoverView
 import app.bookdock.android.ui.components.BookdockDialog
 import app.bookdock.android.ui.components.BookdockDialogAction
 import app.bookdock.android.ui.components.BookdockGroupedCard
@@ -88,7 +97,6 @@ import app.bookdock.android.ui.components.BookdockMenuDivider
 import app.bookdock.android.ui.components.BookdockMenuItem
 import app.bookdock.android.ui.components.BookdockPillButton
 import app.bookdock.android.ui.components.BookdockPopupMenu
-import app.bookdock.android.ui.components.BookdockSegmentedControl
 import app.bookdock.android.ui.components.BookdockShapeTokens
 import app.bookdock.android.ui.reader.IdeaImages
 import app.bookdock.android.ui.reader.IdeaStrip
@@ -100,8 +108,25 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 sealed interface DiscussionTarget : java.io.Serializable {
-    data class Review(val id: String) : DiscussionTarget
-    data class Idea(val id: String, val revisionId: String? = null) : DiscussionTarget
+    data class Review(
+        val id: String,
+        val bookVersionId: String? = null,
+        val workTitle: String? = null,
+        val sharedLibraryId: String? = null,
+        val sharedLibraryBookId: String? = null,
+        val showBookSource: Boolean = false,
+    ) : DiscussionTarget
+
+    data class Idea(
+        val id: String,
+        val revisionId: String? = null,
+        val bookVersionId: String? = null,
+        val workTitle: String? = null,
+        val sharedLibraryId: String? = null,
+        val sharedLibraryBookId: String? = null,
+        val showBookSource: Boolean = false,
+    ) : DiscussionTarget
+
     data class LocalIdea(val markId: String) : DiscussionTarget
 }
 
@@ -118,6 +143,13 @@ internal fun DiscussionDetailScreen(
     initialLikesTab: Boolean = false,
     focusCommentId: String? = null,
     reloadKey: Int = 0,
+    canJumpToSource: Boolean? = null,
+    resolveBookItem: ((String) -> LibraryBookItem?)? = null,
+    peekCover: CoverPeek? = null,
+    loadCover: CoverLoad? = null,
+    accountScopeKey: String? = null,
+    onJumpToSource: ((bookVersionId: String?, cfi: String, revisionId: String?, workTitle: String?) -> Unit)? = null,
+    onOpenBookDetail: ((bookVersionId: String, workTitle: String?, sharedLibraryId: String?, sharedLibraryBookId: String?) -> Unit)? = null,
     loadReviewDiscussion: suspend (String) -> Result<ReviewDiscussion>,
     loadIdeaDiscussion: suspend (String, String?) -> Result<IdeaDiscussion>,
     performReviewAction: suspend (String, IdeaAction) -> Result<Unit>,
@@ -168,6 +200,8 @@ internal fun DiscussionDetailScreen(
 
     val copiedMsg = stringResource(R.string.copied_to_clipboard)
     val loadFailedFallback = stringResource(R.string.review_load_failed)
+    val jumpUnavailableMsg = stringResource(R.string.notes_jump_unavailable)
+    val viewBookFallback = stringResource(R.string.discussion_view_book)
 
     fun handleReadError(error: Throwable) {
         if (error is app.bookdock.android.data.server.ServerException && (error.deniesAccess || error.isPermissionOrMissing)) {
@@ -227,12 +261,82 @@ internal fun DiscussionDetailScreen(
         is DiscussionTarget.LocalIdea -> 0
     }
 
-    LaunchedEffect(focusCommentId, comments, selectedTab) {
+    val bookSourceCardData = remember(target, reviewData, ideaData, resolveBookItem, onOpenBookDetail, viewBookFallback) {
+        if (onOpenBookDetail == null) return@remember null
+        when (target) {
+            is DiscussionTarget.Review -> {
+                val rev = reviewData?.review ?: return@remember null
+                if (!target.showBookSource) return@remember null
+                val resolvedVersionId = rev.provenance?.bookVersionId?.takeIf { it.isNotBlank() }
+                    ?: target.bookVersionId?.takeIf { it.isNotBlank() }
+                    ?: return@remember null
+                val provenanceAvailable = rev.provenance?.available ?: true
+                if (!provenanceAvailable && target.bookVersionId == null) return@remember null
+                val matched = resolveBookItem?.invoke(resolvedVersionId)
+                val concreteTitle = target.workTitle?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: matched?.title?.trim()?.takeIf { it.isNotEmpty() }
+                BookSourceCardData(
+                    bookVersionId = resolvedVersionId,
+                    title = concreteTitle ?: viewBookFallback,
+                    hasConcreteTitle = concreteTitle != null,
+                    author = matched?.displayAuthor?.trim()?.takeIf { it.isNotEmpty() },
+                    sharedLibraryId = rev.source?.libraryId ?: target.sharedLibraryId,
+                    sharedLibraryBookId = rev.source?.libraryBookId ?: target.sharedLibraryBookId,
+                    bookItem = matched ?: LibraryBookItem.Server(
+                        ServerBook(
+                            id = resolvedVersionId,
+                            title = concreteTitle.orEmpty(),
+                            format = "epub",
+                            sharedLibraryId = rev.source?.libraryId ?: target.sharedLibraryId,
+                            libraryBookId = rev.source?.libraryBookId ?: target.sharedLibraryBookId,
+                        ),
+                    ),
+                )
+            }
+            is DiscussionTarget.Idea -> {
+                val idea = ideaData?.idea ?: return@remember null
+                if (!target.showBookSource) return@remember null
+                val resolvedVersionId = idea.mark.bookId?.takeIf { it.isNotBlank() }
+                    ?: target.bookVersionId?.takeIf { it.isNotBlank() }
+                    ?: return@remember null
+                val matched = resolveBookItem?.invoke(resolvedVersionId)
+                val concreteTitle = target.workTitle?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: matched?.title?.trim()?.takeIf { it.isNotEmpty() }
+                BookSourceCardData(
+                    bookVersionId = resolvedVersionId,
+                    title = concreteTitle ?: viewBookFallback,
+                    hasConcreteTitle = concreteTitle != null,
+                    author = matched?.displayAuthor?.trim()?.takeIf { it.isNotEmpty() },
+                    sharedLibraryId = target.sharedLibraryId,
+                    sharedLibraryBookId = target.sharedLibraryBookId,
+                    bookItem = matched ?: LibraryBookItem.Server(
+                        ServerBook(
+                            id = resolvedVersionId,
+                            title = concreteTitle.orEmpty(),
+                            format = "epub",
+                            sharedLibraryId = target.sharedLibraryId,
+                            libraryBookId = target.sharedLibraryBookId,
+                        ),
+                    ),
+                )
+            }
+            is DiscussionTarget.LocalIdea -> null
+        }
+    }
+
+    val hostAuthorId = when (target) {
+        is DiscussionTarget.Review -> reviewData?.review?.author?.id
+        is DiscussionTarget.Idea -> ideaData?.idea?.authorId
+        is DiscussionTarget.LocalIdea -> null
+    }
+    val editorialBg = if (colors.isDark) colors.canvas else colors.surface
+    val insetCardBg = if (colors.isDark) colors.surface else colors.groupedCanvas
+
+    LaunchedEffect(focusCommentId, comments, selectedTab, bookSourceCardData) {
         val targetId = focusCommentId ?: return@LaunchedEffect
         if (selectedTab != 0 || comments.isEmpty()) return@LaunchedEffect
         val idx = comments.indexOfFirst { it.optString("id") == targetId }
         if (idx >= 0) {
-            // Item 0 = subject card, item 1 = segmented tabs, comments start at index 2.
             listState.animateScrollToItem(idx + 2)
         }
     }
@@ -246,7 +350,7 @@ internal fun DiscussionDetailScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.groupedCanvas)
+            .background(editorialBg)
             .padding(top = app.bookdock.android.ui.stableStatusTopPadding())
             .windowInsetsPadding(WindowInsets.navigationBars)
             .imePadding(),
@@ -284,14 +388,21 @@ internal fun DiscussionDetailScreen(
                 modifier = Modifier.weight(1f),
             )
             val rev = reviewData?.review
+            val currentIdea = ideaData?.idea
+            val isOwnIdea = (target is DiscussionTarget.LocalIdea && localIdea != null) ||
+                (target is DiscussionTarget.Idea && currentIdea?.own == true)
+            val canDeleteIdea = (target is DiscussionTarget.LocalIdea && localIdea != null) ||
+                (target is DiscussionTarget.Idea && currentIdea != null && (currentIdea.own || currentIdea.canDelete))
             val ideaMarkForMenu: ReaderMark? = when (target) {
-                is DiscussionTarget.Idea -> ideaData?.idea?.takeIf { it.own }?.mark
+                is DiscussionTarget.Idea -> currentIdea?.mark
                 is DiscussionTarget.LocalIdea -> localIdea
                 is DiscussionTarget.Review -> null
             }
             val showReviewMenu = target is DiscussionTarget.Review && rev != null && (rev.own || rev.canDelete)
-            val showIdeaMenu = ideaMarkForMenu != null &&
-                (onEditIdea != null || onShareIdea != null || onDeleteIdea != null)
+            val showEditIdea = isOwnIdea && ideaMarkForMenu != null && onEditIdea != null
+            val showShareIdea = isOwnIdea && ideaMarkForMenu != null && onShareIdea != null
+            val showDeleteIdea = canDeleteIdea && ideaMarkForMenu != null && onDeleteIdea != null
+            val showIdeaMenu = showEditIdea || showShareIdea || showDeleteIdea
             if (showReviewMenu || showIdeaMenu) {
                 Box {
                     Box(
@@ -333,26 +444,26 @@ internal fun DiscussionDetailScreen(
                                 )
                             }
                         } else if (ideaMarkForMenu != null) {
-                            if (onEditIdea != null) {
+                            if (showEditIdea) {
                                 BookdockMenuItem(
                                     text = stringResource(R.string.notes_edit_note),
                                     onClick = {
                                         menuExpanded = false
-                                        onEditIdea(ideaMarkForMenu)
+                                        onEditIdea?.invoke(ideaMarkForMenu)
                                     },
                                 )
                             }
-                            if (onShareIdea != null) {
+                            if (showShareIdea) {
                                 BookdockMenuItem(
                                     text = stringResource(R.string.action_share),
                                     onClick = {
                                         menuExpanded = false
-                                        onShareIdea(ideaMarkForMenu)
+                                        onShareIdea?.invoke(ideaMarkForMenu)
                                     },
                                 )
                             }
-                            if (onDeleteIdea != null) {
-                                if (onEditIdea != null || onShareIdea != null) BookdockMenuDivider()
+                            if (showDeleteIdea) {
+                                if (showEditIdea || showShareIdea) BookdockMenuDivider()
                                 BookdockMenuItem(
                                     text = stringResource(R.string.action_delete),
                                     destructive = true,
@@ -396,95 +507,142 @@ internal fun DiscussionDetailScreen(
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 20.dp),
                 ) {
                     item(key = "subject") {
-                        BookdockGroupedCard(shape = BookdockShapeTokens.card) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                when (target) {
-                                    is DiscussionTarget.Review -> reviewData?.review?.let { rev ->
-                                        ReviewSubjectContent(
-                                            review = rev,
-                                            loadAvatarBytes = loadAvatarBytes,
-                                            loadContentImage = loadContentImage,
-                                            onOpenAuthor = onOpenAuthor,
-                                        )
-                                    }
-                                    is DiscussionTarget.Idea -> ideaData?.idea?.let { idea ->
-                                        IdeaSubjectContent(
-                                            idea = idea,
-                                            loadAvatarBytes = loadAvatarBytes,
-                                            loadContentImage = loadContentImage,
-                                            onOpenAuthor = onOpenAuthor,
-                                        )
-                                    }
-                                    is DiscussionTarget.LocalIdea -> localIdea?.let { mark ->
-                                        LocalIdeaSubjectContent(mark, localImages)
-                                    }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .padding(top = 14.dp, bottom = 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            when (target) {
+                                is DiscussionTarget.Review -> reviewData?.review?.let { rev ->
+                                    ReviewSubjectContent(
+                                        review = rev,
+                                        loadAvatarBytes = loadAvatarBytes,
+                                        loadContentImage = loadContentImage,
+                                        onOpenAuthor = onOpenAuthor,
+                                    )
                                 }
-                                if (canComment) {
-                                    HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(20.dp),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .clickable(enabled = !busy) {
-                                                    busy = true
-                                                    scope.launch {
-                                                        val res = runAction(IdeaAction.Like(null, !liked))
-                                                        busy = false
-                                                        if (res.isSuccess) reload()
-                                                        else res.exceptionOrNull()?.message?.let(onShowToast)
-                                                    }
-                                                }
-                                                .padding(vertical = 4.dp, horizontal = 2.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                                contentDescription = null,
-                                                tint = if (liked) Color(0xFFFF3B30) else colors.inkSecondary,
-                                                modifier = Modifier.size(17.dp),
-                                            )
-                                            Text("$likeCount", fontSize = 13.sp, color = colors.inkSecondary)
-                                        }
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.ChatBubbleOutline,
-                                                contentDescription = null,
-                                                tint = colors.inkSecondary,
-                                                modifier = Modifier.size(17.dp),
-                                            )
-                                            Text("${comments.size}", fontSize = 13.sp, color = colors.inkSecondary)
-                                        }
-                                    }
+                                is DiscussionTarget.Idea -> ideaData?.idea?.let { idea ->
+                                    val effectiveBookVersionId = idea.mark.bookId?.takeIf { it.isNotBlank() }
+                                        ?: target.bookVersionId?.takeIf { it.isNotBlank() }
+                                    val jumpCfi = idea.mark.navigableCfi
+                                    val jumpAvailable = canJumpToSource
+                                        ?: (idea.located && effectiveBookVersionId != null && jumpCfi != null)
+                                    IdeaSubjectContent(
+                                        idea = idea,
+                                        insetCardBg = insetCardBg,
+                                        loadAvatarBytes = loadAvatarBytes,
+                                        loadContentImage = loadContentImage,
+                                        onOpenAuthor = onOpenAuthor,
+                                        supportsJump = onJumpToSource != null,
+                                        jumpAvailable = jumpAvailable && jumpCfi != null,
+                                        onJumpClick = {
+                                            if (jumpAvailable && jumpCfi != null) {
+                                                onJumpToSource?.invoke(effectiveBookVersionId, jumpCfi, idea.mark.revisionId, target.workTitle)
+                                            } else {
+                                                onShowToast(jumpUnavailableMsg)
+                                            }
+                                        },
+                                    )
                                 }
+                                is DiscussionTarget.LocalIdea -> localIdea?.let { mark ->
+                                    val jumpCfi = mark.navigableCfi
+                                    val jumpAvailable = (canJumpToSource ?: (mark.locationAvailable != false)) && jumpCfi != null
+                                    LocalIdeaSubjectContent(
+                                        mark = mark,
+                                        store = localImages,
+                                        insetCardBg = insetCardBg,
+                                        supportsJump = onJumpToSource != null,
+                                        jumpAvailable = jumpAvailable,
+                                        onJumpClick = {
+                                            if (jumpAvailable && jumpCfi != null) {
+                                                onJumpToSource?.invoke(null, jumpCfi, mark.revisionId, null)
+                                            } else {
+                                                onShowToast(jumpUnavailableMsg)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            bookSourceCardData?.let { source ->
+                                BookSourceCard(
+                                    data = source,
+                                    cardBg = insetCardBg,
+                                    accountScopeKey = accountScopeKey,
+                                    peekCover = peekCover,
+                                    loadCover = loadCover,
+                                    onClick = {
+                                        onOpenBookDetail?.invoke(
+                                            source.bookVersionId,
+                                            if (source.hasConcreteTitle) source.title else null,
+                                            source.sharedLibraryId,
+                                            source.sharedLibraryBookId,
+                                        )
+                                    },
+                                )
                             }
                         }
                     }
 
                     if (canComment) {
                         item(key = "tabs") {
-                            BookdockSegmentedControl(
-                                options = listOf(
-                                    stringResource(R.string.idea_comments_count_fmt, comments.size),
-                                    stringResource(R.string.idea_likes_count_fmt, likers.size),
-                                ),
-                                selectedIndex = selectedTab,
-                                onSelect = { selectedTab = it },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                HorizontalDivider(color = colors.hairline, thickness = 0.5.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp)
+                                        .padding(top = 14.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                ) {
+                                    DiscussionTabItem(
+                                        label = stringResource(R.string.idea_comments_count_fmt, comments.size),
+                                        selected = selectedTab == 0,
+                                        onClick = { selectedTab = 0 },
+                                    )
+                                    DiscussionTabItem(
+                                        label = stringResource(R.string.idea_likes_count_fmt, likers.size),
+                                        selected = selectedTab == 1,
+                                        onClick = { selectedTab = 1 },
+                                    )
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (liked) Color(0xFFFF3B30).copy(alpha = 0.10f) else insetCardBg)
+                                            .clickable(enabled = !busy, role = Role.Button) {
+                                                busy = true
+                                                scope.launch {
+                                                    val res = runAction(IdeaAction.Like(null, !liked))
+                                                    busy = false
+                                                    if (res.isSuccess) reload()
+                                                    else res.exceptionOrNull()?.message?.let(onShowToast)
+                                                }
+                                            }
+                                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (liked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                            contentDescription = stringResource(R.string.action_like),
+                                            tint = if (liked) Color(0xFFFF3B30) else colors.inkSecondary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = if (likeCount > 0) "$likeCount" else stringResource(R.string.action_like),
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (liked) Color(0xFFFF3B30) else colors.inkSecondary,
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         if (selectedTab == 0) {
@@ -495,13 +653,14 @@ internal fun DiscussionDetailScreen(
                                         fontSize = 14.sp,
                                         color = colors.inkTertiary,
                                         textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
                                     )
                                 }
                             } else {
-                                items(comments, key = { it.optString("id") }) { comment ->
+                                itemsIndexed(comments, key = { _, it -> it.optString("id") }) { index, comment ->
                                     val commentId = comment.optString("id")
                                     val isFocused = commentId == focusCommentId
+                                    val isReply = !comment.isNull("parentId")
                                     val authorObj = comment.optJSONObject("author")
                                     val author = authorObj?.let(InteractionAuthor::fromJson)
                                     val body = comment.optString("body").takeUnless { comment.isNull("body") }
@@ -510,172 +669,209 @@ internal fun DiscussionDetailScreen(
                                     val cLiked = comment.optBoolean("liked", false)
                                     val cLikes = comment.optInt("likeCount", 0)
                                     val access = commentAccess(comment)
+                                    val isHostAuthor = hostAuthorId != null && author?.id == hostAuthorId
 
-                                    BookdockGroupedCard(
-                                        shape = BookdockShapeTokens.card,
-                                        modifier = Modifier.then(
-                                            if (isFocused) {
-                                                Modifier.border(
-                                                    BorderStroke(1.5.dp, Color(0xFF0A84FF).copy(alpha = 0.55f)),
-                                                    BookdockShapeTokens.card,
-                                                )
-                                            } else {
-                                                Modifier
-                                            },
-                                        ),
-                                    ) {
-                                        Column(
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        if (index > 0) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(
+                                                    start = if (isReply) 86.dp else 58.dp,
+                                                    end = 20.dp,
+                                                ),
+                                                thickness = 0.5.dp,
+                                                color = colors.hairline,
+                                            )
+                                        }
+                                        Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .then(
-                                                    if (isFocused) Modifier.background(Color(0xFF0A84FF).copy(alpha = 0.08f))
+                                                    if (isFocused) Modifier.background(colors.ink.copy(alpha = 0.05f))
                                                     else Modifier,
                                                 )
-                                                .padding(14.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                .padding(
+                                                    start = if (isReply) 52.dp else 20.dp,
+                                                    end = 20.dp,
+                                                    top = 12.dp,
+                                                    bottom = 12.dp,
+                                                ),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.Top,
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            if (author != null) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .padding(top = 1.dp)
+                                                        .clickable { onOpenAuthor(author) },
+                                                ) {
+                                                    UserAvatarCircle(
+                                                        name = author.name,
+                                                        avatarKey = author.avatarKey,
+                                                        size = if (isReply) 24.dp else 28.dp,
+                                                        loadAvatarBytes = loadAvatarBytes,
+                                                    )
+                                                }
+                                            }
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(5.dp),
                                             ) {
-                                                if (author != null) {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .clickable { onOpenAuthor(author) },
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    ) {
-                                                        UserAvatarCircle(
-                                                            name = author.name,
-                                                            avatarKey = author.avatarKey,
-                                                            size = 26.dp,
-                                                            loadAvatarBytes = loadAvatarBytes,
-                                                        )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    if (author != null) {
                                                         Text(
                                                             text = author.name,
-                                                            fontSize = 13.5.sp,
+                                                            fontSize = 13.sp,
                                                             fontWeight = FontWeight.SemiBold,
+                                                            color = colors.ink,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.clickable { onOpenAuthor(author) },
+                                                        )
+                                                    }
+                                                    if (isHostAuthor) {
+                                                        Text(
+                                                            text = stringResource(R.string.idea_author_badge),
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = colors.inkSecondary,
+                                                            modifier = Modifier
+                                                                .clip(CircleShape)
+                                                                .background(insetCardBg)
+                                                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.weight(1f))
+                                                    if (deletedAt == null && !body.isNullOrBlank()) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .combinedClickable(
+                                                                    enabled = !busy,
+                                                                    onLongClickLabel = stringResource(R.string.comment_likes_title),
+                                                                    onLongClick = if (target is DiscussionTarget.Review && cLikes > 0 && loadCommentLikers != null) {
+                                                                        { commentLikersSheetId = commentId }
+                                                                    } else null,
+                                                                    onClick = {
+                                                                        busy = true
+                                                                        scope.launch {
+                                                                            val res = runAction(IdeaAction.Like(commentId, !cLiked))
+                                                                            busy = false
+                                                                            if (res.isSuccess) reload()
+                                                                            else res.exceptionOrNull()?.message?.let(onShowToast)
+                                                                        }
+                                                                    },
+                                                                )
+                                                                .padding(vertical = 2.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (cLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                                                                contentDescription = null,
+                                                                tint = if (cLiked) Color(0xFFFF3B30) else colors.inkTertiary,
+                                                                modifier = Modifier.size(13.5.dp),
+                                                            )
+                                                            if (cLikes > 0) {
+                                                                Text(
+                                                                    text = "$cLikes",
+                                                                    fontSize = 11.sp,
+                                                                    color = if (cLiked) Color(0xFFFF3B30) else colors.inkSecondary,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                if (deletedAt != null || body.isNullOrBlank()) {
+                                                    Text(
+                                                        text = stringResource(R.string.idea_comment_deleted),
+                                                        fontSize = 14.sp,
+                                                        color = colors.inkTertiary,
+                                                    )
+                                                } else {
+                                                    if (!replyToName.isNullOrBlank()) {
+                                                        Text(
+                                                            text = stringResource(R.string.idea_reply_to_fmt, replyToName),
+                                                            fontSize = 12.sp,
+                                                            color = colors.inkSecondary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                    SelectionContainer {
+                                                        Text(
+                                                            text = body,
+                                                            fontSize = 14.5.sp,
+                                                            lineHeight = 21.sp,
                                                             color = colors.ink,
                                                         )
                                                     }
                                                 }
-                                                if (!replyToName.isNullOrBlank()) {
-                                                    Text(
-                                                        text = "→ $replyToName",
-                                                        fontSize = 12.sp,
-                                                        color = colors.inkSecondary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.weight(1f))
-                                                val createdAt = comment.optLong("createdAt", 0L)
-                                                if (createdAt > 0L) {
-                                                    val edited = comment.optLong("editedAt", 0L) > 0L
-                                                    val rel = formatRelativeIdeaTime(createdAt, discussion = true)
-                                                    val editedLabel = stringResource(R.string.idea_edited_label)
-                                                    Text(
-                                                        text = if (edited) "$rel · $editedLabel" else rel,
-                                                        fontSize = 11.5.sp,
-                                                        color = colors.inkTertiary,
-                                                    )
-                                                }
-                                            }
 
-                                            if (deletedAt != null || body.isNullOrBlank()) {
-                                                Text(
-                                                    text = stringResource(R.string.idea_comment_deleted),
-                                                    fontSize = 13.5.sp,
-                                                    color = colors.inkTertiary,
-                                                )
-                                            } else {
-                                                SelectionContainer {
-                                                    Text(
-                                                        text = body,
-                                                        fontSize = 14.sp,
-                                                        lineHeight = 20.sp,
-                                                        color = colors.ink,
-                                                    )
-                                                }
                                                 Row(
+                                                    modifier = Modifier.padding(top = 1.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                                 ) {
-                                                    Row(
-                                                        modifier = Modifier.combinedClickable(
-                                                            enabled = !busy,
-                                                            onLongClickLabel = stringResource(R.string.comment_likes_title),
-                                                            onLongClick = if (target is DiscussionTarget.Review && cLikes > 0 && loadCommentLikers != null) {
-                                                                { commentLikersSheetId = commentId }
-                                                            } else null,
-                                                            onClick = {
-                                                                busy = true
-                                                                scope.launch {
-                                                                    val res = runAction(IdeaAction.Like(commentId, !cLiked))
-                                                                    busy = false
-                                                                    if (res.isSuccess) reload()
-                                                                    else res.exceptionOrNull()?.message?.let(onShowToast)
-                                                                }
-                                                            },
-                                                        ),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = if (cLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                                                            contentDescription = null,
-                                                            tint = if (cLiked) Color(0xFFFF3B30) else colors.inkTertiary,
-                                                            modifier = Modifier.size(14.dp),
+                                                    val createdAt = comment.optLong("createdAt", 0L)
+                                                    if (createdAt > 0L) {
+                                                        val edited = comment.optLong("editedAt", 0L) > 0L
+                                                        val rel = formatRelativeIdeaTime(createdAt, discussion = true)
+                                                        val editedLabel = stringResource(R.string.idea_edited_label)
+                                                        Text(
+                                                            text = if (edited) "$rel · $editedLabel" else rel,
+                                                            fontSize = 11.5.sp,
+                                                            color = colors.inkTertiary,
                                                         )
-                                                        if (cLikes > 0) Text(
-                                                            text = "$cLikes",
-                                                            fontSize = 11.sp,
+                                                    }
+                                                    if (deletedAt == null && !body.isNullOrBlank()) {
+                                                        Text(
+                                                            text = stringResource(R.string.action_reply),
+                                                            fontSize = 11.5.sp,
+                                                            fontWeight = FontWeight.Medium,
                                                             color = colors.inkSecondary,
-                                                        )
-                                                    }
-                                                    Text(
-                                                        text = stringResource(R.string.action_reply),
-                                                        fontSize = 12.sp,
-                                                        color = colors.inkSecondary,
-                                                        modifier = Modifier.clickable {
-                                                            editingComment = null
-                                                            replyTarget = commentId to (author?.name ?: "")
-                                                        },
-                                                    )
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.ContentCopy,
-                                                        contentDescription = stringResource(R.string.action_copy),
-                                                        tint = colors.inkTertiary,
-                                                        modifier = Modifier
-                                                            .size(15.dp)
-                                                            .clickable {
-                                                                val cm = context.getSystemService(ClipboardManager::class.java)
-                                                                cm?.setPrimaryClip(ClipData.newPlainText("comment", body))
-                                                                onShowToast(copiedMsg)
+                                                            modifier = Modifier.clickable {
+                                                                editingComment = null
+                                                                replyTarget = commentId to (author?.name ?: "")
                                                             },
-                                                    )
-                                                    Spacer(modifier = Modifier.weight(1f))
-                                                    if (access.edit) {
+                                                        )
+                                                        Spacer(modifier = Modifier.weight(1f))
                                                         Icon(
-                                                            imageVector = Icons.Outlined.Edit,
-                                                            contentDescription = stringResource(R.string.resource_edit),
+                                                            imageVector = Icons.Outlined.ContentCopy,
+                                                            contentDescription = stringResource(R.string.action_copy),
                                                             tint = colors.inkTertiary,
-                                                            modifier = Modifier.size(15.dp).clickable {
-                                                                replyTarget = null
-                                                                editingComment = comment
-                                                                input = body
-                                                            },
+                                                            modifier = Modifier
+                                                                .size(14.dp)
+                                                                .clickable {
+                                                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                                                    cm?.setPrimaryClip(ClipData.newPlainText("comment", body))
+                                                                    onShowToast(copiedMsg)
+                                                                },
                                                         )
-                                                    }
-                                                    if (access.delete) {
-                                                        Icon(
-                                                            imageVector = Icons.Outlined.Delete,
-                                                            contentDescription = stringResource(R.string.action_delete),
-                                                            tint = colors.destructive,
-                                                            modifier = Modifier.size(15.dp).clickable {
-                                                                deletingComment = commentId
-                                                            },
-                                                        )
+                                                        if (access.edit) {
+                                                            Icon(
+                                                                imageVector = Icons.Outlined.Edit,
+                                                                contentDescription = stringResource(R.string.resource_edit),
+                                                                tint = colors.inkTertiary,
+                                                                modifier = Modifier.size(14.dp).clickable {
+                                                                    replyTarget = null
+                                                                    editingComment = comment
+                                                                    input = body
+                                                                },
+                                                            )
+                                                        }
+                                                        if (access.delete) {
+                                                            Icon(
+                                                                imageVector = Icons.Outlined.Delete,
+                                                                contentDescription = stringResource(R.string.action_delete),
+                                                                tint = colors.destructive,
+                                                                modifier = Modifier.size(14.dp).clickable {
+                                                                    deletingComment = commentId
+                                                                },
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -691,35 +887,46 @@ internal fun DiscussionDetailScreen(
                                         fontSize = 14.sp,
                                         color = colors.inkTertiary,
                                         textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
                                     )
                                 }
                             } else {
-                                item(key = "likers-card") {
-                                    BookdockGroupedCard(shape = BookdockShapeTokens.card) {
-                                        likers.forEachIndexed { idx, liker ->
-                                            if (idx > 0) HorizontalDivider(modifier = Modifier.padding(start = 54.dp), thickness = 0.5.dp, color = colors.hairline)
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable { onOpenAuthor(liker) }
-                                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            ) {
-                                                UserAvatarCircle(
-                                                    name = liker.name,
-                                                    avatarKey = liker.avatarKey,
-                                                    size = 32.dp,
-                                                    loadAvatarBytes = loadAvatarBytes,
-                                                )
-                                                Text(
-                                                    text = liker.name,
-                                                    fontSize = 14.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = colors.ink,
-                                                )
-                                            }
+                                itemsIndexed(likers, key = { _, it -> it.id }) { idx, liker ->
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        if (idx > 0) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(start = 64.dp, end = 20.dp),
+                                                thickness = 0.5.dp,
+                                                color = colors.hairline,
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { onOpenAuthor(liker) }
+                                                .padding(horizontal = 20.dp, vertical = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            UserAvatarCircle(
+                                                name = liker.name,
+                                                avatarKey = liker.avatarKey,
+                                                size = 32.dp,
+                                                loadAvatarBytes = loadAvatarBytes,
+                                            )
+                                            Text(
+                                                text = liker.name,
+                                                fontSize = 14.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = colors.ink,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                                contentDescription = null,
+                                                tint = colors.inkTertiary,
+                                                modifier = Modifier.size(16.dp),
+                                            )
                                         }
                                     }
                                 }
@@ -863,7 +1070,7 @@ internal fun DiscussionDetailScreen(
 
     if (confirmingDeleteSubject) {
         val ideaToDelete: ReaderMark? = when (target) {
-            is DiscussionTarget.Idea -> ideaData?.idea?.takeIf { it.own }?.mark
+            is DiscussionTarget.Idea -> ideaData?.idea?.takeIf { it.own || it.canDelete }?.mark
             is DiscussionTarget.LocalIdea -> localIdea
             is DiscussionTarget.Review -> null
         }
@@ -1060,61 +1267,97 @@ private fun ReviewSubjectContent(
 }
 
 @Composable
+private fun DiscussionTabItem(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    Column(
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = label,
+            fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) colors.ink else colors.inkSecondary,
+        )
+        Box(
+            modifier = Modifier
+                .width(18.dp)
+                .height(2.5.dp)
+                .clip(CircleShape)
+                .background(if (selected) colors.ink else Color.Transparent),
+        )
+    }
+}
+
+@Composable
 private fun IdeaSubjectContent(
     idea: app.bookdock.android.data.server.ReaderIdea,
+    insetCardBg: Color,
     loadAvatarBytes: suspend (String) -> ByteArray?,
     loadContentImage: suspend (String) -> ByteArray?,
     onOpenAuthor: (InteractionAuthor) -> Unit,
+    supportsJump: Boolean = false,
+    jumpAvailable: Boolean = false,
+    onJumpClick: (() -> Unit)? = null,
 ) {
     val colors = BookdockTheme.colors
     val author = InteractionAuthor(id = idea.authorId.orEmpty(), name = idea.author, avatarKey = idea.avatar)
     Row(
         modifier = Modifier.clickable(enabled = !idea.authorId.isNullOrBlank()) { onOpenAuthor(author) },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
         UserAvatarCircle(
             name = idea.author,
             avatarKey = idea.avatar,
-            size = 36.dp,
+            size = 38.dp,
             loadAvatarBytes = loadAvatarBytes,
         )
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(idea.author, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = colors.ink)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(idea.author, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = colors.ink)
+                if (idea.own) {
+                    Text(
+                        text = stringResource(R.string.idea_me_badge),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.inkSecondary,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(insetCardBg)
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                    )
+                }
+                if (idea.mark.visibility == ReaderVisibility.PRIVATE) {
+                    Icon(Icons.Outlined.Lock, null, tint = colors.inkSecondary, modifier = Modifier.size(12.dp))
+                }
+            }
             idea.mark.createdAt?.let {
                 val rel = formatRelativeIdeaTime(it, discussion = true)
                 val edited = idea.mark.updatedAt != null && idea.mark.updatedAt != it
                 val editedLabel = stringResource(R.string.idea_edited_label)
                 Text(
                     text = if (edited) "$rel · $editedLabel" else rel,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     color = colors.inkTertiary,
                 )
             }
-        }
-    }
-    if (idea.mark.text.isNotBlank()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(BookdockShapeTokens.control)
-                .background(colors.ink.copy(alpha = 0.04f))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        ) {
-            Text(
-                text = idea.mark.text,
-                fontSize = 13.5.sp,
-                lineHeight = 20.sp,
-                color = colors.inkSecondary,
-            )
         }
     }
     if (!idea.mark.note.isNullOrBlank()) {
         SelectionContainer {
             Text(
                 text = idea.mark.note.orEmpty(),
-                fontSize = 15.sp,
-                lineHeight = 23.sp,
+                fontSize = 16.sp,
+                lineHeight = 25.sp,
                 color = colors.ink,
             )
         }
@@ -1135,12 +1378,26 @@ private fun IdeaSubjectContent(
             )
         }
     }
+    if (idea.mark.text.isNotBlank()) {
+        IdeaQuoteCard(
+            quote = idea.mark.text.trim(),
+            chapter = idea.mark.chapter,
+            cardBg = insetCardBg,
+            supportsJump = supportsJump,
+            jumpAvailable = jumpAvailable,
+            onJumpClick = onJumpClick,
+        )
+    }
 }
 
 @Composable
 private fun LocalIdeaSubjectContent(
     mark: ReaderMark,
     store: IdeaImages?,
+    insetCardBg: Color,
+    supportsJump: Boolean = false,
+    jumpAvailable: Boolean = false,
+    onJumpClick: (() -> Unit)? = null,
 ) {
     val colors = BookdockTheme.colors
     mark.createdAt?.let {
@@ -1149,35 +1406,221 @@ private fun LocalIdeaSubjectContent(
         val editedLabel = stringResource(R.string.idea_edited_label)
         Text(
             text = if (edited) "$rel · $editedLabel" else rel,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
             color = colors.inkTertiary,
         )
-    }
-    if (mark.text.isNotBlank()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(BookdockShapeTokens.control)
-                .background(colors.ink.copy(alpha = 0.04f))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-        ) {
-            Text(
-                text = mark.text,
-                fontSize = 13.5.sp,
-                lineHeight = 20.sp,
-                color = colors.inkSecondary,
-            )
-        }
     }
     if (!mark.note.isNullOrBlank()) {
         SelectionContainer {
             Text(
                 text = mark.note.orEmpty(),
-                fontSize = 15.sp,
-                lineHeight = 23.sp,
+                fontSize = 16.sp,
+                lineHeight = 25.sp,
                 color = colors.ink,
             )
         }
     }
     if (store != null) IdeaStrip(store, mark.images, size = 96)
+    if (mark.text.isNotBlank()) {
+        IdeaQuoteCard(
+            quote = mark.text.trim(),
+            chapter = mark.chapter,
+            cardBg = insetCardBg,
+            supportsJump = supportsJump,
+            jumpAvailable = jumpAvailable,
+            onJumpClick = onJumpClick,
+        )
+    }
+}
+
+@Composable
+private fun IdeaQuoteCard(
+    quote: String,
+    chapter: String?,
+    cardBg: Color,
+    supportsJump: Boolean,
+    jumpAvailable: Boolean,
+    onJumpClick: (() -> Unit)?,
+) {
+    val colors = BookdockTheme.colors
+    val cleanChapter = chapter?.trim()?.takeIf { it.isNotEmpty() }
+    val jumpDesc = stringResource(R.string.notes_jump_to_text)
+    val shortSourceLabel = stringResource(R.string.discussion_jump_source)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (supportsJump && !jumpAvailable) 0.68f else 1f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(cardBg)
+            .then(
+                if (supportsJump && onJumpClick != null) {
+                    Modifier.clickable(
+                        role = Role.Button,
+                        onClickLabel = jumpDesc,
+                        onClick = onJumpClick,
+                    )
+                } else Modifier,
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = quote,
+            fontSize = 14.sp,
+            lineHeight = 21.sp,
+            color = colors.inkSecondary,
+        )
+        if (cleanChapter != null || supportsJump) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (cleanChapter != null) {
+                    Text(
+                        text = cleanChapter,
+                        fontSize = 12.sp,
+                        color = colors.inkTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+                if (supportsJump) {
+                    if (jumpAvailable) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = shortSourceLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.inkSecondary,
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.inkTertiary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = stringResource(R.string.discussion_location_unavailable),
+                            fontSize = 12.sp,
+                            color = colors.inkTertiary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class BookSourceCardData(
+    val bookVersionId: String,
+    val title: String,
+    val hasConcreteTitle: Boolean,
+    val author: String?,
+    val sharedLibraryId: String?,
+    val sharedLibraryBookId: String?,
+    val bookItem: LibraryBookItem,
+)
+
+@Composable
+private fun BookSourceCard(
+    data: BookSourceCardData,
+    cardBg: Color,
+    accountScopeKey: String?,
+    peekCover: CoverPeek?,
+    loadCover: CoverLoad?,
+    onClick: () -> Unit,
+) {
+    val colors = BookdockTheme.colors
+    val coverIdentity = data.bookItem.coverIdentity(accountScopeKey)
+    var coverBytes by remember(coverIdentity) {
+        mutableStateOf(
+            if (data.hasConcreteTitle && peekCover != null) peekCover(data.bookItem, CoverTier.SMALL) else null,
+        )
+    }
+    LaunchedEffect(coverIdentity, data.hasConcreteTitle) {
+        if (data.hasConcreteTitle && coverBytes == null && loadCover != null) {
+            coverBytes = runCatching { loadCover(data.bookItem, CoverTier.SMALL) }.getOrNull()
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(cardBg)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (data.hasConcreteTitle) {
+            BookCoverView(
+                title = data.title,
+                author = data.author,
+                format = data.bookItem.format,
+                paletteSeed = data.bookItem.paletteSeed,
+                customPaletteId = data.bookItem.customPaletteId,
+                coverBytes = coverBytes,
+                displayMode = CoverDisplayMode.CROP_2X3,
+                compact = true,
+                tier = CoverTier.SMALL,
+                coverIdentity = coverIdentity,
+                modifier = Modifier
+                    .width(28.dp)
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(4.dp)),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(colors.surfaceMuted),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Book,
+                    contentDescription = null,
+                    tint = colors.inkSecondary,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = data.title,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!data.author.isNullOrBlank()) {
+                Text(
+                    text = data.author,
+                    fontSize = 12.sp,
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            contentDescription = null,
+            tint = colors.inkTertiary,
+            modifier = Modifier.size(16.dp),
+        )
+    }
 }

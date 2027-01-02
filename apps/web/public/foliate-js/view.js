@@ -520,6 +520,22 @@ export class View extends HTMLElement {
                 duokanContainer.querySelector('.duokan-image-subtitle')?.textContent?.trim(),
             ].filter(Boolean).join(' — ')
             : ''
+        const rect = image.getBoundingClientRect?.()
+        const doc = image.ownerDocument
+        const scale = doc?.scale ?? 1
+        const frameRect = doc?.defaultView?.frameElement?.getBoundingClientRect?.()
+        let rectX = rect ? rect.left * scale : 0
+        let rectY = rect ? rect.top * scale : 0
+        if (doc?.position) {
+            const docWidth = doc.documentElement.getBoundingClientRect().width * scale
+            if (doc.position === 'right' && docWidth * 2.2 < window.innerWidth)
+                rectX += window.innerWidth * 0.5
+        } else if (frameRect) {
+            rectX += frameRect.left
+            rectY += frameRect.top
+        }
+        const renderedWidth = rect ? Math.round(rect.width * scale) : 0
+        const renderedHeight = rect ? Math.round(rect.height * scale) : 0
         return {
             sectionIndex: index,
             cfi,
@@ -528,6 +544,11 @@ export class View extends HTMLElement {
                 ?? (duokanCaption || image.closest('figure')?.querySelector('figcaption')?.textContent?.trim() || ''),
             title: image.getAttribute('title') || duokanCaption,
             kind: svgImage ? 'svg-image' : 'image',
+            width: renderedWidth,
+            height: renderedHeight,
+            rect: renderedWidth > 0 && renderedHeight > 0
+                ? { x: Math.round(rectX), y: Math.round(rectY), width: renderedWidth, height: renderedHeight }
+                : null,
         }
     }
     #handleContextMenu(doc, index) {

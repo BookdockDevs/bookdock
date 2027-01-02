@@ -4,6 +4,9 @@
 
 ### English
 
+- Tap an illustration in a reflowable book to zoom in, copy, save or share it. The same viewer is available for images in ideas and reviews.
+- Open the book from a discussion or tap a quoted passage to return to the original text when available. You can also edit, share and delete your own ideas from discussion details.
+- The font editor now previews each available typeface. Long-press a font card to see actions for that font.
 - Tap the selected Library or Archive tab to scroll back to the top. If you're already at the top, tap it to refresh.
 - Manual timers now survive leaving the reader and reopening the app. Choose a 1, 5, 10 or 30 minute grace period in More Settings. Return in time to resume without counting time away, or let the record save automatically. Dismissing the save sheet keeps the timer paused until you resume. Active Live Activities still count background time.
 
@@ -33,6 +36,9 @@
 
 ### 中文
 
+- 轻点流式排版书籍中的插图，即可放大、复制、保存或分享。想法和书评中的图片也支持这些操作。
+- 在讨论详情中可查看书籍，轻点能定位的引文即可跳回原文。也可以直接编辑、分享或删除自己的想法。
+- 字体编辑列表支持预览可用字体的字形，长按字体卡片即可查看该字体的操作菜单。
 - 再次轻点当前选中的「书库」或「档案」标签可回到顶部。已在顶部时，轻点即可刷新。
 - 手动计时支持退出阅读器和重启后恢复。在「排版 → 更多设置」可选 1、5、10 或 30 分钟宽限期。期限内返回继续累计，离开期间不计时，超时自动保存。下滑关闭保存面板后保留暂停状态，可从计时胶囊继续。实时活动运行时仍支持后台计时。
 

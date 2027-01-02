@@ -550,12 +550,16 @@ fun RootScreen(
                                 onBatchDeleteMarks = { marks, done -> viewModel.deleteArchiveBookMarks(target, marks, done) },
                                 onSaveEditedMark = { mark -> viewModel.editArchiveBookMark(mark, target) },
                                 onDeleteReview = { review -> viewModel.deleteArchiveBookReview(review.id, target) },
-                                onOpenBookAtCfi = { cfi -> libraryBook?.let { viewModel.openBookAtCfi(it, cfi) } },
+                                onOpenBookAtCfi = { cfi ->
+                                    libraryBook?.let { viewModel.openBookAtCfi(it, cfi, state.archiveBookNotesRevisionId.ifBlank { null }) }
+                                },
                                 onOpenIdeaDetail = { mark ->
                                     val dest = if (!target.isDevice && state.connectedAccount != null) {
                                         DiscussionTarget.Idea(
                                             id = mark.id,
                                             revisionId = state.archiveBookNotesRevisionId.ifBlank { null },
+                                            bookVersionId = target.bookId,
+                                            workTitle = target.title,
                                         )
                                     } else {
                                         DiscussionTarget.LocalIdea(markId = mark.id)
@@ -563,6 +567,9 @@ fun RootScreen(
                                     openDiscussion(dest)
                                     navController.currentBackStackEntry?.savedStateHandle?.set("archiveTarget", target)
                                 },
+                                onOpenReviewDetail = if (!target.isDevice && state.connectedAccount != null) {
+                                    { review -> openDiscussion(DiscussionTarget.Review(review.id)) }
+                                } else null,
                                 onShowToast = viewModel::showToast,
                                 onOpenExport = { showBookExport = true },
                                 onOpenLink = if (canLink) ({ showLocator = true }) else null,
@@ -846,6 +853,8 @@ fun RootScreen(
                             var editingIdeaMark by remember(target.first) {
                                 mutableStateOf<app.bookdock.android.model.ReaderMark?>(null)
                             }
+                            var ideaMutationBusy by remember(target.first) { mutableStateOf(false) }
+                            val discussionScope = androidx.compose.runtime.rememberCoroutineScope()
                             val ideaCtx = entry.savedStateHandle.get<app.bookdock.android.model.BookArchiveTarget>("archiveTarget")
                             val localId = (target.first as? DiscussionTarget.LocalIdea)?.markId
                             val activeLocalIdea = localId?.let { id -> state.archiveBookMarks.find { it.id == id } }
@@ -863,6 +872,18 @@ fun RootScreen(
                                 }
                             }
                             val discussionContext = androidx.compose.ui.platform.LocalContext.current
+                            val archiveLibraryBook = ideaCtx?.let { ctx ->
+                                state.resolveBookByStableId(ctx.stableId)
+                                    ?: state.resolveBookByStableId(ctx.bookId)
+                            }
+                            val explicitCanJump: Boolean? = when {
+                                target.first is DiscussionTarget.LocalIdea -> {
+                                    archiveLibraryBook != null &&
+                                        activeLocalIdea?.navigation(state.archiveBookNotesRevisionId) != null
+                                }
+                                ideaCtx != null && archiveLibraryBook == null -> false
+                                else -> null
+                            }
                             app.bookdock.android.ui.interactions.DiscussionDetailScreen(
                                 target = target.first,
                                 localIdea = activeLocalIdea,
@@ -872,6 +893,52 @@ fun RootScreen(
                                 focusCommentId = target.second,
                                 initialLikesTab = target.third,
                                 reloadKey = discussionReloadSeq,
+                                canJumpToSource = explicitCanJump,
+                                resolveBookItem = { bookVersionId ->
+                                    state.resolveBookByStableId("server:$bookVersionId")
+                                },
+                                peekCover = viewModel::peekCoverBytes,
+                                loadCover = viewModel::loadCoverBytes,
+                                accountScopeKey = state.connectedAccount?.scopeKey,
+                                onJumpToSource = { bookVersionId, cfi, revisionId, workTitle ->
+                                    if (target.first is DiscussionTarget.LocalIdea) {
+                                        archiveLibraryBook?.let { viewModel.openBookAtCfi(it, cfi, revisionId) }
+                                    } else if (ideaCtx != null && archiveLibraryBook != null) {
+                                        viewModel.openBookAtCfi(archiveLibraryBook, cfi, revisionId)
+                                    } else if (!bookVersionId.isNullOrBlank()) {
+                                        val ideaTarget = target.first as? DiscussionTarget.Idea
+                                        val resolvedBook = state.resolveBookByStableId("server:$bookVersionId")
+                                            ?: LibraryBookItem.Server(
+                                                ServerBook(
+                                                    id = bookVersionId,
+                                                    title = workTitle.orEmpty(),
+                                                    format = "epub",
+                                                    sharedLibraryId = ideaTarget?.sharedLibraryId,
+                                                    libraryBookId = ideaTarget?.sharedLibraryBookId,
+                                                ),
+                                            )
+                                        viewModel.openBookAtCfi(resolvedBook, cfi, revisionId)
+                                    }
+                                },
+                                onOpenBookDetail = { bookVersionId, workTitle, sharedLibraryId, sharedLibraryBookId ->
+                                    val resolvedBook = state.resolveBookByStableId("server:$bookVersionId")
+                                        ?: (if (!sharedLibraryId.isNullOrBlank() && !sharedLibraryBookId.isNullOrBlank()) {
+                                            state.serverBooks.firstOrNull {
+                                                it.sharedLibraryId == sharedLibraryId && it.libraryBookId == sharedLibraryBookId
+                                            }?.let { LibraryBookItem.Server(it) }
+                                        } else null)
+                                        ?: LibraryBookItem.Server(
+                                            ServerBook(
+                                                id = bookVersionId,
+                                                title = workTitle.orEmpty(),
+                                                format = "epub",
+                                                sharedLibraryId = sharedLibraryId,
+                                                libraryBookId = sharedLibraryBookId,
+                                            ),
+                                        )
+                                    viewModel.openBookDetail(resolvedBook)
+                                    navController.navigate(ROUTE_BOOK_DETAIL) { launchSingleTop = true }
+                                },
                                 loadReviewDiscussion = viewModel::loadReviewDiscussion,
                                 loadIdeaDiscussion = viewModel::loadIdeaDiscussion,
                                 performReviewAction = viewModel::performReviewAction,
@@ -889,8 +956,13 @@ fun RootScreen(
                                         existing = rev,
                                     )
                                 },
-                                onEditIdea = if (ideaCtx != null) ({ mark -> editingIdeaMark = mark }) else null,
-                                onShareIdea = if (ideaCtx != null) ({ mark ->
+                                onEditIdea = if (ideaCtx != null || target.first is DiscussionTarget.Idea) ({ mark -> editingIdeaMark = mark }) else null,
+                                onShareIdea = if (ideaCtx != null || target.first is DiscussionTarget.Idea) ({ mark ->
+                                    val ideaTarget = target.first as? DiscussionTarget.Idea
+                                    val shareTitle = ideaCtx?.title
+                                        ?: ideaTarget?.workTitle?.takeIf { it.isNotBlank() }
+                                        ?: mark.bookId?.let { state.resolveBookByStableId("server:$it")?.title }
+                                        ?: ""
                                     val body = listOfNotNull(
                                         mark.note?.takeIf { it.isNotBlank() },
                                         mark.text.takeIf { it.isNotBlank() },
@@ -898,14 +970,27 @@ fun RootScreen(
                                     val shareText = if (mark.chapter.isNullOrBlank()) body else "${mark.chapter}\n\n$body"
                                     val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(android.content.Intent.EXTRA_SUBJECT, ideaCtx.title)
+                                        if (shareTitle.isNotBlank()) putExtra(android.content.Intent.EXTRA_SUBJECT, shareTitle)
                                         putExtra(android.content.Intent.EXTRA_TEXT, shareText)
                                     }
                                     discussionContext.startActivity(android.content.Intent.createChooser(send, null))
                                 }) else null,
-                                onDeleteIdea = if (ideaCtx != null) ({ mark ->
-                                    viewModel.deleteArchiveBookMarks(ideaCtx, listOf(mark)) {
-                                        if (navController.currentBackStackEntry == entry) navController.popBackStack()
+                                onDeleteIdea = if (ideaCtx != null || target.first is DiscussionTarget.Idea) ({ mark ->
+                                    if (ideaCtx != null) {
+                                        viewModel.deleteArchiveBookMarks(ideaCtx, listOf(mark)) {
+                                            if (navController.currentBackStackEntry == entry) navController.popBackStack()
+                                        }
+                                    } else if (!ideaMutationBusy) {
+                                        ideaMutationBusy = true
+                                        discussionScope.launch {
+                                            val result = viewModel.deleteServerIdea(mark.id)
+                                            ideaMutationBusy = false
+                                            if (result.isSuccess) {
+                                                if (navController.currentBackStackEntry == entry) navController.popBackStack()
+                                            } else {
+                                                result.exceptionOrNull()?.message?.let(viewModel::showToast)
+                                            }
+                                        }
                                     }
                                 }) else null,
                                 onBack = { navController.popBackStack() },
@@ -914,7 +999,7 @@ fun RootScreen(
                             editingIdeaMark?.let { mark ->
                                 var textValue by remember(mark.id) { mutableStateOf(mark.note.orEmpty()) }
                                 app.bookdock.android.ui.components.BookdockDialog(
-                                    onDismissRequest = { editingIdeaMark = null },
+                                    onDismissRequest = { if (!ideaMutationBusy) editingIdeaMark = null },
                                     title = stringResource(R.string.archive_edit_note_title),
                                 ) {
                                     app.bookdock.android.ui.components.BookdockDialogTextField(
@@ -927,7 +1012,8 @@ fun RootScreen(
                                     app.bookdock.android.ui.components.BookdockDialogAction(
                                         text = stringResource(R.string.action_save),
                                         emphasized = true,
-                                        enabled = !state.archiveBookNotesBusy && ideaCtx != null,
+                                        enabled = !state.archiveBookNotesBusy && !ideaMutationBusy &&
+                                            (textValue.isNotBlank() || mark.images.isNotEmpty()),
                                         onClick = {
                                             val updated = mark.copy(note = textValue.trim())
                                             if (ideaCtx != null) {
@@ -935,13 +1021,25 @@ fun RootScreen(
                                                     editingIdeaMark = null
                                                     discussionReloadSeq++
                                                 }
+                                            } else {
+                                                ideaMutationBusy = true
+                                                discussionScope.launch {
+                                                    val result = viewModel.editServerIdea(updated)
+                                                    ideaMutationBusy = false
+                                                    if (result.isSuccess) {
+                                                        editingIdeaMark = null
+                                                        discussionReloadSeq++
+                                                    } else {
+                                                        result.exceptionOrNull()?.message?.let(viewModel::showToast)
+                                                    }
+                                                }
                                             }
                                         },
                                     )
                                     app.bookdock.android.ui.components.BookdockMenuDivider()
                                     app.bookdock.android.ui.components.BookdockDialogAction(
                                         text = stringResource(R.string.action_cancel),
-                                        onClick = { editingIdeaMark = null },
+                                        onClick = { if (!ideaMutationBusy) editingIdeaMark = null },
                                     )
                                 }
                             }
@@ -2167,6 +2265,10 @@ fun RootScreen(
                     onReloadReplacements = viewModel::reloadReaderReplacements,
                     onRetryOpen = viewModel::retryOpenReader,
                     onClose = viewModel::closeReader,
+                    onOpenAuthor = { author ->
+                        viewModel.closeReader()
+                        openProfile(author)
+                    },
                     endOfBookHost = app.bookdock.android.ui.reader.ReaderEndOfBookHost(
                         loadContext = { content, offline ->
                             viewModel.loadEndOfBookContext(content, offline)

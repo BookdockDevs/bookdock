@@ -47,7 +47,7 @@ struct ActivityActor: Decodable, Sendable, Hashable {
 
     var hasNavigableProfile: Bool {
         guard let id, !id.isEmpty else { return false }
-        return name != "账号不可用"
+        return name != "账号不可用" && name != "Deleted user"
     }
 }
 

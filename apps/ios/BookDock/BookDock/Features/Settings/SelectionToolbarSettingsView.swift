@@ -74,6 +74,7 @@ struct ReaderToolbarSettingsView: View {
                             }
                         ))
                         .labelsHidden()
+                        .tint(nil as Color?)
                     }
                     .deleteDisabled(true)
                 }
@@ -90,6 +91,7 @@ struct ReaderToolbarSettingsView: View {
                         updateChromePreferences(next)
                     }
                 ))
+                .tint(nil as Color?)
                 .deleteDisabled(true)
             } header: {
                 Text(bookDockText("浮动按钮"))
@@ -116,6 +118,7 @@ struct ReaderToolbarSettingsView: View {
                             }
                         ))
                         .labelsHidden()
+                        .tint(nil as Color?)
                         .disabled(disableToggle)
                     }
                     .deleteDisabled(true)
@@ -258,6 +261,7 @@ struct ReaderMoreSettingsView: View {
                         onAutomaticTimingChanged(enabled)
                     }
                 ))
+                .tint(nil as Color?)
                 Picker(bookDockText("手动计时宽限期"), selection: $manualGrace) {
                     ForEach(ManualReadingDraft.choices, id: \.self) { minutes in
                         Text(bookDockText("\(minutes) 分钟")).tag(minutes)
@@ -280,6 +284,7 @@ struct ReaderMoreSettingsView: View {
                         updateChromePreferences(next)
                     }
                 ))
+                .tint(nil as Color?)
             } footer: {
                 Text(bookDockText("点击左侧也可翻到下一页，仍可滑动返回上一页。"))
             }
@@ -293,6 +298,7 @@ struct ReaderMoreSettingsView: View {
                         updateChromePreferences(next)
                     }
                 ))
+                .tint(nil as Color?)
             } footer: {
                 Text(bookDockText("仅在阅读器内锁定竖屏，退出后恢复系统旋转。"))
             }

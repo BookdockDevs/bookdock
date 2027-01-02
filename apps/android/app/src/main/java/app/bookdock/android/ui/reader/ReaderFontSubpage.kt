@@ -278,17 +278,19 @@ internal fun ReaderFontSubpage(
 
     // Pre-seed bundled tiny preview subsets synchronously on frame 0 via process-wide cache,
     // matching iOS `FontPreviewRegistry.customFontName(for:)` to eliminate default->real font flash.
-    LaunchedEffect(allFonts, revision) {
+    LaunchedEffect(allFonts, revision, isEditing) {
         val store = controller?.store ?: return@LaunchedEffect
         val loadedBatch = mutableMapOf<String, FontFamily?>()
         for (option in allFonts) {
             if (option.id == ReaderFontOption.SYSTEM_FONT_ID) continue
-            val localHidden = if (!option.isServer) {
-                controller.prefs.isFontHidden(orderScope, option.id, isServer = false)
-            } else {
-                false
+            if (!isEditing) {
+                val localHidden = if (!option.isServer) {
+                    controller.prefs.isFontHidden(orderScope, option.id, isServer = false)
+                } else {
+                    false
+                }
+                if (option.isHidden(localHidden)) continue
             }
-            if (option.isHidden(localHidden)) continue
             val cacheKey = "${option.id}:${option.isDownloaded}"
             if (cacheKey in previewFamilies) continue
             val cached = FontPreviewRegistry.peek(option.id, option.isDownloaded)
@@ -575,6 +577,15 @@ internal fun ReaderFontSubpage(
                     val hidden = isHidden(option)
                     val saving = savingPrefs[option.id] == true
                     val label = displayNameOf(option)
+                    val previewFamily = previewFamilies["${option.id}:${option.isDownloaded}"]
+                        ?: FontPreviewRegistry.peek(option.id, option.isDownloaded)
+                        ?: if (option.builtin != null) {
+                            remember(option.id) {
+                                FontPreviewRegistry.getOrLoadBundledPreview(context, option.id)
+                            }
+                        } else {
+                            null
+                        }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -604,6 +615,7 @@ internal fun ReaderFontSubpage(
                             ) {
                                 Text(
                                     text = label,
+                                    fontFamily = previewFamily,
                                     fontSize = 14.5.sp,
                                     color = colors.ink,
                                     maxLines = 1,

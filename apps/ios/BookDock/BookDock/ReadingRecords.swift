@@ -91,12 +91,17 @@ struct ReaderMark: Codable, Identifiable, Equatable {
     var contextText: String? = nil
     var chapterHref: String? = nil
     var importChapterIndex: Int? = nil
+    var bookId: String? = nil
 
     var bookmarkText: BookmarkText { BookmarkText(text: text, contextText: contextText, chapter: chapter) }
 
+    var navigableCFI: String? {
+        [cfiRange, cfiAnchor].compactMap { $0 }.first { $0.hasPrefix("epubcfi(") }
+    }
+
     func navigation(in revision: String) -> String? {
         guard locationAvailable != false, revisionId == nil || revisionId == revision else { return nil }
-        return [cfiRange, cfiAnchor].compactMap { $0 }.first { $0.hasPrefix("epubcfi(") }
+        return navigableCFI
     }
 }
 

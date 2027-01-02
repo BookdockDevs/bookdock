@@ -335,9 +335,9 @@ fun NotificationsScreen(
                                                     }
                                                     val resolved = resolvedTarget.notification ?: entry
                                                     val dest = if (resolved.domain == "idea") {
-                                                        DiscussionTarget.Idea(resolved.targetId)
+                                                        DiscussionTarget.Idea(resolved.targetId, showBookSource = true)
                                                     } else {
-                                                        DiscussionTarget.Review(resolved.targetId)
+                                                        DiscussionTarget.Review(resolved.targetId, showBookSource = true)
                                                     }
                                                     val likesTab = resolved.event == "like" && resolved.commentId == null
                                                     onOpenDiscussion(dest, resolved.commentId, likesTab)

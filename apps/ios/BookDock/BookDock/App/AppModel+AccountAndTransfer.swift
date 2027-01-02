@@ -274,6 +274,52 @@ extension AppModel {
         openBook(item, archiveMark: nil)
     }
 
+    func resolveServerBookItem(
+        bookVersionID: String,
+        workTitle: String? = nil,
+        sharedLibraryID: String? = nil,
+        sharedLibraryBookID: String? = nil
+    ) -> LibraryBookItem {
+        if let existing = serverBooks.first(where: { $0.id == bookVersionID })
+            ?? serverRecentBooks.first(where: { $0.id == bookVersionID })
+            ?? downloadedBooks.first(where: { $0.id == bookVersionID }) {
+            let downloaded = downloadedBooks.contains { $0.id == existing.id }
+            return .server(applyingCatalogProgress(to: existing), downloaded: downloaded)
+        }
+        if let sharedLibraryID, let sharedLibraryBookID,
+           let existing = visibleBooks.first(where: {
+               $0.serverBook?.sharedLibraryId == sharedLibraryID && $0.serverBook?.sharedLibraryBookId == sharedLibraryBookID
+           }) {
+            return existing
+        }
+        let stub = ServerBook(
+            id: bookVersionID,
+            title: workTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? (workTitle ?? "") : "",
+            format: "epub",
+            revisionId: nil,
+            size: nil,
+            sharedLibraryId: sharedLibraryID,
+            sharedLibraryBookId: sharedLibraryBookID
+        )
+        return .server(stub, downloaded: downloadedBooks.contains { $0.id == bookVersionID })
+    }
+
+    func openServerBook(
+        bookVersionID: String,
+        workTitle: String? = nil,
+        sharedLibraryID: String? = nil,
+        sharedLibraryBookID: String? = nil,
+        mark: ReaderMark
+    ) {
+        let item = resolveServerBookItem(
+            bookVersionID: bookVersionID,
+            workTitle: workTitle,
+            sharedLibraryID: sharedLibraryID,
+            sharedLibraryBookID: sharedLibraryBookID
+        )
+        openBook(item, archiveMark: ArchiveMarkItem(from: mark))
+    }
+
     func openBook(_ item: LibraryBookItem, archiveMark: ArchiveMarkItem?) {
         cancelReaderOpen()
         switch item {

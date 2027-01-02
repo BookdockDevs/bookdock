@@ -189,6 +189,17 @@ data class ReaderIdeaHitEvent(
     val chapter: String?,
 )
 
+class ReaderPublicationImage(
+    val bytes: ByteArray,
+    val mimeType: String,
+    val alt: String,
+    val title: String,
+    val sectionIndex: Int,
+) {
+    val caption: String?
+        get() = alt.trim().takeIf { it.isNotEmpty() } ?: title.trim().takeIf { it.isNotEmpty() }
+}
+
 sealed interface ReaderBridgeEvent {
     data class Ready(
         val chapters: List<ReaderChapter>,
@@ -245,6 +256,8 @@ sealed interface ReaderBridgeEvent {
     data class FootnoteState(val open: Boolean) : ReaderBridgeEvent
     data object InlineMediaFailed : ReaderBridgeEvent
     data class OpenPublicationMedia(val index: Int) : ReaderBridgeEvent
+    data class OpenImage(val image: ReaderPublicationImage) : ReaderBridgeEvent
+    data class ImageContextMenu(val image: ReaderPublicationImage) : ReaderBridgeEvent
     data class SelectionChanged(val selection: ReaderSelectionEvent?) : ReaderBridgeEvent
     data class IdeaHit(val event: ReaderIdeaHitEvent) : ReaderBridgeEvent
     data class BookmarkStateChanged(val state: BookmarkState) : ReaderBridgeEvent
@@ -754,6 +767,34 @@ class PublicationWebView(
                     "open-publication-media" -> {
                         val index = data.optInt("index", -1)
                         if (index >= 0) emit(ReaderBridgeEvent.OpenPublicationMedia(index))
+                    }
+                    "open-image", "image-context-menu" -> {
+                        val base64 = data.optString("dataBase64", "")
+                        if (base64.isNotEmpty()) {
+                            val mimeType = data.optString("mimeType", "image/png").ifBlank { "image/png" }
+                            val alt = data.optString("alt", "")
+                            val title = data.optString("title", "")
+                            val sectionIndex = data.optInt("sectionIndex", 0)
+                            val isMenu = data.optString("type") == "image-context-menu"
+                            CoroutineScope(publicationRequests + Dispatchers.IO).launch {
+                                val bytes = runCatching {
+                                    android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+                                }.getOrNull()
+                                if (bytes != null && bytes.isNotEmpty()) {
+                                    val image = ReaderPublicationImage(
+                                        bytes = bytes,
+                                        mimeType = mimeType,
+                                        alt = alt,
+                                        title = title,
+                                        sectionIndex = sectionIndex,
+                                    )
+                                    emit(
+                                        if (isMenu) ReaderBridgeEvent.ImageContextMenu(image)
+                                        else ReaderBridgeEvent.OpenImage(image),
+                                    )
+                                }
+                            }
+                        }
                     }
                     "selection" -> {
                         val cfi = data.optString("cfi").takeIf { it.isNotBlank() && !data.isNull("cfi") }

@@ -153,7 +153,16 @@ fun ActivityCardView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(role = Role.Button) {
-                                onOpenDiscussion(DiscussionTarget.Idea(p.ideaId, p.revisionId))
+                                onOpenDiscussion(
+                                    DiscussionTarget.Idea(
+                                        id = p.ideaId,
+                                        revisionId = p.revisionId,
+                                        bookVersionId = p.bookVersionId,
+                                        workTitle = p.workTitle.takeIf { it.isNotBlank() },
+                                        sharedLibraryId = item.libraryId,
+                                        showBookSource = true,
+                                    ),
+                                )
                             },
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -205,7 +214,16 @@ fun ActivityCardView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(role = Role.Button) {
-                                onOpenDiscussion(DiscussionTarget.Review(p.reviewId))
+                                onOpenDiscussion(
+                                    DiscussionTarget.Review(
+                                        id = p.reviewId,
+                                        bookVersionId = p.bookVersionId,
+                                        workTitle = p.workTitle.takeIf { it.isNotBlank() },
+                                        sharedLibraryId = item.libraryId,
+                                        sharedLibraryBookId = p.libraryBookId,
+                                        showBookSource = true,
+                                    ),
+                                )
                             },
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {

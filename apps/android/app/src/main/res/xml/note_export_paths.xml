@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="notes" path="note-exports/" />
+    <cache-path name="images" path="image_share/" />
     <cache-path name="fonts" path="font-exports/" />
     <cache-path name="books" path="book-exports/" />
     <cache-path name="themes" path="theme-exports/" />

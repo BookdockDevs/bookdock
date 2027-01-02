@@ -388,7 +388,7 @@
 38. **`view.js` / standalone image click bridge**
     - 对应版本：Upstream foliate-js `iframe-open-media` interaction boundary，适配 Bookdock 的 `click-view` page-turn handling。
     - 需求：正文独立 `img` 与 SVG `image` 点击不能误触翻页；链接、按钮、脚注引用等交互元素必须保留原语义，并向宿主提供 section、CFI、资源地址、alt/title 和图片类型。
-    - 实现：`View.#handleClick` 在通用 click-area 计算前识别独立图片（含点击 SVG 容器时向上/向下定位子 `image`），发出 `open-media` 事件并跳过 `click-view`；SVG `image` 的 href 以标准 xlink 命名空间/属性与 iframe `baseURI` 解析为绝对地址，杜绝 `NS` 命名空间未定义的异常；`FoliateReader` 转成 `imageClicked`，`useReaderRenderer` 提供宿主回调边界。图片位于链接或其他控件内时继续由原有 link/control handler 处理。
+    - 实现：`View.#handleClick` 在通用 click-area 计算前识别独立图片（含点击 SVG 容器时向上/向下定位子 `image`），发出 `open-media` 事件并跳过 `click-view`（同时携带渲染尺寸 `width`/`height` 供移动端判断封面/宽图边缘翻页与小图标过滤）；SVG `image` 的 href 以标准 xlink 命名空间/属性与 iframe `baseURI` 解析为绝对地址，杜绝 `NS` 命名空间未定义的异常；`FoliateReader` 转成 `imageClicked`，`useReaderRenderer` 提供宿主回调边界。图片位于链接或其他控件内时继续由原有 link/control handler 处理。
     - 影响/验证：只改变独立图片点击的事件路由和 SVG 资源地址，不改变普通链接/控件行为；`foliate-view.test.ts` 覆盖 SVG 封面点击事件派发，查看器、缩放、保存和复制由 React 宿主层实现。
 
 39. **`view.js` / inline media interaction and error bridge**

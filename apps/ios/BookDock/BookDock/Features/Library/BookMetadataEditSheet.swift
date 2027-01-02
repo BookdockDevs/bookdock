@@ -285,6 +285,7 @@ struct BookMetadataEditSheet: View {
                             Label(bookDockText("默认版本"), systemImage: "checkmark")
                         } else {
                             Toggle(bookDockText("设为默认版本"), isOn: $makeDefaultVersion)
+                                .tint(nil as Color?)
                         }
                     }
                 }

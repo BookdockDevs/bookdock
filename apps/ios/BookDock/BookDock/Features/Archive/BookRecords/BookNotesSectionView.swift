@@ -72,6 +72,7 @@ struct BookNotesSectionView<ReviewContent: View>: View {
     var bodyLineLimit: Int? = nil
     var revisionID: String? = nil
     var isRemote: Bool = false
+    var model: AppModel? = nil
     var server: BookDockServer? = nil
     var annotationCommands: AnnotationCommands? = nil
     var canJumpMark: (ArchiveMarkItem) -> Bool = { _ in false }
@@ -80,6 +81,7 @@ struct BookNotesSectionView<ReviewContent: View>: View {
     var canDeleteMark: (ArchiveMarkItem) -> Bool = { _ in false }
     var onJumpMark: (ArchiveMarkItem) -> Void = { _ in }
     var onJumpUnavailable: ((ArchiveMarkItem) -> Void)? = nil
+    var onOpenIdeaDetail: ((ArchiveMarkItem) -> Void)? = nil
     var onEditMark: (ArchiveMarkItem) -> Void = { _ in }
     var onShareMark: ((ArchiveMarkItem) -> Void)? = nil
     var onCopyText: ((String) -> Void)? = nil
@@ -337,6 +339,7 @@ struct BookNotesSectionView<ReviewContent: View>: View {
             bodyLineLimit: bodyLineLimit,
             revisionID: revisionID,
             isRemote: isRemote,
+            model: model,
             server: server,
             annotationCommands: annotationCommands,
             selecting: selectingNotes,
@@ -355,6 +358,7 @@ struct BookNotesSectionView<ReviewContent: View>: View {
             },
             onJump: { onJumpMark(mark) },
             onJumpUnavailable: onJumpUnavailable.map { handler in { handler(mark) } },
+            onOpenIdeaDetail: onOpenIdeaDetail.map { handler in { handler(mark) } },
             onEdit: { onEditMark(mark) },
             onShare: onShareMark.map { handler in { handler(mark) } },
             onCopy: onCopyText,
@@ -395,6 +399,7 @@ extension BookNotesSectionView where ReviewContent == EmptyView {
         bodyLineLimit: Int? = nil,
         revisionID: String? = nil,
         isRemote: Bool = false,
+        model: AppModel? = nil,
         server: BookDockServer? = nil,
         annotationCommands: AnnotationCommands? = nil,
         canJumpMark: @escaping (ArchiveMarkItem) -> Bool = { _ in false },
@@ -403,6 +408,7 @@ extension BookNotesSectionView where ReviewContent == EmptyView {
         canDeleteMark: @escaping (ArchiveMarkItem) -> Bool = { _ in false },
         onJumpMark: @escaping (ArchiveMarkItem) -> Void = { _ in },
         onJumpUnavailable: ((ArchiveMarkItem) -> Void)? = nil,
+        onOpenIdeaDetail: ((ArchiveMarkItem) -> Void)? = nil,
         onEditMark: @escaping (ArchiveMarkItem) -> Void = { _ in },
         onShareMark: ((ArchiveMarkItem) -> Void)? = nil,
         onCopyText: ((String) -> Void)? = nil,
@@ -429,6 +435,7 @@ extension BookNotesSectionView where ReviewContent == EmptyView {
             bodyLineLimit: bodyLineLimit,
             revisionID: revisionID,
             isRemote: isRemote,
+            model: model,
             server: server,
             annotationCommands: annotationCommands,
             canJumpMark: canJumpMark,
@@ -437,6 +444,7 @@ extension BookNotesSectionView where ReviewContent == EmptyView {
             canDeleteMark: canDeleteMark,
             onJumpMark: onJumpMark,
             onJumpUnavailable: onJumpUnavailable,
+            onOpenIdeaDetail: onOpenIdeaDetail,
             onEditMark: onEditMark,
             onShareMark: onShareMark,
             onCopyText: onCopyText,

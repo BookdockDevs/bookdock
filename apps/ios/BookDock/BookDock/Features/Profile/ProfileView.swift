@@ -119,8 +119,10 @@ struct ProfileView: View {
                     serverProfileContent
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 14)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(.systemGroupedBackground))
         .navigationTitle(navigationTitleText)
         .navigationBarTitleDisplayMode(.inline)
@@ -769,7 +771,7 @@ struct ProfileView: View {
                 }
             }
 
-            if !hasResolvedActivities && activityLoading && activityError == nil {
+            if !hasResolvedActivities && activityError == nil {
                 DelayedLoadingView(active: true) {
                     VStack(spacing: 10) {
                         ForEach(0..<3, id: \.self) { _ in
@@ -906,6 +908,12 @@ struct ProfileView: View {
     }
 
     private func reloadAll(force: Bool, userInitiated: Bool = false) async {
+        if isOwnProfile && !userInitiated {
+            async let profileTask: Bool = loadProfile(force: force, userInitiated: false)
+            async let activityTask: Void = loadActivities(force: force, userInitiated: false)
+            _ = await (profileTask, activityTask)
+            return
+        }
         let profileFailed = await loadProfile(force: force, userInitiated: userInitiated)
         if let profile = resolvedProfile,
            isOwnProfile || (profile.visibility != "private" && profile.showPublicActivity == true) {

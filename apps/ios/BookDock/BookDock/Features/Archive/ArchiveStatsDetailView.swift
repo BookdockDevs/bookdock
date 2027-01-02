@@ -938,6 +938,7 @@ struct ArchiveStatsDetailView: View {
                                 }
                             }
                         ))
+                        .tint(nil as Color?)
                     }
                     .onMove { model.appPreferences.archiveSummaryCardOrder.move(fromOffsets: $0, toOffset: $1) }
                 }

@@ -5340,7 +5340,11 @@ class AppViewModel(context: Context) {
         }
     }
 
-    fun openBook(item: LibraryBookItem, overrideCfi: String? = null) {
+    fun openBook(item: LibraryBookItem, overrideCfi: String? = null, expectedRevisionId: String? = null) {
+        if (item is LibraryBookItem.Device && expectedRevisionId != null && item.book.contentRevision != expectedRevisionId) {
+            showToast(localizedContext.getString(R.string.notes_jump_unavailable))
+            return
+        }
         val overrideProgress = overrideCfi?.let { c -> ReadingProgress(cfi = c, contentCfi = c) }
         val book = (item as? LibraryBookItem.Server)?.book
         if (book == null || book.id != readerWarmupCandidate?.id ||
@@ -5415,7 +5419,7 @@ class AppViewModel(context: Context) {
                             coverItem = item,
                             content = placeholderContent,
                             source = null,
-                            initialProgress = overrideProgress ?: remoteStore.getLocalSnapshotProgress(account, item.book.id),
+                            initialProgress = if (overrideCfi == null) remoteStore.getLocalSnapshotProgress(account, item.book.id) else null,
                             opening = true,
                         )
                     )
@@ -5431,6 +5435,12 @@ class AppViewModel(context: Context) {
                             return@launch
                         }
                         temporaryReaderFile = temporaryFile
+                        if (expectedRevisionId != null && opened.revisionId != expectedRevisionId) {
+                            releaseTemporaryReaderFile()
+                            _state.update { it.copy(activeReader = null) }
+                            showToast(localizedContext.getString(R.string.notes_jump_unavailable))
+                            return@launch
+                        }
                         val resolvedContent = ReadingContent.Server(
                             account = account,
                             bookId = opened.book.id,
@@ -7879,8 +7889,8 @@ class AppViewModel(context: Context) {
         Result.failure(e)
     }
 
-    fun openBookAtCfi(item: LibraryBookItem, cfi: String) {
-        openBook(item, overrideCfi = cfi)
+    fun openBookAtCfi(item: LibraryBookItem, cfi: String, revisionId: String?) {
+        openBook(item, overrideCfi = cfi, expectedRevisionId = revisionId)
     }
 
     suspend fun addRetroactiveReadingTime(
@@ -9679,6 +9689,22 @@ class AppViewModel(context: Context) {
     suspend fun deleteServerReview(reviewId: String): Result<Unit> = runCatching {
         val server = activeServer ?: throw IllegalStateException("Not connected")
         server.deleteReview(reviewId)
+    }
+
+    suspend fun editServerIdea(mark: app.bookdock.android.model.ReaderMark): Result<app.bookdock.android.model.ReaderMark> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        val updated = server.editMark(mark)
+        server.invalidateProfileCaches()
+        server.invalidateLibraryActivityCaches()
+        updated
+    }
+
+    suspend fun deleteServerIdea(ideaId: String): Result<Unit> = runCatching {
+        val server = activeServer ?: throw IllegalStateException("Not connected")
+        server.deleteMark(ideaId)
+        server.invalidateProfileCaches()
+        server.invalidateLibraryActivityCaches()
+        server.invalidateNotificationInbox()
     }
 
     suspend fun toggleReviewLike(reviewId: String, liked: Boolean): Result<Unit> = runCatching {

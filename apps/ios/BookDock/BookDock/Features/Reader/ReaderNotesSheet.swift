@@ -9,6 +9,7 @@ struct ReaderNotesSheet: View {
     var chapters: [ReaderControls.Chapter] = []
     var content: ReadingContent? = nil
     var annotationCommands: AnnotationCommands? = nil
+    var model: AppModel? = nil
     var server: BookDockServer? = nil
     let onJump: (String) -> Void
     let onEditMark: (ReaderMark) -> Void
@@ -104,6 +105,7 @@ struct ReaderNotesSheet: View {
                     bodyLineLimit: 5,
                     revisionID: revisionID,
                     isRemote: isRemote,
+                    model: model,
                     server: server,
                     annotationCommands: annotationCommands,
                     canJumpMark: { $0.navigation(in: revisionID) != nil },

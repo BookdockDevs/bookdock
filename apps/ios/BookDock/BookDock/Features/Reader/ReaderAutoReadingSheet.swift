@@ -192,6 +192,7 @@ struct ReaderAutoReadingSheet: View {
                                 preferences.showProgressBar = next
                             }
                         ))
+                        .tint(nil as Color?)
                     }
                 } footer: {
                     if let error = state?.errorMessage {

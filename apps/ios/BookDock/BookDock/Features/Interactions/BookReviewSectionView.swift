@@ -7,6 +7,7 @@ struct BookReviewMenuState: Equatable {
 
 struct BookReviewSectionView: View {
     let book: LibraryBookItem
+    var model: AppModel? = nil
     let server: BookDockServer?
     private let previewContext: InstanceReviewContext?
     private let hideWhenEmpty: Bool
@@ -24,14 +25,16 @@ struct BookReviewSectionView: View {
 
     init(
         book: LibraryBookItem,
-        server: BookDockServer?,
+        model: AppModel? = nil,
+        server: BookDockServer? = nil,
         previewContext: InstanceReviewContext? = nil,
         hideWhenEmpty: Bool = false,
         composeRequestID: Int = 0,
         onMenuStateChange: ((BookReviewMenuState) -> Void)? = nil
     ) {
         self.book = book
-        self.server = server
+        self.model = model
+        self.server = server ?? model?.server
         self.previewContext = previewContext
         self.hideWhenEmpty = hideWhenEmpty
         self.composeRequestID = composeRequestID
@@ -242,7 +245,7 @@ struct BookReviewSectionView: View {
                 HStack(spacing: 8) {
                     if allVisible.count > 1, let context {
                         NavigationLink {
-                            AllReviewsView(book: book, server: server, initialContext: context) {
+                            AllReviewsView(book: book, model: model, server: server, initialContext: context) {
                                 await reload(force: true)
                             }
                         } label: {
@@ -376,7 +379,7 @@ struct BookReviewSectionView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
                 NavigationLink {
-                    AnyView(ProfileView(server: server, userID: review.author.id, initialAuthor: review.author))
+                    AnyView(ProfileView(model: model, server: server, userID: review.author.id, initialAuthor: review.author))
                 } label: {
                     HStack(spacing: 8) {
                         UserAvatarView(
@@ -443,7 +446,7 @@ struct BookReviewSectionView: View {
             }
 
             NavigationLink {
-                DiscussionDetailView(target: .review(id: review.id), server: server)
+                DiscussionDetailView(target: .review(id: review.id), model: model, server: server)
             } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     if let title = review.title, !title.isEmpty {
@@ -485,7 +488,7 @@ struct BookReviewSectionView: View {
                     .disabled(server == nil)
 
                     NavigationLink {
-                        DiscussionDetailView(target: .review(id: review.id), server: server)
+                        DiscussionDetailView(target: .review(id: review.id), model: model, server: server)
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "bubble.right")

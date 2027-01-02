@@ -537,7 +537,7 @@ struct RootTabView: View {
             }) {
                 ZStack {
                     if let book = model.publication {
-                        ReadingScreen(publication: book, server: model.server, remoteStore: model.remoteStore,
+                        ReadingScreen(publication: book, model: model, server: model.server, remoteStore: model.remoteStore,
                                       readingConnectionGeneration: readingConnectionGeneration,
                                       allowsServerResourceUpload: model.allowsServerResourceUpload,
                                       shareAuthor: model.shareAuthorIdentity, systemColorScheme: effectiveColorScheme,

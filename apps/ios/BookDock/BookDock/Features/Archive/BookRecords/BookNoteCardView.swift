@@ -7,6 +7,7 @@ struct BookNoteCardView: View {
     var bodyLineLimit: Int? = nil
     var revisionID: String? = nil
     var isRemote: Bool = false
+    var model: AppModel? = nil
     var server: BookDockServer? = nil
     var annotationCommands: AnnotationCommands? = nil
     var selecting: Bool = false
@@ -19,6 +20,7 @@ struct BookNoteCardView: View {
     var onToggleSelect: (() -> Void)? = nil
     var onJump: (() -> Void)? = nil
     var onJumpUnavailable: (() -> Void)? = nil
+    var onOpenIdeaDetail: (() -> Void)? = nil
     var onEdit: (() -> Void)? = nil
     var onShare: (() -> Void)? = nil
     var onCopy: ((String) -> Void)? = nil
@@ -66,41 +68,14 @@ struct BookNoteCardView: View {
 
     var body: some View {
         let trimmedText = mark.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cardBody = HStack(alignment: .top, spacing: 10) {
-            if selecting {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.6))
-                    .frame(width: 24, height: 24)
+        let isSplitIdeaCard = !selecting && canViewIdeaDetail && mark.type == .note
+        let cardSurface = Group {
+            if isSplitIdeaCard {
+                splitIdeaCardBody(trimmedText: trimmedText)
             } else {
-                leadingTypeBadge
-                    .padding(.top, 1)
+                standardCardBody(trimmedText: trimmedText)
             }
-
-            VStack(alignment: .leading, spacing: 8) {
-                switch mark.type {
-                case .bookmark:
-                    bookmarkContent
-
-                case .note:
-                    ideaContent(trimmedText: trimmedText)
-
-                case .highlight:
-                    highlightContent(trimmedText: trimmedText)
-                }
-
-                if let meta = timeMetadataText {
-                    Text(meta)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .padding(.top, 2)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 13)
         .background(
             isSelected && selecting
                 ? Color.accentColor.opacity(0.08)
@@ -120,10 +95,12 @@ struct BookNoteCardView: View {
                 Button {
                     onToggleSelect?()
                 } label: {
-                    cardBody
+                    cardSurface
                 }
                 .buttonStyle(.plain)
-            } else if !(canViewIdeaDetail && mark.type == .note) {
+            } else if isSplitIdeaCard {
+                cardSurface
+            } else {
                 Button {
                     if canJump {
                         onJump?()
@@ -131,11 +108,9 @@ struct BookNoteCardView: View {
                         onJumpUnavailable?()
                     }
                 } label: {
-                    cardBody
+                    cardSurface
                 }
                 .buttonStyle(.plain)
-            } else {
-                cardBody
             }
         }
         .contextMenu {
@@ -255,9 +230,148 @@ struct BookNoteCardView: View {
         }
     }
 
+    private func standardCardBody(trimmedText: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            if selecting {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.6))
+                    .frame(width: 24, height: 24)
+            } else {
+                leadingTypeBadge
+                    .padding(.top, 1)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                switch mark.type {
+                case .bookmark:
+                    bookmarkContent
+
+                case .note:
+                    ideaContent(trimmedText: trimmedText)
+
+                case .highlight:
+                    highlightContent(trimmedText: trimmedText)
+                }
+
+                if let meta = timeMetadataText {
+                    Text(meta)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .padding(.top, 2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
+    }
+
+    private func splitIdeaCardBody(trimmedText: String) -> some View {
+        let primaryLabel = HStack(alignment: .top, spacing: 10) {
+            leadingTypeBadge
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 8) {
+                if let note = mark.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+                    Text(note)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineSpacing(4)
+                        .lineLimit(bodyLineLimit)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if let imgs = mark.images, !imgs.isEmpty, let annotationCommands {
+                    IdeaImageStripView(
+                        images: imgs,
+                        commands: annotationCommands,
+                        server: server,
+                        thumbnailSize: 56
+                    )
+                }
+
+                if trimmedText.isEmpty, let meta = timeMetadataText {
+                    Text(meta)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .padding(.top, 2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 13)
+        .padding(.bottom, trimmedText.isEmpty ? 13 : 8)
+        .contentShape(Rectangle())
+
+        return VStack(alignment: .leading, spacing: 0) {
+            if let onOpenIdeaDetail {
+                Button(action: onOpenIdeaDetail) {
+                    primaryLabel
+                }
+                .buttonStyle(.plain)
+            } else {
+                NavigationLink {
+                    DiscussionDetailView(
+                        target: (isRemote && server != nil)
+                            ? .idea(id: mark.id, revisionID: revisionID)
+                            : .localIdea(mark.asReaderMark),
+                        model: model,
+                        server: isRemote ? server : nil,
+                        annotationCommands: annotationCommands,
+                        canJumpToSource: canJump,
+                        onJumpToSource: {
+                            if canJump {
+                                onJump?()
+                            } else {
+                                onJumpUnavailable?()
+                            }
+                        },
+                        onEditIdea: onIdeaDetailEdit,
+                        onShareIdea: onIdeaDetailShare,
+                        onDeleteIdea: onIdeaDetailDelete
+                    )
+                } label: {
+                    primaryLabel
+                }
+                .buttonStyle(.plain)
+            }
+
+            if !trimmedText.isEmpty {
+                Button {
+                    if canJump {
+                        onJump?()
+                    } else {
+                        onJumpUnavailable?()
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        excerptQuote(trimmedText)
+                        if let meta = timeMetadataText {
+                            Text(meta)
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .padding(.top, 2)
+                        }
+                    }
+                    .padding(.leading, 46)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 13)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
     @ViewBuilder
     private func ideaContent(trimmedText: String) -> some View {
-        let ideaBody = VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             if let note = mark.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
                 Text(note)
                     .font(.subheadline.weight(.medium))
@@ -276,47 +390,9 @@ struct BookNoteCardView: View {
                     thumbnailSize: 56
                 )
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-
-        VStack(alignment: .leading, spacing: 8) {
-            if canViewIdeaDetail && !selecting {
-                NavigationLink {
-                    DiscussionDetailView(
-                        target: (isRemote && server != nil)
-                            ? .idea(id: mark.id, revisionID: revisionID)
-                            : .localIdea(mark.asReaderMark),
-                        server: isRemote ? server : nil,
-                        annotationCommands: annotationCommands,
-                        onEditIdea: onIdeaDetailEdit,
-                        onShareIdea: onIdeaDetailShare,
-                        onDeleteIdea: onIdeaDetailDelete
-                    )
-                } label: {
-                    ideaBody
-                }
-                .buttonStyle(.plain)
-            } else {
-                ideaBody
-            }
 
             if !trimmedText.isEmpty {
-                let quoteView = excerptQuote(trimmedText)
-                if canViewIdeaDetail && !selecting {
-                    Button {
-                        if canJump {
-                            onJump?()
-                        } else {
-                            onJumpUnavailable?()
-                        }
-                    } label: {
-                        quoteView
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    quoteView
-                }
+                excerptQuote(trimmedText)
             }
         }
     }

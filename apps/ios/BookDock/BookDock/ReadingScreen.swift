@@ -93,6 +93,7 @@ struct ReaderEndOfBookState: Encodable {
 
 struct ReadingScreen: View {
     let publication: ReadingPublication
+    var model: AppModel? = nil
     let server: BookDockServer?
     let remoteStore: RemoteReadingStore?
     var readingConnectionGeneration = 0
@@ -178,6 +179,7 @@ struct ReadingScreen: View {
     @State var automaticTimer = AutomaticReadingTimer()
     @State var readerVisible = false
     @State var mediaPlayback: MediaPlayback?
+    @State var viewingImage: ReaderPublicationImage?
     @State var timerClaimAt: Int?
     @State var lastClaimRequestAt = 0
     @State var leaseGeneration = 0
@@ -485,6 +487,11 @@ struct ReadingScreen: View {
                         controls.speech.stop()
                         controls.pauseMediaOverlay()
                         mediaPlayback = MediaPlayback(player: AVPlayer(playerItem: item))
+                    },
+                    onOpenImage: { image in
+                        controls.pauseAutoReading()
+                        chromeVisible = false
+                        viewingImage = image
                     },
                     onEndOfBookAction: { action in
                         switch action {
@@ -831,7 +838,7 @@ struct ReadingScreen: View {
                     .padding(.bottom, 18)
                 }
             } else if chromeVisible {
-                chromeOverlay
+                ReaderDeferredView { chromeOverlay }
             }
 
             if trial == nil, searchNavigatorVisible, let index = selectedSearchResultIndex {
@@ -852,12 +859,28 @@ struct ReadingScreen: View {
                 }
             }
 
+            if let image = viewingImage {
+                ReaderDeferredView {
+                    ContentImageLightboxView(
+                        image: image.image,
+                        imageData: image.data,
+                        mimeType: image.mimeType,
+                        caption: image.caption,
+                        suggestedFileName: image.suggestedFileName(bookTitle: publication.title),
+                        sourceRect: image.sourceRect,
+                        onToast: { style, message in showToast(message, style: style) },
+                        onDismiss: { viewingImage = nil }
+                    )
+                }
+                .id(image.id)
+            }
+
             ReaderToastOverlay(state: toastState, topPadding: chromeVisible ? 58 : 12)
         }
     }
 
     var readerActivityLifecycle: some View {
-        readingContent
+        ReaderDeferredView { readingContent }
         .animation(.easeInOut(duration: 0.2), value: chromeVisible)
         .animation(.snappy(duration: 0.2), value: controls.selection != nil)
         .statusBarHidden(!chromeVisible && controls.ready)
@@ -1109,7 +1132,7 @@ struct ReadingScreen: View {
     }
 
     var readerPrimarySheets: some View {
-        readerForegroundLifecycle
+        ReaderDeferredView { readerForegroundLifecycle }
         .fullScreenCover(item: $mediaPlayback) { playback in
             ReaderVideoPlayer(player: playback.player)
         }
@@ -1229,8 +1252,12 @@ struct ReadingScreen: View {
             NavigationStack {
                 DiscussionDetailView(
                     target: isRemote ? .idea(id: item.mark.id, revisionID: publication.content.revisionID) : .localIdea(item.mark),
+                    model: model,
                     server: isRemote ? server : nil,
                     annotationCommands: annotationCommands,
+                    onBeforeNavigateAway: {
+                        viewingIdea = nil
+                    },
                     onEditIdea: item.own ? {
                         viewingIdea = nil
                         draft = MarkDraft(anchor: nil, existing: item.mark, text: item.mark.note ?? "")
@@ -1277,7 +1304,7 @@ struct ReadingScreen: View {
     }
 
     var body: some View {
-        readerPrimarySheets
+        ReaderDeferredView { readerPrimarySheets }
         .alert(
             bookDockText("删除想法？"),
             isPresented: Binding(
@@ -1413,6 +1440,7 @@ struct ReadingScreen: View {
             && endReviewEditor == nil
             && pendingTime == nil
             && mediaPlayback == nil
+            && viewingImage == nil
     }
 
     @ViewBuilder
@@ -1524,6 +1552,7 @@ struct ReadingScreen: View {
             chapters: controls.chapters,
             content: publication.content,
             annotationCommands: annotationCommands,
+            model: model,
             server: server,
             onJump: { cfi in controls.command("chapter", cfi) },
             onEditMark: { mark in
@@ -1861,5 +1890,16 @@ struct ReadingScreen: View {
                 onSend: sendAIMessage
             )
         }
+    }
+}
+
+/// Breaks up deeply nested `some View` modifier chains inside `ReadingScreen` into separate
+/// SwiftUI view boundaries so Debug builds (`-Onone`) do not accumulate all intermediate
+/// `ModifiedContent` return values on the 1 MB main-thread stack in one call chain.
+private struct ReaderDeferredView<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
     }
 }
